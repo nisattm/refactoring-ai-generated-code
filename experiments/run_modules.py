@@ -112,7 +112,8 @@ class IterativeHooks(Hooks):
                 sha = common.tag_code(run.repo, run.record["start_sha"], run.ws.model / "lms", tag,
                                       f"experiment {run.approach} {run.args.run_id} module {module['no']} round {n}")
                 facts, folder = run.measure(commit, sha, f"{prefix}/r{n}", "feedback", best_analysis,
-                                            tests=Path(module["tests_dir"]), tests_before=Path(module["tests_before"]))
+                                            tests=Path(module["tests_dir"]), tests_before=Path(module["tests_before"]),
+                                            hashes=Path(module["hashes"]))
                 if facts["status"] == "invalid":
                     return {"status": "error", "invalid": facts["problems"] or ["measurement invalid"], "calls": calls,
                             "detail": {"rounds": rounds}}
@@ -180,7 +181,8 @@ def module_info(run: Run, module: dict, attempt: int) -> dict:
     return {**module, "attempt": attempt, "position": run.state["order"].index(no) + 1,
             "of": len(run.state["order"]), "test_command": mod.TEST_COMMAND,
             "tests": run.state["tests"][str(no)], "tests_dir": str(folder / "tests"),
-            "tests_before": str(folder / "tests_before.csv"), "state_dir": str(folder / f"a{attempt}")}
+            "tests_before": str(folder / "tests_before.csv"), "hashes": str(folder / "test-hashes.json"),
+            "state_dir": str(folder / f"a{attempt}")}
 
 
 def prepare_module_tests(run: Run, modules: list[dict]) -> dict:
@@ -188,18 +190,32 @@ def prepare_module_tests(run: Run, modules: list[dict]) -> dict:
     edges = mod.import_edges(run.baseline)
     deps = mod.dependents(edges)
     mapping = mod.read_mapping(run.args.module_tests)
-    tests_src = Path(run.args.tests).resolve()
+    full = common.read_json(run.ws.hashes)
     out = {}
     for m in modules:
-        sel = mod.stopper_tests(tests_src, m["no"], deps, mapping)
+        sel = mod.stopper_tests(run.ws.tests, m["no"], deps, mapping)
         folder = run.ws.root / "modules" / f"m{m['no']:02d}"
+        # the subset is copied from the run's own protected copy of the tests (not from the repository)
         if sel["stems"] is None:
             shutil.copytree(run.ws.tests, folder / "tests")
         else:
-            common.baseline_steps.make_subset(tests_src, sel["stems"], folder / "tests")
+            common.baseline_steps.make_subset(run.ws.tests, sel["stems"], folder / "tests")
+        write_subset_hashes(folder / "tests", full, folder / "test-hashes.json")
         cases = mod.filter_tests_csv(run.baseline / "tests.csv", folder / "tests_before.csv", sel["stems"])
         out[str(m["no"])] = {**sel, "cases": cases}
     return out
+
+
+def write_subset_hashes(tests: Path, full: dict[str, str], dest: Path) -> dict[str, str]:
+    """The hashes of a module's test subset (run_tests.py --baseline): every file must have the hash it has in the
+    run's full set, otherwise the subset is not the protected tests. Passing the full set's hashes for a subset made
+    run_tests.py report the missing files as removed and exit with 3 (invalid; Nisa, module 5, 29 November)."""
+    hashes = common.test_hashes.compute(tests)
+    different = sorted(k for k, v in hashes.items() if full.get(k) != v)
+    if different:
+        raise EngineError(f"test subset {tests} differs from the run's tests: {', '.join(different[:5])}")
+    common.write_json(dest, hashes)
+    return hashes
 
 
 # --- the stopper -----------------------------------------------------------------------------------------------------
@@ -230,7 +246,7 @@ def stopper(run: Run, module: dict, info: dict, start_commit: str) -> tuple[bool
                           f"experiment {run.approach} {run.args.run_id} module {no} attempt {attempt}")
     name = f"modules/m{no:02d}/a{attempt}"
     facts, folder = run.measure(state_commit, sha, name, "feedback", None, tests=Path(info["tests_dir"]),
-                                tests_before=Path(info["tests_before"]))
+                                tests_before=Path(info["tests_before"]), hashes=Path(info["hashes"]))
     reasons = stopper_verdict(facts)
     diff = run.ws.diff(start_commit, state_commit, module["paths"])
     (folder / "diff.patch").write_text(diff, encoding="utf-8")
@@ -395,6 +411,7 @@ def resume(run: Run, hooks: Hooks, args) -> int:
     run.ws = Workspace(Path(run.record["work_root"]))
     if not run.ws.git_dir.is_dir():
         raise EngineError(f"work folder {run.ws.root} is gone: the run cannot continue")
+    restore_settings(run)
     run.ws.restore(run.state["module_start"] or run.ws.head())
     run.record["status"] = "running"
     run.record.setdefault("resumes", []).append({"at": common.now(), "window_pct": args.window_pct})
@@ -405,6 +422,20 @@ def resume(run: Run, hooks: Hooks, args) -> int:
             return run.finish("invalid", False, reasons)
         run.state["prepared"] = True
     return loop(run, hooks, args.auto_resume)
+
+
+def restore_settings(run: Run) -> None:
+    """A resumed run keeps the settings of its start (run.json), whatever the options of --resume-run say: image and
+    its id, effort, compaction window and the expected Claude Code version. A different value is recorded."""
+    r, changed = run.record, []
+    for key, setting in (("image", "image"), ("effort", "effort"), ("compact_window", "compact_window"),
+                         ("expected_version", "expected_version")):
+        if key in r and r[key] != run.settings.get(setting):
+            changed.append(f"{key}: {run.settings.get(setting)!r} given, {r[key]!r} kept")
+            run.settings[setting] = r[key]
+    run.image_id = r.get("image_id") or run.image_id
+    if changed:
+        r.setdefault("resume_settings_kept", []).extend(changed)
 
 
 def main(argv: list[str] | None = None, toolkit: common.Toolkit | None = None, hooks: Hooks | None = None) -> int:
