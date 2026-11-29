@@ -122,7 +122,10 @@ and `module_call(run, module)` (one attempt at one module, always in a new sessi
 | Resume (K4) | a usage-limit cut restarts the module from its clean state: after the 5-hour window reopens (`--auto-resume`) or by hand (`--resume-run`, same account, window at most 10 %) |
 | End | full measurement of the final code (both sets, D18, compare.py; tag `final`) and the success rule |
 
-`module_call` gets the module (`no`, `name`, `paths`, `attempt`, `position`, `of`), its stopper tests (`tests`),
+Every module's test subset is copied from the run's protected copy of the tests and gets its own hash file
+(`test-hashes.json`, each hash checked against the run's full set); `--resume-run` keeps the settings of the start
+(image and its id, effort, compaction window, expected version). `module_call` gets the module (`no`, `name`, `paths`,
+`attempt`, `position`, `of`), its stopper tests (`tests`, `tests_dir`, `hashes`),
 `test_command` (Multi-Agent: the same feedback command; write `tests_dir` as `tests` and `tests_before` into its
 config, `feedback_tests.py` reads `tests_before`) and `state_dir`. Single: one call per attempt
 (`prompts/single-module.md`). Iterative (K10): one new session per attempt with the rules of W4/W5 inside it (at most
