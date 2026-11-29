@@ -183,9 +183,16 @@ def resolve_commit(repo: Path, ref: str) -> str:
         raise EngineError(f"unknown git ref: {ref}") from None
 
 
+# git archive applies the line-ending conversion of the machine (core.autocrlf=true is the Git for Windows default):
+# the model would get CRLF files, and every tag would differ from the start code in every file. The files are exported
+# byte for byte as they are in the repository (LF).
+NO_EOL_CONVERSION = ("-c", "safe.directory=*", "-c", "core.autocrlf=false", "-c", "core.eol=lf")
+
+
 def export_project(repo: Path, sha: str, dest: Path) -> Path:
-    """``dataset/lms/generated`` of commit ``sha`` exported into ``dest`` (git archive, no checkout)."""
-    proc = subprocess.run(["git", "-c", "safe.directory=*", "archive", "--format=tar", sha, GENERATED], cwd=repo,
+    """``dataset/lms/generated`` of commit ``sha`` exported into ``dest`` (git archive, no checkout, no line-ending
+    conversion)."""
+    proc = subprocess.run(["git", *NO_EOL_CONVERSION, "archive", "--format=tar", sha, GENERATED], cwd=repo,
                           capture_output=True, check=False)
     if proc.returncode != 0:
         raise EngineError(f"git archive {sha} {GENERATED} failed: {proc.stderr.decode(errors='replace').strip()}")
@@ -397,7 +404,7 @@ class Workspace:
         if dest.exists():
             shutil.rmtree(dest)
         shutil.copytree(self.start, dest, ignore=lambda d, names: ["lms"] if Path(d) == self.start else [])
-        data = subprocess.run(["git", "-c", "safe.directory=*", "--git-dir", str(self.git_dir), "archive",
+        data = subprocess.run(["git", *NO_EOL_CONVERSION, "--git-dir", str(self.git_dir), "archive",
                                "--format=tar", commit, "lms"], capture_output=True, check=True).stdout
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             tar.extractall(dest, filter="data") if hasattr(tarfile, "data_filter") else tar.extractall(dest)
