@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Request, Response
 
+from lms.api.common import CSV_TYPE, QueryParams, settings_of, today_of
 from lms.auth.deps import StaffOnly
-from lms.core.clock import today as clock_today
 from lms.core.db import SessionDep
 from lms.core.errors import ValidationFailed
 from lms.core.money import format_amount
 from lms.core.pagination import PageDep
-from lms.core.timeutil import parse_date
 from lms.reports import service
 from lms.reports.schemas import (
     InventoryOut,
@@ -26,7 +24,6 @@ from lms.reports.schemas import (
 router = APIRouter(prefix="/reports", tags=["reports"])
 
 MAX_SPAN_DAYS = 365
-CSV_TYPE = "text/csv; charset=utf-8"
 MOST_BORROWED_COLUMNS = ("rank", "book_id", "title", "isbn", "loan_count")
 OVERDUE_COLUMNS = tuple(OverdueItemOut.model_fields)
 
@@ -36,17 +33,6 @@ Format = Literal["json", "csv"]
 def _csv_response(columns: tuple[str, ...], items: list) -> Response:
     text = service.to_csv(columns, (item.model_dump() for item in items))
     return Response(content=text.encode("utf-8"), media_type=CSV_TYPE)
-
-
-def _required_date(name: str, raw: str | None, problems: list[dict[str, str]]) -> datetime.date | None:
-    if raw is None:
-        problems.append({"field": name, "problem": "field required"})
-        return None
-    try:
-        return parse_date(raw.strip())
-    except ValueError:
-        problems.append({"field": name, "problem": "expected a valid date in the form YYYY-MM-DD"})
-        return None
 
 
 @router.get("/most-borrowed", response_model=MostBorrowedOut, response_model_by_alias=True)
@@ -59,11 +45,10 @@ def most_borrowed(
     limit: Annotated[int, Query(ge=1, le=100)] = 10,
     format: Annotated[Format, Query()] = "json",
 ):
-    problems: list[dict[str, str]] = []
-    start = _required_date("from", first, problems)
-    end = _required_date("to", to, problems)
-    if problems:
-        raise ValidationFailed(problems)
+    params = QueryParams()
+    start = params.date("from", first)
+    end = params.date("to", to)
+    params.check()
     assert start is not None and end is not None
     if start > end:
         raise ValidationFailed.single("from", "from must not be after to")
@@ -84,12 +69,12 @@ def overdue(
     branch_id: Annotated[int | None, Query()] = None,
     format: Annotated[Format, Query()] = "json",
 ):
-    settings = request.app.state.settings
-    day = clock_today(settings.clock)
+    day = today_of(request)
+    holidays = settings_of(request).holidays
     if format == "csv":
-        return _csv_response(OVERDUE_COLUMNS, service.overdue_items(db, day, settings.holidays, branch_id, None))
-    total, total_accrued = service.overdue_total(db, day, settings.holidays, branch_id)
-    items = service.overdue_items(db, day, settings.holidays, branch_id, page)
+        return _csv_response(OVERDUE_COLUMNS, service.overdue_items(db, day, holidays, branch_id, None))
+    total, total_accrued = service.overdue_total(db, day, holidays, branch_id)
+    items = service.overdue_items(db, day, holidays, branch_id, page)
     return OverduePage(
         items=items,
         page=page.page,
@@ -108,7 +93,7 @@ def monthly_summary(
     month: Annotated[int, Query(ge=1, le=12)],
     branch_id: Annotated[int | None, Query()] = None,
 ) -> MonthlySummaryOut:
-    day = clock_today(request.app.state.settings.clock)
+    day = today_of(request)
     if (year, month) > (day.year, day.month):
         raise ValidationFailed.single("month", "the month must not be after the current month")
     return service.monthly_summary(db, year, month, branch_id)
