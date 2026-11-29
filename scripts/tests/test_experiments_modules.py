@@ -348,3 +348,16 @@ def test_resume_keeps_the_settings_of_the_start(tmp_path, monkeypatch):
     assert last[last.index("--effort") + 1] == "medium"
     env = json.loads(next(tmp_path.glob("work-*/session/fake-call-3.json")).read_text())["env"]
     assert env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "150000"
+
+
+def test_a_failed_stopper_attempt_keeps_its_error_messages(tmp_path, monkeypatch):
+    broken = {"lms/loans/service.py": "def fee(days):\n    return 0\n",
+              "lms/loans/quality.json": quality(fail={"feedback": ["T-A-02-a"]})}
+    calls = [{"write": broken}, {"write": BETTER_LOANS}, {"write": BETTER_CORE}]
+    _, _, code, rec = start(tmp_path, monkeypatch, calls, run_id="f1")
+    assert code == 0 and [a["passed"] for a in rec["modules"][0]["attempts"]] == [False, True]
+    modules = tmp_path / "out" / "single" / "f1" / "modules"
+    failed = (modules / "m05" / "a1" / "feedback.txt").read_text()
+    assert failed.startswith("Stopper failed:\n- ") and "regression" in failed
+    assert "T-A-02-a: AssertionError" in failed                           # the message of the failing test (K2)
+    assert not (modules / "m05" / "a2" / "feedback.txt").exists()        # a passed attempt has nothing to keep

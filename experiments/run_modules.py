@@ -18,7 +18,7 @@ For each module, in the order of ``modules.processing_order`` (fewest dependents
    (``modules.stopper_tests``, K9), the analyzer and the OpenAPI check; it passes when no test that passed at the start
    fails (two repetitions, D18), the API is unchanged and loads, and the metrics can be measured. Metrics are recorded,
    they do not stop a module; the success rule (D17-D21) is applied once, at the end;
-5. a failed attempt is recorded (K2: failing tests, API, metrics, diff) and the module starts again from its clean
+5. a failed attempt is recorded (K2: failing tests, API, metrics, diff, and the error messages in feedback.txt) and the module starts again from its clean
    state, at most 3 attempts (K1); after the third it is left unchanged and recorded as ``skipped``;
 6. every module is a resume point (K4): after a usage-limit cut the module starts again from its clean state, after
    the 5-hour window reopened (``--auto-resume``) or by hand (``--resume-run``).
@@ -238,6 +238,22 @@ def stopper_verdict(facts: dict) -> list[str]:
     return reasons
 
 
+def write_failure_feedback(run: Run, folder: Path, tests_before: Path, reasons: list[str], facts: dict) -> None:
+    """K2: the error messages of a failed stopper attempt stay in the repo (the test logs are not committed).
+    ``feedback.txt`` in the attempt folder: the stopper's reasons, the measurement problems, then the failing tests
+    with their messages in the same format as the Iterative rounds (W2). Never shown to the model."""
+    lines = ["Stopper failed:"] + [f"- {r}" for r in reasons]
+    if facts.get("problems"):
+        lines += ["", "Measurement problems:"] + [f"- {p}" for p in facts["problems"]]
+    tests_csv = folder / "tests" / "tests.csv"
+    if tests_csv.is_file():
+        repeats = [folder / f"repeat{i}" / "tests.csv" for i in (1, 2) if (folder / f"repeat{i}" / "tests.csv").is_file()]
+        detail = run.toolkit.format_feedback(tests_before, tests_csv, repeats, folder / "tests")
+        if detail.strip():
+            lines += ["", detail.rstrip("\n")]
+    (folder / "feedback.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def stopper(run: Run, module: dict, info: dict, start_commit: str) -> tuple[bool, dict]:
     no, attempt = module["no"], info["attempt"]
     state_commit = run.ws.commit(f"module {no} attempt {attempt}")
@@ -250,6 +266,8 @@ def stopper(run: Run, module: dict, info: dict, start_commit: str) -> tuple[bool
     reasons = stopper_verdict(facts)
     diff = run.ws.diff(start_commit, state_commit, module["paths"])
     (folder / "diff.patch").write_text(diff, encoding="utf-8")
+    if reasons:
+        write_failure_feedback(run, folder, Path(info["tests_before"]), reasons, facts)
     entry = {"round": len(run.record["rounds"]) + 1, "module": no, "attempt": attempt, "call": len(run.record["calls"]),
              "state_commit": state_commit, "tag": tag, "code_sha": sha, "accepted": not reasons, "facts": facts,
              "stopper_reasons": reasons, "diff_lines": diff.count("\n")}
