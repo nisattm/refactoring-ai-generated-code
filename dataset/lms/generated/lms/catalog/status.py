@@ -24,6 +24,9 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
 # Statuses that do not count towards a book's lendability or availability totals (LIB-CAT-12).
 GONE_STATUSES = ("lost", "withdrawn")
 
+# Statuses from which a copy may be withdrawn (LIB-CAT-10).
+WITHDRAWABLE_STATUSES = ("available", "damaged", "lost")
+
 
 def invalid_status(copy: Copy, action: str) -> Conflict:
     return Conflict(

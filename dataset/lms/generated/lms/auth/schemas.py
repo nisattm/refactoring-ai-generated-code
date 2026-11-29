@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated
 
-from pydantic import BaseModel, Field, StrictBool, StringConstraints, field_validator
+from pydantic import AfterValidator, BaseModel, Field, StrictBool, StringConstraints
 
 from lms.auth.models import User
 from lms.auth.passwords import password_problem
+from lms.auth.roles import Role, StaffRole
 from lms.core.schemas import RequestModel
 from lms.core.text import is_valid_email
 from lms.core.timeutil import format_datetime
-
-Role = Literal["member", "librarian", "admin"]
-StaffRole = Literal["librarian", "admin"]
 
 # Passwords are kept exactly as sent: no trimming.
 RawPassword = Annotated[str, StringConstraints(strip_whitespace=False)]
@@ -42,40 +40,24 @@ class LoginIn(RequestModel):
     password: Annotated[RawPassword, Field(min_length=1)]
 
 
+PolicyPassword = Annotated[RawPassword, AfterValidator(_check_policy)]
+Email = Annotated[str, AfterValidator(_check_email)]
+
+
 class ChangePasswordIn(RequestModel):
     current_password: Annotated[RawPassword, Field(min_length=1)]
-    new_password: RawPassword
-
-    @field_validator("new_password")
-    @classmethod
-    def _policy(cls, value: str) -> str:
-        return _check_policy(value)
+    new_password: PolicyPassword
 
 
 class ResetPasswordIn(RequestModel):
-    new_password: RawPassword
-
-    @field_validator("new_password")
-    @classmethod
-    def _policy(cls, value: str) -> str:
-        return _check_policy(value)
+    new_password: PolicyPassword
 
 
 class UserCreateIn(RequestModel):
-    email: str
+    email: Email
     full_name: FullName
     role: StaffRole
-    password: RawPassword
-
-    @field_validator("email")
-    @classmethod
-    def _email(cls, value: str) -> str:
-        return _check_email(value)
-
-    @field_validator("password")
-    @classmethod
-    def _policy(cls, value: str) -> str:
-        return _check_policy(value)
+    password: PolicyPassword
 
 
 class UserPatchIn(RequestModel):
