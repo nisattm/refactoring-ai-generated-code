@@ -12,6 +12,9 @@ from lms.core.settings import Settings
 from lms.core.text import normalize
 
 
+BOOTSTRAP_ADMIN_NAME = "Administrator"
+
+
 def ensure_bootstrap_admin(session: Session, settings: Settings) -> None:
     """Create the bootstrap admin if no user with role ``admin`` exists. Idempotent."""
     exists = session.scalar(sa.select(User.id).where(User.role == "admin").limit(1))
@@ -22,7 +25,7 @@ def ensure_bootstrap_admin(session: Session, settings: Settings) -> None:
         User(
             email=email,
             email_key=normalize(email),
-            full_name="Administrator",
+            full_name=BOOTSTRAP_ADMIN_NAME,
             role="admin",
             password_hash=hash_password(settings.bootstrap_admin_password),
             is_active=True,
