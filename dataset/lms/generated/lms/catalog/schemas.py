@@ -13,7 +13,7 @@ from lms.catalog.isbn import normalize_isbn
 from lms.catalog.models import Copy
 from lms.core.money import Money, format_amount
 from lms.core.schemas import RequestModel
-from lms.core.timeutil import format_datetime, parse_date
+from lms.core.timeutil import parse_date
 
 _LANGUAGE_RE = re.compile(r"^[a-z]{2}$")
 _CLASSIFICATION_RE = re.compile(r"^[0-9]{3}(\.[0-9]{1,6})?$")
@@ -23,22 +23,14 @@ MIN_PUBLICATION_YEAR = 1450
 MIN_PRICE = Decimal("0.01")
 MAX_PRICE = Decimal("100000.00")
 
-Name = Annotated[str, Field(min_length=1, max_length=200)]
-Subtitle = Annotated[str, Field(max_length=200)]
-ShelfLocation = Annotated[str, Field(max_length=50)]
+
+# --- field checks -------------------------------------------------------------------
 
 
 def _date(value: object) -> object:
     if isinstance(value, str):
         return parse_date(value.strip())
     raise ValueError("expected a date in the form YYYY-MM-DD")
-
-
-DateField = Annotated[datetime.date, BeforeValidator(_date)]
-
-
-def _isbn(value: str) -> str:
-    return normalize_isbn(value)
 
 
 def _unique_authors(value: list[int]) -> list[int]:
@@ -65,7 +57,22 @@ def _price(value: Decimal) -> Decimal:
     return value
 
 
+def check_barcode(value: str) -> str:
+    """Upper-case ``value`` and check the barcode format (also used by purchasing and import)."""
+    value = value.upper()
+    if not _BARCODE_RE.match(value):
+        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
+    return value
+
+
+# --- field types ----------------------------------------------------------------------
+
+Name = Annotated[str, Field(min_length=1, max_length=200)]
+Subtitle = Annotated[str, Field(max_length=200)]
+ShelfLocation = Annotated[str, Field(max_length=50)]
+DateField = Annotated[datetime.date, BeforeValidator(_date)]
 AuthorIds = Annotated[list[StrictInt], Field(min_length=1, max_length=10)]
+PublicationYear = Annotated[StrictInt, Field(ge=MIN_PUBLICATION_YEAR)]
 
 
 # --- authors and publishers ---------------------------------------------------
@@ -93,10 +100,12 @@ class PublisherOut(BaseModel):
 
 
 class _BookChecks:
+    """Validators shared by the book request models (and the import record schema)."""
+
     @field_validator("isbn", check_fields=False)
     @classmethod
     def _isbn(cls, value: str) -> str:
-        return _isbn(value)
+        return normalize_isbn(value)
 
     @field_validator("author_ids", check_fields=False)
     @classmethod
@@ -120,7 +129,7 @@ class BookCreateIn(_BookChecks, RequestModel):
     subtitle: Subtitle | None = None
     author_ids: AuthorIds
     publisher_id: StrictInt
-    publication_year: Annotated[StrictInt, Field(ge=MIN_PUBLICATION_YEAR)]
+    publication_year: PublicationYear
     language: str
     classification: str
 
@@ -133,7 +142,7 @@ class BookPatchIn(_BookChecks, RequestModel):
     subtitle: Subtitle | None = None
     author_ids: AuthorIds = None  # type: ignore[assignment]
     publisher_id: StrictInt = None  # type: ignore[assignment]
-    publication_year: Annotated[StrictInt, Field(ge=MIN_PUBLICATION_YEAR)] = None  # type: ignore[assignment]
+    publication_year: PublicationYear = None  # type: ignore[assignment]
     language: str = None  # type: ignore[assignment]
     classification: str = None  # type: ignore[assignment]
 
@@ -161,7 +170,14 @@ class BookOut(BaseModel):
 # --- copies -----------------------------------------------------------------------
 
 
-class CopyCreateIn(RequestModel):
+class _PriceCheck:
+    @field_validator("price", check_fields=False)
+    @classmethod
+    def _price_range(cls, value: Decimal) -> Decimal:
+        return _price(value)
+
+
+class CopyCreateIn(_PriceCheck, RequestModel):
     barcode: str
     home_branch_id: StrictInt
     price: Money
@@ -173,34 +189,17 @@ class CopyCreateIn(RequestModel):
     def _barcode(cls, value: str) -> str:
         return check_barcode(value)
 
-    @field_validator("price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _price(value)
 
-
-class CopyPatchIn(RequestModel):
+class CopyPatchIn(_PriceCheck, RequestModel):
     """Any subset of the fields. Only ``shelf_location`` may be ``null``."""
 
     price: Money = None  # type: ignore[assignment]
     shelf_location: ShelfLocation | None = None
     home_branch_id: StrictInt = None  # type: ignore[assignment]
 
-    @field_validator("price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _price(value)
-
 
 class WithdrawIn(RequestModel):
     reason: Annotated[str, Field(min_length=5, max_length=500)]
-
-
-def check_barcode(value: str) -> str:
-    value = value.upper()
-    if not _BARCODE_RE.match(value):
-        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
-    return value
 
 
 class CopyOut(BaseModel):
@@ -229,5 +228,3 @@ def copy_out(copy: Copy) -> CopyOut:
         shelf_location=copy.shelf_location,
         withdrawn_reason=copy.withdrawn_reason,
     )
-
-
