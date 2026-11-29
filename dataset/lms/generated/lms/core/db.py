@@ -2,18 +2,35 @@
 
 from __future__ import annotations
 
+import importlib
 import weakref
 from collections.abc import Iterator
+from typing import TYPE_CHECKING, Annotated
 
 import sqlalchemy as sa
-from typing import Annotated
-
 from fastapi import Depends, Request
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from lms.core.text import normalize
+
+if TYPE_CHECKING:
+    from lms.core.settings import Settings
+
+# Modules that define ORM models; imported by ``create_schema`` so that ``Base.metadata`` is complete.
+_MODEL_MODULES = (
+    "lms.audit.models",
+    "lms.auth.models",
+    "lms.branches.models",
+    "lms.catalog.models",
+    "lms.fines.models",
+    "lms.loans.models",
+    "lms.members.models",
+    "lms.notifications.models",
+    "lms.purchasing.models",
+    "lms.reservations.models",
+)
 
 
 class Base(DeclarativeBase):
@@ -21,57 +38,51 @@ class Base(DeclarativeBase):
     so that ids are never reused (LIB-COM-14)."""
 
 
+def _is_memory_database(url: URL) -> bool:
+    return url.get_backend_name() == "sqlite" and url.database in (None, "", ":memory:")
+
+
+def _on_connect(dbapi_connection, _record) -> None:  # noqa: ANN001
+    cursor = dbapi_connection.cursor()
+    cursor.execute("PRAGMA foreign_keys=ON")
+    cursor.close()
+    # Normalization of LIB-COM-30 for columns that have no stored key (used by search, LIB-SRCH-01).
+    dbapi_connection.create_function(
+        "lms_normalize", 1, lambda text: None if text is None else normalize(text), deterministic=True
+    )
+
+
 def create_db_engine(database_url: str) -> sa.Engine:
     url = make_url(database_url)
     kwargs: dict = {"connect_args": {"check_same_thread": False}}
-    if url.get_backend_name() == "sqlite" and url.database in (None, "", ":memory:"):
+    if _is_memory_database(url):
         # In-memory database: all connections of one application must see the same data.
         kwargs["poolclass"] = StaticPool
     engine = sa.create_engine(url, **kwargs)
-
-    @sa.event.listens_for(engine, "connect")
-    def _on_connect(dbapi_connection, _record) -> None:  # noqa: ANN001
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.close()
-        # Normalization of LIB-COM-30 for columns that have no stored key (used by search, LIB-SRCH-01).
-        dbapi_connection.create_function(
-            "lms_normalize", 1, lambda text: None if text is None else normalize(text), deterministic=True
-        )
-
+    sa.event.listen(engine, "connect", _on_connect)
     return engine
 
 
 _MEMORY_ENGINES: dict[int, sa.Engine] = {}
 
 
-def get_engine(settings) -> sa.Engine:  # noqa: ANN001
+def get_engine(settings: Settings) -> sa.Engine:
     """The engine of ``settings``. An in-memory database exists once per ``Settings`` object, so that
     ``create_app`` and ``import_dataset`` / ``export_dataset`` called with the same settings see the same data."""
-    url = make_url(settings.database_url)
-    if url.get_backend_name() == "sqlite" and url.database in (None, "", ":memory:"):
-        key = id(settings)
-        engine = _MEMORY_ENGINES.get(key)
-        if engine is None:
-            engine = _MEMORY_ENGINES[key] = create_db_engine(settings.database_url)
-            weakref.finalize(settings, _MEMORY_ENGINES.pop, key, None)
-        return engine
-    return create_db_engine(settings.database_url)
+    if not _is_memory_database(make_url(settings.database_url)):
+        return create_db_engine(settings.database_url)
+    key = id(settings)
+    engine = _MEMORY_ENGINES.get(key)
+    if engine is None:
+        engine = _MEMORY_ENGINES[key] = create_db_engine(settings.database_url)
+        weakref.finalize(settings, _MEMORY_ENGINES.pop, key, None)
+    return engine
 
 
 def create_schema(engine: sa.Engine) -> None:
     """LIB-TECH-07: create missing tables."""
-    import lms.audit.models  # noqa: F401  (register models)
-    import lms.auth.models  # noqa: F401
-    import lms.branches.models  # noqa: F401
-    import lms.catalog.models  # noqa: F401
-    import lms.fines.models  # noqa: F401
-    import lms.loans.models  # noqa: F401
-    import lms.members.models  # noqa: F401
-    import lms.notifications.models  # noqa: F401
-    import lms.purchasing.models  # noqa: F401
-    import lms.reservations.models  # noqa: F401
-
+    for module in _MODEL_MODULES:
+        importlib.import_module(module)
     Base.metadata.create_all(engine)
 
 

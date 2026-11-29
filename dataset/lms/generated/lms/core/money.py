@@ -31,9 +31,12 @@ def format_amount(value: decimal.Decimal) -> str:
 
 def parse_amount(text: str) -> decimal.Decimal:
     """Parse a request amount: a string with at most two decimal places."""
-    if not isinstance(text, str) or not _AMOUNT_RE.match(text.strip()):
+    if not isinstance(text, str):
         raise ValueError("amount must be a string with at most two decimal places")
-    return quantize(D(text.strip()))
+    text = text.strip()
+    if not _AMOUNT_RE.match(text):
+        raise ValueError("amount must be a string with at most two decimal places")
+    return quantize(D(text))
 
 
 class _MoneyAnnotation:
