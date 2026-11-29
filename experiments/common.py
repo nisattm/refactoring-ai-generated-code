@@ -383,6 +383,11 @@ class Workspace:
         """Whether anything under ``paths`` differs from the last commit (module mode)."""
         return bool(self._g("status", "--porcelain", "--untracked-files=all", "--", *[p.rstrip("/") for p in paths]))
 
+    def changed_since(self, commit: str, paths: list[str]) -> bool:
+        """Whether the files under ``paths`` differ from ``commit`` (module mode: rounds may have been committed)."""
+        self._g("add", "-A")
+        return bool(self._g("diff", "--cached", "--name-only", commit, "--", *[p.rstrip("/") for p in paths]))
+
     def diff(self, old: str, new: str, paths: list[str]) -> str:
         return self._g("diff", old, new, "--", *[p.rstrip("/") for p in paths])
 
