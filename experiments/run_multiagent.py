@@ -34,6 +34,11 @@ The settings marked K1–K7 are the ones the Week 6 setup check verifies; they a
 
 Exit code: 0 valid run · 1 invalid run, repeat it · 2 usage error · 3 run lock not free · 5 usage-limit cut
 (``limit_cut``, nothing deleted).
+
+**Module mode (Week 7, K1-K11)** is run with ``run_modules.py --approach multiagent``; this file only adds the two
+steps of the approach (``MODULE_HOOKS``, near the end): ``prepare`` is one read-only Analyzer call from which the
+engine writes one findings file per module, ``module_call`` is one new session per module attempt with an orchestrator
+and the Refactoring and Reviewer subagents. The prompts are in ``prompts/multiagent-module/``.
 """
 
 from __future__ import annotations
@@ -52,6 +57,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import common  # noqa: E402
+import diagnose_stream  # noqa: E402  (token use per role)
 import run_iterative  # noqa: E402  (final measurement of best, round 1 and last: the same rule, W1)
 from common import EngineError, Run  # noqa: E402
 
@@ -106,9 +112,9 @@ def load_role(path: Path) -> tuple[str, str]:
     return description, body.strip()
 
 
-def agents_json(prompts: Path) -> str:
+def agents_json(prompts: Path, roles: dict | None = None) -> str:
     agents = {}
-    for role, tools in ROLES.items():
+    for role, tools in (roles or ROLES).items():
         description, prompt = load_role(prompts / f"{role}.md")
         agents[role] = {"description": description, "prompt": prompt, "tools": list(tools), "model": SUBAGENT_MODEL}
     return json.dumps(agents, ensure_ascii=False)
@@ -140,7 +146,21 @@ def _in_work(path: str) -> bool:
     return full == "/work" or full.startswith("/work/")
 
 
-def blocked_or_broken(denials: list, test_command: str) -> tuple[list[str], list[str]]:
+def _norm(path: str, work: str = "/work") -> str:
+    """``path`` as an absolute, normalized path with ``/``; relative paths are resolved against ``work``. Also takes
+    the Windows paths of a ``--local`` run."""
+    path, work = path.replace("\\", "/"), work.replace("\\", "/")
+    if not (path.startswith("/") or re.match(r"[A-Za-z]:/", path)):
+        path = posixpath.join(work, path)
+    return posixpath.normpath(path)
+
+
+def _under(path: str, folder: str) -> bool:
+    full, base = _norm(path), _norm(folder)
+    return full == base or full.startswith(base + "/")
+
+
+def blocked_or_broken(denials: list, test_command: str, needed: tuple = ()) -> tuple[list[str], list[str]]:
     """Denied tool calls (ADR 005 draft): an attempt the setup is meant to block (another shell command, a read or
     write outside the model's folder) is only counted; a denial of something the roles need (the test command, the
     model's folder, a subagent call) means a broken setup and makes the run invalid (W10)."""
@@ -152,7 +172,10 @@ def blocked_or_broken(denials: list, test_command: str) -> tuple[list[str], list
             (broken if command == " ".join(test_command.split()) else blocked).append(f"Bash: {command[:80]}")
         elif tool in READ_TOOLS + EDIT_TOOLS:
             target = data.get("file_path") or data.get("path") or data.get("pattern") or ""
-            (broken if inside_work(tool, data) else blocked).append(f"{tool}: {str(target)[:80]}")
+            # ``needed``: folders outside /work that the roles have to read (module mode: the findings)
+            required = tool in READ_TOOLS and any(
+                _under(str(data[k]), folder) for k in ("file_path", "path", "pattern") if data.get(k) for folder in needed)
+            (broken if required or inside_work(tool, data) else blocked).append(f"{tool}: {str(target)[:80]}")
         else:
             broken.append(tool)
     return blocked, broken
@@ -170,14 +193,16 @@ def interrupted_by_limit(result: dict | None) -> bool:
 
 
 def analyze_roles(uses: list[dict], test_command: str, denials: list | None = None,
-                  tool_results: dict | None = None) -> dict:
+                  tool_results: dict | None = None, roles: dict | None = None, needed: tuple = ()) -> dict:
     """Who did what (M2, M5): subagent calls per role, test runs, blocked attempts, and the reasons that make the run
     invalid. ``uses``, ``denials`` and ``tool_results`` are those of **all** calls of the run (a run continued after a
     usage-limit cut has several), so the budget is checked over the sum. A subagent call that the limit cut in the
     middle is not counted as a call of its role and not a broken setup: it is listed under ``interrupted_by_limit``.
-    Tool calls that were denied did not run and are judged by ``blocked_or_broken`` only."""
+    Tool calls that were denied did not run and are judged by ``blocked_or_broken`` only. ``roles`` (default: the
+    three roles) and ``needed`` are those of a module call in module mode."""
+    roles = roles or ROLES
     denied_ids = {d.get("tool_use_id") for d in denials or [] if isinstance(d, dict)}
-    blocked, broken = blocked_or_broken(denials or [], test_command)
+    blocked, broken = blocked_or_broken(denials or [], test_command, needed)
     for u in uses:      # a subagent type denied by an Agent(<type>) rule: counted as blocked, not started (K6c)
         res = (tool_results or {}).get(u.get("id")) or {}
         if u["name"] in common.SUBAGENT_TOOLS and res.get("is_error") and "denied by permission rule" in res.get("text", ""):
@@ -190,7 +215,7 @@ def analyze_roles(uses: list[dict], test_command: str, denials: list | None = No
     for u in uses:
         res = (tool_results or {}).get(u.get("id")) or {}
         if (u["name"] in common.SUBAGENT_TOOLS and u.get("id") not in cut and res.get("is_error")
-                and str(u["input"].get("subagent_type") or "") in ROLES):
+                and str(u["input"].get("subagent_type") or "") in roles):
             failed.append(f"{u['input'].get('subagent_type')}: {res.get('text', '')[:100]}")
     spawns = [u for u in uses if u["name"] in common.SUBAGENT_TOOLS and not u.get("parent")
               and not ((tool_results or {}).get(u.get("id")) or {}).get("is_error")]
@@ -200,8 +225,8 @@ def analyze_roles(uses: list[dict], test_command: str, denials: list | None = No
     for call_id, role in role_of.items():
         counts = interrupted if call_id in cut else calls
         counts[role] = counts.get(role, 0) + 1
-    invalid = [f"subagent of type '{r}' called {n} time(s): only {', '.join(ROLES)} are allowed"
-               for r, n in sorted(calls.items()) if r not in ROLES]
+    invalid = [f"subagent of type '{r}' called {n} time(s): only {', '.join(roles)} are allowed"
+               for r, n in sorted(calls.items()) if r not in roles]
     invalid += [f"a needed tool call was denied (broken setup): {b}" for b in broken]
     invalid += [f"a subagent call failed (broken setup): {f}" for f in failed]
     tests, other_shell, read_only_shell, shell_by_role = 0, [], [], {}
@@ -225,7 +250,7 @@ def analyze_roles(uses: list[dict], test_command: str, denials: list | None = No
             continue
         if u["name"] in common.SUBAGENT_TOOLS:
             invalid.append(f"a subagent ({role or 'unknown'}) started another subagent")
-        elif role in ROLES and u["name"] not in ROLES[role]:
+        elif role in roles and u["name"] not in roles[role]:
             invalid.append(f"the {role} subagent used {u['name']} (not one of its tools)")
         elif role is None:
             invalid.append(f"a tool call ({u['name']}) of an unknown subagent")
@@ -611,6 +636,361 @@ def rejudge(run: Run, args) -> int:
     record["roles"] = roles
     run.save()
     return code
+
+
+# --- module mode (Week 7, K1-K11): the two steps of Multi-Agent in run_modules.py ------------------------------------
+
+MODULE_PROMPTS = "multiagent-module"
+MODULE_PROMPT_FILES = ("analyzer-prep.md", "orchestrator.md", "refactoring.md", "reviewer.md")
+MODULE_ROLES = {role: ROLES[role] for role in ("refactoring", "reviewer")}   # the Analyzer runs once, before the loop
+FINDINGS_DIR = "findings"                # in the run's work folder, outside lms/: not measured, not in the test hashes
+FINDINGS_MOUNT = "/exp-findings"         # read-only in a module call; outside the folders closed by M4
+SECTION_START = re.compile(r"^## MODULE: (.+?)\s*$")
+SECTION_END = re.compile(r"^## END MODULE: (.+?)\s*$")
+USAGE_FIELDS = ("invocations", "calls", "input", "cache_write", "cache_read", "max_context", "reads", "distinct_files")
+
+
+def fill_module_prompt(text: str, **values) -> str:
+    """The placeholders of the module mode prompts (``common.fill_prompt`` does not know them). The prompt and the
+    values must match exactly, so a missing or an unused placeholder stops the run before a call."""
+    found = set(re.findall(r"\{([a-z_]+)\}", text))
+    if found != set(values):
+        raise EngineError(f"prompt placeholders {sorted(found)} do not match the values {sorted(values)}")
+    return re.sub(r"\{([a-z_]+)\}", lambda m: str(values[m.group(1)]), text)
+
+
+def module_prompts_sha(prompts: Path) -> str:
+    digest = hashlib.sha256()
+    for name in MODULE_PROMPT_FILES:
+        digest.update(name.encode() + b"\0" + common.load_prompt(prompts / MODULE_PROMPTS, name).encode("utf-8") + b"\0")
+    return digest.hexdigest()
+
+
+def main_texts(stream: str) -> list[str]:
+    """Every text block of the main conversation, in order. The sections of the Analyzer can be spread over several
+    messages (it writes each one after reading its module), so the final message alone is not enough."""
+    events, _ = diagnose_stream.parse_lines(stream)
+    return [block.get("text") or "" for e in events if e.get("type") == "assistant" and not e.get("parent_tool_use_id")
+            for block in (e.get("message") or {}).get("content") or []
+            if isinstance(block, dict) and block.get("type") == "text"]
+
+
+def parse_findings(texts: list[str], names: list[str]) -> tuple[dict[str, dict], list[str]]:
+    """The section of every expected module: ``status`` is ``findings``, ``none`` (the Analyzer wrote NONE),
+    ``empty`` (headings with nothing between them), ``incomplete`` (no end heading) or ``missing``; ``lines`` are the
+    lines of a ``findings`` section. The last complete section of a name wins. Also returns the unexpected names."""
+    sections: dict[str, list[str]] = {}
+    started: list[str] = []
+    current, body = None, []
+    for line in "\n".join(texts).splitlines():
+        start, end = SECTION_START.match(line.strip()), SECTION_END.match(line.strip())
+        if start:
+            current, body = start.group(1), []
+            started.append(current)
+        elif end:
+            if end.group(1) == current:
+                sections[current] = body
+            current, body = None, []
+        elif current is not None:
+            body.append(line.rstrip())
+    out = {}
+    for name in names:
+        lines = [x for x in sections.get(name, []) if x.strip() and not x.strip().startswith("```")]
+        if name not in sections:
+            status = "incomplete" if name in started else "missing"
+        elif not lines:
+            status = "empty"
+        elif len(lines) == 1 and lines[0].strip(" -*_`.").upper() == "NONE":
+            status = "none"
+        else:
+            status = "findings"
+        out[name] = {"status": status, "lines": lines if status == "findings" else []}
+    return out, sorted(set(started) - set(names))
+
+
+def outside_module_reads(uses: list[dict], role_of: dict, module_paths: list[str], findings: str, work: str) -> dict:
+    """Per role: the Read / Glob / Grep calls that look outside the module's files and its findings file (a Glob is
+    judged by the fixed start of its pattern; a Grep or Glob without a folder looks at the whole workspace). They are
+    only counted; they never make a run invalid."""
+    base, out = _norm(work), {}
+    for use in uses:
+        if use["name"] not in READ_TOOLS:
+            continue
+        role = "orchestrator" if not use.get("parent") else role_of.get(use["parent"], "unknown")
+        data = use["input"]
+        target = str(data.get("file_path") or data.get("path") or "")
+        if use["name"] == "Glob":
+            fixed = []
+            for part in str(data.get("pattern") or "").split("/"):
+                if any(c in part for c in "*?[{"):
+                    break
+                fixed.append(part)
+            target = posixpath.join(target, "/".join(fixed)) if fixed else target
+        full = _norm(target or ".", base)
+        if full == _norm(findings, base):
+            continue
+        rel = full
+        for root in (base, "/work"):          # "/work" is the model's folder in the container
+            if full == root or full.startswith(root + "/"):
+                rel = full[len(root) + 1:] or "."
+                break
+        if any((rel + "/").startswith(p) if p.endswith("/") else rel == p for p in module_paths):
+            continue
+        entry = out.setdefault(role, {"count": 0, "targets": []})
+        entry["count"] += 1
+        if rel not in entry["targets"]:
+            entry["targets"].append(rel)
+    return out
+
+
+def reviewer_verdicts(uses: list[dict], tool_results: dict) -> list[str]:
+    """The first word of every Reviewer answer (APPROVE or REJECT); ``?`` if it starts with neither."""
+    verdicts = []
+    for use in uses:
+        if (use["name"] in common.SUBAGENT_TOOLS and not use.get("parent")
+                and use["input"].get("subagent_type") == "reviewer" and use.get("id") in tool_results):
+            first = tool_results[use["id"]]["text"].lstrip(" \n*_`#>").upper()
+            verdicts.append(next((v for v in ("APPROVE", "REJECT") if first.startswith(v)), "?"))
+    return verdicts
+
+
+def usage_by_role(stream: str) -> dict:
+    """Model calls and input / cache tokens per role (``diagnose_stream.py``; output tokens exist only per call)."""
+    return {role: {k: stats[k] for k in USAGE_FIELDS} for role, stats in diagnose_stream.analyze(stream)["roles"].items()}
+
+
+def call_stream(run: Run, number: int) -> str:
+    return (run.out / "calls" / f"call-{number}" / "stream.jsonl").read_text(encoding="utf-8", errors="replace")
+
+
+class MultiAgentModuleHooks:
+    """The two steps of Multi-Agent in module mode (the loop, the stopper and the retries are in run_modules.py)."""
+
+    def __init__(self, feedback_script: Path | None = None):
+        # --local only (tests): a stand-in for feedback_tests.py; in Docker the loop's test command is used
+        self.feedback_script = feedback_script
+
+    # --- before the loop: the Analyzer ---------------------------------------------------------------------------
+    def prepare(self, run: Run) -> list[str]:
+        """One call of the Analyzer alone (read-only tools, no subagent, no tests, so the run lock is free); the
+        engine writes ``findings/mNN.md`` from its answer. A usage-limit cut waits (``--auto-resume``) or stops the
+        run as ``limit_cut``; the call is then made again from the start."""
+        modules = sorted(run.state["modules"], key=lambda m: m["no"])
+        listing = "\n".join(f"- {m['name']}: {', '.join(m['paths'])}" for m in modules)     # names and paths only
+        prompt = fill_module_prompt(common.load_prompt(run.prompts / MODULE_PROMPTS, "analyzer-prep.md"),
+                                    module_list=listing)
+        run.record["prompts_sha256"] = module_prompts_sha(run.prompts)
+        args = common.claude_args(prompt, run.settings["effort"], None, tools=READ_TOOLS, allowed=READ_TOOLS)
+        setup = {"args": args, "tools": READ_TOOLS, "denials_invalid": False}
+        while True:
+            call = run.call(prompt, "analyzer-prep", None, setup)
+            if call["status"] != "limit":
+                break
+            self._limit_in_prepare(run, call)
+        blocked, broken = blocked_or_broken((run.last_parsed["result"] or {}).get("permission_denials") or [], "")
+        invalid = call["invalid"] + [f"a needed tool call was denied (broken setup): {b}" for b in broken]
+        if call["status"] != "ok":
+            invalid.append(f"Analyzer call status {call['status']}")
+        if run.ws.lms_changed():
+            invalid.append("the Analyzer call changed lms/")
+        if invalid:
+            return invalid
+        stream = call_stream(run, call["number"])
+        final = (run.last_parsed["result"] or {}).get("result") or ""
+        found, unexpected = parse_findings(main_texts(stream) + [final], [m["name"] for m in modules])
+        folder = run.ws.root / FINDINGS_DIR
+        folder.mkdir(exist_ok=True)
+        records = []
+        for m in modules:
+            section = found[m["name"]]
+            content = "".join(f"{x}\n" for x in section["lines"]) or ("NONE\n" if section["status"] == "none" else "")
+            name = f"m{m['no']:02d}.md"
+            for target in (folder / name, run.out / FINDINGS_DIR / name):      # the run folder keeps a copy
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            records.append({"no": m["no"], "name": m["name"], "status": section["status"],
+                            "lines": len(section["lines"]), "sha256": common.sha256_file(folder / name)})
+        statuses = [r["status"] for r in records]
+        run.record["findings"] = {"call": call["number"], "modules": records, "unexpected": unexpected,
+                                  "counts": {s: statuses.count(s) for s in sorted(set(statuses))}, "blocked": blocked,
+                                  "usage_by_role": usage_by_role(stream)}
+        run.event(f"findings of {len(records)} module(s): " +
+                  ", ".join(f"{n} {s}" for s, n in run.record["findings"]["counts"].items()))
+        if not any(s in ("findings", "none") for s in statuses):
+            return ["the Analyzer wrote no complete section for any module"]
+        return []
+
+    def _limit_in_prepare(self, run: Run, call: dict) -> None:
+        """The shared loop handles a usage-limit cut only inside a module, so ``prepare`` handles its own: wait for
+        the 5-hour window and return (the call is repeated), or stop the run as ``limit_cut`` for ``--resume-run``."""
+        info = common.limit_info(call.get("rate_limit"))
+        run.record.setdefault("limit_cuts", []).append({"module": None, "step": "prepare", "kind": info["kind"],
+                                                        "resets_at": info["resets_at"], "cut_at": common.CLOCK()})
+        if (getattr(run.args, "auto_resume", False) and info["kind"] == "five_hour" and info["resets_at"] is not None
+                and run.record.get("pauses", 0) < common.MAX_PAUSES):
+            held = run.lock is not None and run.lock.held
+            if held:
+                run.lock.__exit__()
+            run.event("5-hour window full in the Analyzer call: waiting, then the call starts again")
+            waited = common.wait_until(info["resets_at"], common.RESET_MARGIN_S,
+                                       on_tick=lambda left: run.event(f"still waiting: {int(left // 60)} min left"))
+            if held:
+                run.lock.acquire(None)
+            run.record["wait_s"] = round(run.record.get("wait_s", 0) + waited, 1)
+            run.record["pauses"] = run.record.get("pauses", 0) + 1
+            run.save()
+            return
+        run.record["status"] = "limit_cut"
+        common.write_json(run.out / "state.json", run.state)
+        run.event("usage-limit cut in the Analyzer call: continue with --resume-run (the call starts again)")
+        raise EngineError(f"usage-limit cut ({info['kind'] or 'unknown window'}) in the Analyzer call",
+                          common.EXIT_LIMIT)
+
+    # --- one attempt at one module ---------------------------------------------------------------------------------
+    def module_call(self, run: Run, module: dict) -> dict:
+        """One new session (K11): the orchestrator, the Refactoring and Reviewer subagents and the feedback test
+        command on the module's tests. Returns what run_modules.Hooks asks for; it does not commit or measure."""
+        invalid = self._check_before(run, module)
+        if invalid:
+            return {"status": "error", "invalid": invalid, "calls": [], "rate_limit": None}
+        prepared = self._module_setup(run, module)
+        call = run.call(prepared["prompt"], f"multiagent-m{module['no']:02d}-a{module['attempt']}", None,
+                        prepared["setup"])
+        roles = self._record_module_call(run, module, call, prepared)
+        reasons = [] if call["status"] == "limit" else call["invalid"] + roles["invalid"]
+        return {"status": call["status"], "invalid": list(dict.fromkeys(reasons)), "calls": [call["number"]],
+                "rate_limit": call.get("rate_limit")}
+
+    def _check_before(self, run: Run, module: dict) -> list[str]:
+        invalid = []
+        leftovers = [p for p in run.ws.listing() if p.split("/")[0].startswith(".")
+                     or p.split("/")[-1] in common.FORBIDDEN_NAMES]
+        if leftovers:          # without --safe-mode nothing may be there for Claude Code to load
+            invalid.append(f"the model's folder has files Claude Code would load: {', '.join(leftovers[:5])}")
+        if run.record.get("prompts_sha256") != module_prompts_sha(run.prompts):
+            invalid.append("the module mode prompts changed during the run")
+        if not (run.ws.root / FINDINGS_DIR / f"m{module['no']:02d}.md").is_file():
+            invalid.append(f"no findings file for module {module['no']}")
+        return invalid
+
+    def _module_setup(self, run: Run, module: dict) -> dict:
+        """The folders, the config of the test command, the claude arguments and the mounts of one module call."""
+        local, no = run.settings["local"], module["no"]
+        state = Path(module["state_dir"])
+        if state.exists():          # the same attempt again after a usage-limit cut: keep the old snapshots aside
+            cut = 1
+            while state.with_name(f"{state.name}-cut{cut}").exists():
+                cut += 1
+            state.rename(state.with_name(f"{state.name}-cut{cut}"))
+        state.mkdir(parents=True)
+        config_dir = state.with_name(f"config-a{module['attempt']}")
+        config_dir.mkdir(exist_ok=True)
+        tests_dir, tests_before = Path(module["tests_dir"]), Path(module["tests_before"])
+        # run_tests.py compares the hash file with the whole tests folder, so the module's subset needs its own file;
+        # every file of the subset must still be the file the run started with (test protection)
+        hashes, full = common.test_hashes.compute(tests_dir), common.read_json(run.ws.hashes)
+        different = sorted(k for k, v in hashes.items() if full.get(k) != v)
+        if different:
+            raise EngineError(f"the tests of module {no} differ from the tests of the run: {', '.join(different[:5])}",
+                              common.EXIT_INVALID)
+        common.write_json(config_dir / "test-hashes.json", hashes)
+        shutil.copy2(tests_before, config_dir / "tests_before.csv")
+        findings_file = run.ws.root / FINDINGS_DIR / f"m{no:02d}.md"
+        if local:
+            paths = {"code": str(run.ws.model), "project": str(run.ws.start), "tests": str(tests_dir),
+                     "tests_before": str(config_dir / "tests_before.csv"),
+                     "hashes": str(config_dir / "test-hashes.json"), "baseline": str(run.baseline),
+                     "state": str(state), "scripts": str(common.SCRIPTS)}
+            script = self.feedback_script or common.EXPERIMENTS / "feedback_tests.py"
+            command = (f"{shlex.quote(sys.executable)} {shlex.quote(str(script))} "
+                       f"--config {shlex.quote(str(config_dir / 'config.json'))}")
+            findings, findings_path = findings_file.parent.as_posix(), findings_file.as_posix()
+            work, hidden = run.ws.model.as_posix(), ()
+        else:
+            paths = {"code": "/work", "project": MOUNTS["start"], "tests": MOUNTS["tests"],
+                     "tests_before": f"{MOUNTS['config']}/tests_before.csv",
+                     "hashes": f"{MOUNTS['config']}/test-hashes.json", "baseline": MOUNTS["baseline"],
+                     "state": MOUNTS["state"], "scripts": f"{MOUNTS['engine']}/scripts"}
+            command = module["test_command"]
+            findings, findings_path = FINDINGS_MOUNT, f"{FINDINGS_MOUNT}/{findings_file.name}"
+            work, hidden = "/work", tuple(MOUNTS.values())
+        common.write_json(config_dir / "config.json", {**paths, "max_runs": MAX_TEST_RUNS,
+                                                       "timeout": run.settings["test_timeout"]})
+        prompt = fill_module_prompt(common.load_prompt(run.prompts / MODULE_PROMPTS, "orchestrator.md"),
+                                    module=module["name"], module_paths=", ".join(module["paths"]),
+                                    findings_path=findings_path, test_command=command,
+                                    max_refactoring_calls=MAX_REFACTORING_CALLS, max_test_runs=MAX_TEST_RUNS)
+        agents = agents_json(run.prompts / MODULE_PROMPTS, MODULE_ROLES)
+        allowed = (*READ_TOOLS, *EDIT_TOOLS, SPAWN_TOOL, f"Bash({command})")
+        disallowed = deny_rules(hidden) + tuple(f"Agent({a})" for a in BUILTIN_AGENTS)
+        if not local:          # the findings: reading allowed, writing never
+            allowed += (f"Read(/{FINDINGS_MOUNT}/**)",)
+            disallowed += tuple(f"{tool}(/{FINDINGS_MOUNT}/**)" for tool in EDIT_TOOLS)
+        args = common.claude_args(prompt, run.settings["effort"], None, tools=ORCHESTRATOR_TOOLS, allowed=allowed,
+                                  disallowed=disallowed, extra=("--agents", agents), safe_mode=SAFE_MODE)
+        volumes = [] if local else [
+            (str(common.REPO), MOUNTS["engine"], True), (str(run.ws.start), MOUNTS["start"], True),
+            (str(tests_dir), MOUNTS["tests"], True), (str(run.baseline), MOUNTS["baseline"], True),
+            (str(state), MOUNTS["state"], False), (str(config_dir), MOUNTS["config"], True),
+            (str(run.ws.root / FINDINGS_DIR), FINDINGS_MOUNT, True)]
+        run.record.update({"test_command": command, "roles_allowed": {r: list(t) for r, t in MODULE_ROLES.items()},
+                           "budget": {"refactoring_calls": MAX_REFACTORING_CALLS, "test_runs": MAX_TEST_RUNS,
+                                      "per": "module attempt"}})
+        return {"prompt": prompt, "command": command, "state": state, "findings": findings,
+                "findings_path": findings_path, "work": work,
+                # the feedback tests run inside the call, so the run lock stays held (as in the single-piece run)
+                "setup": {"args": args, "tools": INIT_TOOLS, "subagents_allowed": True, "denials_invalid": False,
+                          "hold_lock": True, "shell_check": False, "volumes": volumes,
+                          "env": {"BASH_DEFAULT_TIMEOUT_MS": BASH_TIMEOUT_MS, "BASH_MAX_TIMEOUT_MS": BASH_TIMEOUT_MS}}}
+
+    def _record_module_call(self, run: Run, module: dict, call: dict, prepared: dict) -> dict:
+        """Roles and budget from the stream, and the record of this module call (tokens, time, returns, use per
+        role, reads outside the module, the feedback texts the model got)."""
+        parsed = run.last_parsed
+        uses, results = parsed["uses"], parsed["tool_results"]
+        denials = (parsed["result"] or {}).get("permission_denials") or []
+        roles = analyze_roles(uses, prepared["command"], denials, results, roles=MODULE_ROLES,
+                              needed=(prepared["findings"],))
+        role_of = {u.get("id"): str(u["input"].get("subagent_type") or "") for u in uses
+                   if u["name"] in common.SUBAGENT_TOOLS and not u.get("parent")}
+        denied = {d.get("tool_use_id") for d in denials if isinstance(d, dict)}
+        ran = [u for u in uses if u.get("id") not in denied]
+        wanted = _norm(prepared["findings_path"], prepared["work"])
+        findings_reads = [u for u in ran if u["name"] == "Read"
+                          and _norm(str(u["input"].get("file_path") or ""), prepared["work"]) == wanted]
+        unreadable = [results[u["id"]]["text"][:100] for u in findings_reads
+                      if (results.get(u.get("id")) or {}).get("is_error")]
+        if unreadable:
+            roles["invalid"].append(f"the findings file could not be read (broken setup): {unreadable[0]}")
+        snapshots = []
+        for snap in sorted((prepared["state"] / "snapshots").glob("*")):
+            meta = common.read_json(snap / "meta.json") if (snap / "meta.json").is_file() else {}
+            if (snap / "feedback.txt").is_file():           # K2: what the model was told, kept with the call
+                name = f"calls/call-{call['number']}/feedback-{snap.name}.txt"
+                shutil.copy2(snap / "feedback.txt", run.out / name)
+                meta["feedback_file"] = name
+            snapshots.append(meta)
+        refactorings = roles["subagent_calls"].get("refactoring", 0)
+        findings = next(r for r in run.record["findings"]["modules"] if r["no"] == module["no"])
+        call.update({"module": module["no"], "attempt": module["attempt"], "subagent_calls": roles["subagent_calls"],
+                     "test_runs": roles["test_runs"], "blocked": roles["blocked"]})
+        run.record.setdefault("module_calls", []).append({
+            "module": module["no"], "name": module["name"], "attempt": module["attempt"], "call": call["number"],
+            "status": call["status"], "wall_s": call["wall_s"], "usd": call["usd_diff"], "tokens": call["tokens"],
+            "refactoring_calls": refactorings, "returns": max(refactorings - 1, 0),
+            "reviewer_calls": roles["subagent_calls"].get("reviewer", 0),
+            "reviewer_verdicts": reviewer_verdicts(uses, results), "test_runs": roles["test_runs"],
+            "test_snapshots": snapshots, "findings_status": findings["status"], "findings_read": bool(findings_reads),
+            "outside_module_reads": outside_module_reads(ran, role_of, module["paths"], prepared["findings_path"],
+                                                         prepared["work"]),
+            "usage_by_role": usage_by_role(call_stream(run, call["number"])), "blocked": roles["blocked"],
+            "read_only_shell_by_role": roles["read_only_shell_by_role"],
+            "interrupted_by_limit": roles["interrupted_by_limit"], "invalid": roles["invalid"]})
+        run.save()
+        return roles
+
+
+MODULE_HOOKS = MultiAgentModuleHooks()
 
 
 def main(argv: list[str] | None = None, toolkit: common.Toolkit | None = None) -> int:
