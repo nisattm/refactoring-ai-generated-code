@@ -38,7 +38,8 @@ def section(name: str, *lines: str) -> str:
 
 
 LOANS_LINE = "- lms/loans/service.py | fee | split it | two tasks"
-ANALYZER = {"text": section(CORE, "NONE") + "\n\n" + section(LOANS, LOANS_LINE)}
+CORE_LINE = "- lms/core/clock.py | now | name the type | unclear"
+ANALYZER = {"text": section(CORE, CORE_LINE) + "\n\n" + section(LOANS, LOANS_LINE)}
 
 
 def module_steps(write: dict, *more: dict) -> dict:
@@ -114,21 +115,71 @@ def test_findings_files_and_their_record(tmp_path, monkeypatch):
     _, _, _, rec = start(tmp_path, monkeypatch, [ANALYZER, module_steps(BETTER_LOANS), module_steps(BETTER_CORE)])
     for folder in (tmp_path / "work-m1" / "findings", tmp_path / "out" / "multiagent" / "m1" / "findings"):
         assert (folder / "m05.md").read_text() == LOANS_LINE + "\n"
-        assert (folder / "m01.md").read_text() == "NONE\n"
-    assert [(r["no"], r["status"], r["lines"]) for r in rec["findings"]["modules"]] == [(1, "none", 0),
+        assert (folder / "m01.md").read_text() == CORE_LINE + "\n"
+    assert [(r["no"], r["status"], r["lines"]) for r in rec["findings"]["modules"]] == [(1, "findings", 1),
                                                                                         (5, "findings", 1)]
-    assert rec["findings"]["counts"] == {"findings": 1, "none": 1} and rec["findings"]["call"] == 1
+    assert rec["findings"]["counts"] == {"findings": 2} and rec["findings"]["call"] == 1
+    assert rec["analyzer_skips"] == [] and rec["analyzer_skip_counts"] == {"analyzer_none": 0, "analyzer_missing": 0}
     assert "orchestrator" in rec["findings"]["usage_by_role"]
     assert not (tmp_path / "work-m1" / "model" / "findings").exists()                 # outside the measured code
 
 
-def test_a_missing_section_gives_an_empty_file_recorded_apart_from_none(tmp_path, monkeypatch):
-    calls = [{"text": section(LOANS, LOANS_LINE)}, module_steps(BETTER_LOANS), module_steps(BETTER_CORE)]
+def test_a_module_with_none_gets_no_call(tmp_path, monkeypatch):
+    calls = [{"text": section(CORE, "NONE") + "\n" + section(LOANS, LOANS_LINE)}, module_steps(BETTER_LOANS)]
+    _, toolkit, code, rec = start(tmp_path, monkeypatch, calls)
+    assert code == 0 and rec["outcome"] == "success", rec["reasons"]
+    assert (tmp_path / "out" / "multiagent" / "m1" / "findings" / "m01.md").read_text() == "NONE\n"
+    assert [c["kind"] for c in rec["calls"]] == ["analyzer-prep", "multiagent-m05-a1"]
+    assert [c["module"] for c in rec["module_calls"]] == [5]
+    assert rec["analyzer_skips"] == [{"module": 1, "name": CORE, "reason": "analyzer_none", "section_status": "none",
+                                      "note": "Analyzer: sorun yok, atlandı"}]
+    assert rec["analyzer_skip_counts"] == {"analyzer_none": 1, "analyzer_missing": 0}
+    core = rec["modules"][1]
+    assert core["result"] == "no_change" and core["attempts"] == [
+        {"attempt": 1, "calls": [], "outside_module_changes": 0, "skipped_call": "analyzer_none",
+         "note": "Analyzer: sorun yok, atlandı", "changed": False}]
+    assert any("Analyzer: sorun yok, atlandı" in e["text"] for e in rec["events"])
+    assert not (tmp_path / "work-m1" / "modules" / "m01" / "a1").exists()           # nothing was prepared for a call
+    assert [m["label"].split("-", 1)[1] for m in toolkit.measured] == ["modules-m05-a1", "final"]   # no stopper
+
+
+@pytest.mark.parametrize("core_text, status", [
+    ("", "missing"),
+    ("## MODULE: Core\n- lms/core/clock.py | now | cut off", "incomplete"),
+    ("## MODULE: Core\n## END MODULE: Core", "empty"),
+])
+def test_a_module_without_a_section_gets_no_call_and_is_counted_apart(tmp_path, monkeypatch, core_text, status):
+    calls = [{"text": section(LOANS, LOANS_LINE) + "\n" + core_text}, module_steps(BETTER_LOANS)]
     _, _, code, rec = start(tmp_path, monkeypatch, calls)
-    assert code == 0
+    assert code == 0, rec["reasons"]
     assert (tmp_path / "out" / "multiagent" / "m1" / "findings" / "m01.md").read_text() == ""
-    assert rec["findings"]["modules"][0]["status"] == "missing" and rec["findings"]["counts"]["missing"] == 1
-    assert [c["findings_status"] for c in rec["module_calls"]] == ["findings", "missing"]
+    assert rec["findings"]["modules"][0]["status"] == status and len(rec["calls"]) == 2
+    assert [(s["module"], s["reason"], s["section_status"]) for s in rec["analyzer_skips"]] == [
+        (1, "analyzer_missing", status)]
+    assert rec["analyzer_skip_counts"] == {"analyzer_none": 0, "analyzer_missing": 1}
+    assert rec["modules"][1]["result"] == "no_change"
+
+
+def test_all_modules_without_findings_is_a_run_without_module_calls(tmp_path, monkeypatch):
+    calls = [{"text": section(CORE, "NONE") + "\n" + section(LOANS, "NONE")}]
+    _, toolkit, code, rec = start(tmp_path, monkeypatch, calls)
+    assert code == 0 and rec["outcome"] == "no_change" and toolkit.measured == []
+    assert len(rec["calls"]) == 1 and "module_calls" not in rec
+    assert rec["analyzer_skip_counts"] == {"analyzer_none": 2, "analyzer_missing": 0}
+    assert support.read_runs(tmp_path)[0]["calls"] == "1"
+
+
+def test_a_skipped_module_is_recorded_once_over_a_resume(tmp_path, monkeypatch):
+    analyzer = {"text": section(CORE, CORE_LINE) + "\n" + section(LOANS, "NONE")}     # Loans comes first
+    cut = {**module_steps(BETTER_CORE), "limit": True}
+    project, toolkit, code, rec = start(tmp_path, monkeypatch, [analyzer, cut])
+    assert code == common.EXIT_LIMIT and len(rec["analyzer_skips"]) == 1
+    support.scenario(monkeypatch, tmp_path, [analyzer, cut, module_steps(BETTER_CORE)])
+    code = run_modules.main(["--approach", "multiagent", *support.argv(project, "m1", "--resume-run")], toolkit,
+                            ma.MultiAgentModuleHooks(FAKE_FEEDBACK))
+    rec = json.loads((tmp_path / "out" / "multiagent" / "m1" / "run.json").read_text())
+    assert code == 0 and [s["module"] for s in rec["analyzer_skips"]] == [5]
+    assert rec["analyzer_skip_counts"] == {"analyzer_none": 1, "analyzer_missing": 0}
 
 
 def test_no_section_at_all_makes_the_run_invalid(tmp_path, monkeypatch):
