@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parents[1]
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS / "tests" / "fixtures" / "experiments"))
+sys.path.insert(0, str(SCRIPTS / "tests"))
 
 import support  # noqa: E402
 from support import common, quality  # noqa: E402
@@ -78,6 +80,9 @@ def make_modules_project(tmp_path) -> dict:
             (tests / kind / f"test_{stem}.py").write_text("def test_x():\n    pass\n")
     (tests / "conftest.py").write_text("")
     (project["prompts"] / "single-module.md").write_text("Refactor {module_name} ({module_paths}).\n")
+    (project["prompts"] / "iterative-module-round-1.md").write_text("Refactor {module_name} ({module_paths}).\n")
+    (project["prompts"] / "iterative-module-round-n.md").write_text(
+        "{reverted}\n{feedback}\nReview {round} of {max_rounds}: {module_name} ({module_paths}).\n")
     return project
 
 
@@ -100,12 +105,12 @@ class ScopedToolkit(support.FakeToolkit):
         return super().measure(run, tree, out, label, code_sha, test_set, previous_best)
 
 
-def start(tmp_path, monkeypatch, calls, *extra, run_id="m1", hooks=None):
+def start(tmp_path, monkeypatch, calls, *extra, run_id="m1", hooks=None, approach="single"):
     project = make_modules_project(tmp_path)
     support.scenario(monkeypatch, tmp_path, calls)
     toolkit = ScopedToolkit()
-    code = run_modules.main(["--approach", "single", *support.argv(project, run_id, *extra)], toolkit, hooks)
-    out = tmp_path / "out" / "single" / run_id
+    code = run_modules.main(["--approach", approach, *support.argv(project, run_id, *extra)], toolkit, hooks)
+    out = tmp_path / "out" / approach / run_id
     record = json.loads((out / "run.json").read_text()) if (out / "run.json").is_file() else None
     return project, toolkit, code, record
 
@@ -224,14 +229,69 @@ def test_a_failed_prepare_makes_the_run_invalid(tmp_path, monkeypatch):
     assert code == common.EXIT_INVALID and rec["reasons"] == ["the Analyzer wrote no findings"] and rec["calls"] == []
 
 
-def test_approaches_without_module_hooks_say_so(tmp_path):
-    for approach in ("iterative", "multiagent"):
-        try:
-            run_modules.hooks_for(approach)
-        except common.EngineError as exc:
-            assert ("Fatima" if approach == "iterative" else "Nisa") in str(exc)
-        else:
-            raise AssertionError(approach)
+def test_multiagent_without_module_hooks_says_so(monkeypatch):
+    import run_multiagent
+    monkeypatch.delattr(run_multiagent, "MODULE_HOOKS", raising=False)
+    try:
+        run_modules.hooks_for("multiagent")
+    except common.EngineError as exc:
+        assert "Nisa" in str(exc)
+    else:
+        raise AssertionError("multiagent")
+    assert isinstance(run_modules.hooks_for("iterative"), run_modules.IterativeHooks)
+
+
+# --- Iterative in module mode (K10, K11) -----------------------------------------------------------------------------
+
+DONE = {"text": "Nothing left.\nREFACTORING_DONE"}
+
+
+def test_iterative_rounds_inside_a_module_then_the_stopper(tmp_path, monkeypatch):
+    calls = [{"write": BETTER_LOANS}, DONE, {"write": BETTER_CORE}, DONE]
+    project, toolkit, code, rec = start(tmp_path, monkeypatch, calls, approach="iterative", run_id="i1")
+    assert code == 0 and rec["outcome"] == "success"
+    loans = rec["modules"][0]["attempts"][0]
+    assert loans["calls"] == [1, 2] and [r["accepted"] for r in loans["rounds"]] == [True] and loans["best_round"] == 1
+    assert loans["rounds"][0]["tag"] == "exp/iterative/i1/m05-a1-r1" and loans["passed"] is True
+    # a round is measured with the module's tests; then the stopper; then the next module
+    labels = [x["label"].split("-", 1)[1] for x in toolkit.scopes]
+    assert labels == ["modules-m05-a1-r1", "modules-m05-a1", "modules-m01-a1-r1", "modules-m01-a1", "final"]
+    assert toolkit.scopes[0]["tests"] == toolkit.scopes[1]["tests"]
+    args = [support.fake_args(tmp_path, n) for n in (1, 2, 3)]
+    assert "--resume" not in args[0] and args[1][args[1].index("--resume") + 1] == "session-1"   # same session inside
+    assert "--resume" not in args[2]                                                             # a new one per module
+    second = args[1][args[1].index("-p") + 1]
+    assert second.startswith(common.ACCEPTED_TEXT) and "Review 2 of 4: Loans and returns (lms/loans/)." in second
+
+
+def test_iterative_rejected_round_goes_back_and_gets_the_feedback(tmp_path, monkeypatch):
+    broken = {"lms/loans/service.py": "def fee(days):\n    return 0\n",
+              "lms/loans/quality.json": quality(fail={"feedback": ["T-A-02-a"]})}
+    fixed = {"write": {"lms/loans/quality.json": quality(mean_cc=2.5, fail={}),
+                       "lms/loans/service.py": "def fee(days):\n    return 2 * days\n"}, **DONE}
+    calls = [{"write": broken}, fixed, {"write": BETTER_CORE}, DONE]
+    _, toolkit, code, rec = start(tmp_path, monkeypatch, calls, approach="iterative", run_id="i2")
+    loans = rec["modules"][0]["attempts"][0]
+    assert [(r["round"], r["accepted"], r["regressions"]) for r in loans["rounds"]] == [(1, False, 1), (2, True, 0)]
+    assert loans["best_round"] == 2 and loans["passed"] is True and code == 0
+    prompt = support.fake_args(tmp_path, 2)
+    text = prompt[prompt.index("-p") + 1]
+    assert text.startswith(common.REVERTED_TEXT) and "T-A-02-a: AssertionError" in text
+    assert "modules-m05-a1-r2" in toolkit.scopes[1]["label"]
+
+
+def test_iterative_module_prompts_are_neutral():
+    import test_prompts
+    for name in ("iterative-module-round-1.md", "iterative-module-round-n.md", "single-module.md"):
+        text = (REPO / "experiments" / "prompts" / name).read_text(encoding="utf-8")
+        words = " ".join(re.findall(r"[a-z]+(?: [a-z]+)?", text.lower().replace(test_prompts.BEHAVIOR.lower(), "")))
+        assert not [w for w in test_prompts.FORBIDDEN if re.search(rf"\b{re.escape(w)}", words)], name
+        for placeholder in re.findall(r"\{[a-z_]+\}", text):
+            assert placeholder in common.PLACEHOLDERS + common.MODULE_PLACEHOLDERS
+    filled = common.fill_prompt((REPO / "experiments" / "prompts" / "iterative-module-round-n.md").read_text(),
+                                round=2, max_rounds=4, feedback="", reverted="", module_name="Core",
+                                module_paths="lms/core/")
+    assert not re.search(r"\{[a-z_]+\}", filled)
 
 
 def test_stopper_verdict():
@@ -242,3 +302,12 @@ def test_stopper_verdict():
         ["API changed (real API change)"]
     assert "does not load" in run_modules.stopper_verdict({**ok, "api_loads": False, "api_changed": True})[0]
     assert run_modules.stopper_verdict({**ok, "status": "timeout"})[0].startswith("the tests timed out")
+
+
+def test_a_trial_baseline_without_files_csv_takes_the_paths_of_the_full_code(tmp_path):
+    # results/baseline/trial/*: the detail CSVs are not committed (pilot-ce03f54-v2 has no files.csv)
+    pilot = REPO / "results" / "baseline" / "trial" / "pilot-ce03f54-v2"
+    shutil.copy2(pilot / "modules.csv", tmp_path / "modules.csv")
+    modules = mod.load_modules(tmp_path)
+    assert mod.files_csv(tmp_path) == mod.FALLBACK_FILES
+    assert [m["no"] for m in modules] == list(range(1, 15)) and modules[4]["paths"] == ["lms/loans/"]
