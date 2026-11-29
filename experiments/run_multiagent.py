@@ -648,6 +648,9 @@ FINDINGS_MOUNT = "/exp-findings"         # read-only in a module call; outside t
 SECTION_START = re.compile(r"^## MODULE: (.+?)\s*$")
 SECTION_END = re.compile(r"^## END MODULE: (.+?)\s*$")
 USAGE_FIELDS = ("invocations", "calls", "input", "cache_write", "cache_read", "max_context", "reads", "distinct_files")
+# A module without findings gets no call (decision of 29 November): (reason in run.json, the note written with it)
+SKIP_NONE = ("analyzer_none", "Analyzer: sorun yok, atlandı")                       # the Analyzer wrote NONE
+SKIP_MISSING = ("analyzer_missing", "Analyzer: bölüm yazılmamış, atlandı")          # no usable section
 
 
 def fill_module_prompt(text: str, **values) -> str:
@@ -814,6 +817,8 @@ class MultiAgentModuleHooks:
         run.record["findings"] = {"call": call["number"], "modules": records, "unexpected": unexpected,
                                   "counts": {s: statuses.count(s) for s in sorted(set(statuses))}, "blocked": blocked,
                                   "usage_by_role": usage_by_role(stream)}
+        run.record["analyzer_skips"] = []                              # filled by module_call, one entry per module
+        run.record["analyzer_skip_counts"] = {SKIP_NONE[0]: 0, SKIP_MISSING[0]: 0}
         run.event(f"findings of {len(records)} module(s): " +
                   ", ".join(f"{n} {s}" for s, n in run.record["findings"]["counts"].items()))
         if not any(s in ("findings", "none") for s in statuses):
@@ -849,10 +854,14 @@ class MultiAgentModuleHooks:
     # --- one attempt at one module ---------------------------------------------------------------------------------
     def module_call(self, run: Run, module: dict) -> dict:
         """One new session (K11): the orchestrator, the Refactoring and Reviewer subagents and the feedback test
-        command on the module's tests. Returns what run_modules.Hooks asks for; it does not commit or measure."""
+        command on the module's tests. A module without findings gets no call. Returns what run_modules.Hooks asks for;
+        it does not commit or measure."""
         invalid = self._check_before(run, module)
         if invalid:
             return {"status": "error", "invalid": invalid, "calls": [], "rate_limit": None}
+        skipped = self._skip_without_findings(run, module)
+        if skipped:
+            return skipped
         prepared = self._module_setup(run, module)
         call = run.call(prepared["prompt"], f"multiagent-m{module['no']:02d}-a{module['attempt']}", None,
                         prepared["setup"])
@@ -860,6 +869,21 @@ class MultiAgentModuleHooks:
         reasons = [] if call["status"] == "limit" else call["invalid"] + roles["invalid"]
         return {"status": call["status"], "invalid": list(dict.fromkeys(reasons)), "calls": [call["number"]],
                 "rate_limit": call.get("rate_limit")}
+
+    def _skip_without_findings(self, run: Run, module: dict) -> dict | None:
+        """No call for a module whose findings say NONE (``analyzer_none``) or that has no usable section
+        (``analyzer_missing``: missing, incomplete or empty). Nothing changes, so the shared loop records the module as
+        ``no_change``; why it was skipped is in ``analyzer_skips``, the counts and the attempt of the module."""
+        status = next(r["status"] for r in run.record["findings"]["modules"] if r["no"] == module["no"])
+        if status == "findings":
+            return None
+        reason, note = SKIP_NONE if status == "none" else SKIP_MISSING
+        run.record["analyzer_skips"].append({"module": module["no"], "name": module["name"], "reason": reason,
+                                             "section_status": status, "note": note})
+        run.record["analyzer_skip_counts"][reason] += 1
+        run.event(f"module {module['no']}: {note} ({reason})")
+        return {"status": "ok", "invalid": [], "calls": [], "rate_limit": None,
+                "detail": {"skipped_call": reason, "note": note}}      # the loop adds ``detail`` to the attempt
 
     def _check_before(self, run: Run, module: dict) -> list[str]:
         invalid = []
