@@ -1,1 +1,1 @@
-"""Module placeholder; implemented in a later step."""
+"""Module 9: catalog search (``service``: query logic, ``schemas``: response models)."""

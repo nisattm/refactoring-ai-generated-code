@@ -21,9 +21,35 @@ from lms.search.schemas import SearchItemOut
 
 SortKey = Literal["relevance", "title", "year_desc", "year_asc", "popularity"]
 
+# Score values of LIB-SRCH-05.
+SCORE_ISBN_EXACT = 10
+SCORE_TITLE = 3
+SCORE_AUTHOR = 2
+SCORE_SUBTITLE_OR_PUBLISHER = 1
+
+
+# --- Match primitives ---------------------------------------------------------------------------
+
+
+def tokens_of(q: str | None) -> list[str]:
+    """LIB-SRCH-02: the normalized white-space separated tokens of ``q``."""
+    return [normalize(t) for t in (q or "").split()]
+
 
 def _contains(column: sa.ColumnElement[str | None], needle: str) -> sa.ColumnElement[bool]:
     return sa.func.instr(column, needle) > 0
+
+
+def _title_contains(needle: str) -> sa.ColumnElement[bool]:
+    return _contains(Book.title_key, needle)
+
+
+def _subtitle_contains(needle: str) -> sa.ColumnElement[bool]:
+    return _contains(sa.func.lms_normalize(Book.subtitle), needle)
+
+
+def _publisher_contains(needle: str) -> sa.ColumnElement[bool]:
+    return _contains(Publisher.name_key, needle)
 
 
 def _author_contains(needle: str) -> sa.ColumnElement[bool]:
@@ -34,17 +60,15 @@ def _author_contains(needle: str) -> sa.ColumnElement[bool]:
     )
 
 
-def tokens_of(q: str | None) -> list[str]:
-    """LIB-SRCH-02: the normalized white-space separated tokens of ``q``."""
-    return [normalize(t) for t in (q or "").split()]
+# --- Query-text matching and scoring ------------------------------------------------------------
 
 
 def _token_match(token: str) -> sa.ColumnElement[bool]:
     return sa.or_(
-        _contains(Book.title_key, token),
-        _contains(sa.func.lms_normalize(Book.subtitle), token),
+        _title_contains(token),
+        _subtitle_contains(token),
         _author_contains(token),
-        _contains(Publisher.name_key, token),
+        _publisher_contains(token),
         _contains(Book.isbn, token),
     )
 
@@ -52,24 +76,114 @@ def _token_match(token: str) -> sa.ColumnElement[bool]:
 def _token_score(token: str) -> sa.ColumnElement[int]:
     """LIB-SRCH-05: the highest applicable value for one token."""
     return sa.case(
-        (Book.isbn == token, 10),
-        (_contains(Book.title_key, token), 3),
-        (_author_contains(token), 2),
-        (
-            sa.or_(_contains(sa.func.lms_normalize(Book.subtitle), token), _contains(Publisher.name_key, token)),
-            1,
-        ),
+        (Book.isbn == token, SCORE_ISBN_EXACT),
+        (_title_contains(token), SCORE_TITLE),
+        (_author_contains(token), SCORE_AUTHOR),
+        (sa.or_(_subtitle_contains(token), _publisher_contains(token)), SCORE_SUBTITLE_OR_PUBLISHER),
         else_=0,
     )
 
 
-def _loan_counts() -> sa.Subquery:
+def _total_score(tokens: list[str]) -> sa.ColumnElement[int]:
+    if not tokens:
+        return sa.literal(0)
+    return sum((_token_score(t) for t in tokens[1:]), _token_score(tokens[0]))
+
+
+# --- Filters ------------------------------------------------------------------------------------
+
+
+def _copy_condition(available_only: bool, branch_id: int | None) -> sa.ColumnElement[bool] | None:
+    """LIB-SRCH-04: the filter on the copies of a book."""
+    if available_only:
+        copy_filter = [Copy.book_id == Book.id, Copy.status == "available"]
+        if branch_id is not None:
+            copy_filter.append(Copy.current_branch_id == branch_id)
+        return sa.exists().where(*copy_filter)
+    if branch_id is not None:
+        return sa.exists().where(
+            Copy.book_id == Book.id, Copy.current_branch_id == branch_id, Copy.status.not_in(GONE_STATUSES)
+        )
+    return None
+
+
+def _filter_conditions(
+    tokens: list[str],
+    *,
+    author: str | None,
+    publisher: str | None,
+    language: str | None,
+    year_from: int | None,
+    year_to: int | None,
+    classification_prefix: str | None,
+    branch_id: int | None,
+    available_only: bool,
+) -> list[sa.ColumnElement[bool]]:
+    conditions: list[sa.ColumnElement[bool]] = [_token_match(t) for t in tokens]
+
+    if author:
+        conditions.append(_author_contains(normalize(author)))
+    if publisher:
+        conditions.append(_publisher_contains(normalize(publisher)))
+    if language:
+        conditions.append(Book.language == language)
+    if year_from is not None:
+        conditions.append(Book.publication_year >= year_from)
+    if year_to is not None:
+        conditions.append(Book.publication_year <= year_to)
+    if classification_prefix:
+        conditions.append(Book.classification.startswith(classification_prefix, autoescape=True))
+
+    copy_condition = _copy_condition(available_only, branch_id)
+    if copy_condition is not None:
+        conditions.append(copy_condition)
+    return conditions
+
+
+# --- Loan counts and ordering -------------------------------------------------------------------
+
+
+def _loan_count_query() -> sa.Select:
+    """Number of loans per book (only books that have loans)."""
     return (
         sa.select(Copy.book_id.label("book_id"), sa.func.count(Loan.id).label("loan_count"))
         .join(Loan, Loan.copy_id == Copy.id)
         .group_by(Copy.book_id)
-        .subquery()
     )
+
+
+def _loan_counts_of(db: Session, book_ids: list[int]) -> dict[int, int]:
+    if not book_ids:
+        return {}
+    query = _loan_count_query().where(Copy.book_id.in_(book_ids))
+    return {book_id: count for book_id, count in db.execute(query)}
+
+
+def _books_by_id(db: Session, book_ids: list[int]) -> dict[int, Book]:
+    if not book_ids:
+        return {}
+    return {b.id: b for b in db.scalars(sa.select(Book).where(Book.id.in_(book_ids)))}
+
+
+def _order_by(sort: SortKey, loan_counts: sa.Subquery | None) -> list[sa.ColumnElement]:
+    """Ordering for ``sort``; the normalized title and the id are the tie-breakers.
+
+    ``loan_counts`` is the joined ``_loan_count_query`` subquery; it is needed for ``popularity`` only.
+    """
+    tie_breakers = [Book.title_key, Book.id]
+    if sort == "popularity":
+        assert loan_counts is not None
+        return [sa.func.coalesce(loan_counts.c.loan_count, 0).desc(), *tie_breakers]
+    if sort == "title":
+        return tie_breakers
+    if sort == "year_desc":
+        return [Book.publication_year.desc(), *tie_breakers]
+    if sort == "year_asc":
+        return [Book.publication_year, *tie_breakers]
+    return [sa.literal_column("score").desc(), *tie_breakers]
+
+
+# --- Public API ---------------------------------------------------------------------------------
 
 
 def search_books(
@@ -88,73 +202,34 @@ def search_books(
     sort: SortKey,
 ) -> Page[SearchItemOut]:
     tokens = tokens_of(q)
-    conditions: list[sa.ColumnElement[bool]] = [_token_match(t) for t in tokens]
+    conditions = _filter_conditions(
+        tokens,
+        author=author,
+        publisher=publisher,
+        language=language,
+        year_from=year_from,
+        year_to=year_to,
+        classification_prefix=classification_prefix,
+        branch_id=branch_id,
+        available_only=available_only,
+    )
 
-    if author:
-        conditions.append(_author_contains(normalize(author)))
-    if publisher:
-        conditions.append(_contains(Publisher.name_key, normalize(publisher)))
-    if language:
-        conditions.append(Book.language == language)
-    if year_from is not None:
-        conditions.append(Book.publication_year >= year_from)
-    if year_to is not None:
-        conditions.append(Book.publication_year <= year_to)
-    if classification_prefix:
-        conditions.append(Book.classification.startswith(classification_prefix, autoescape=True))
-
-    # LIB-SRCH-04
-    if available_only:
-        copy_filter = [Copy.book_id == Book.id, Copy.status == "available"]
-        if branch_id is not None:
-            copy_filter.append(Copy.current_branch_id == branch_id)
-        conditions.append(sa.exists().where(*copy_filter))
-    elif branch_id is not None:
-        conditions.append(
-            sa.exists().where(
-                Copy.book_id == Book.id, Copy.current_branch_id == branch_id, Copy.status.not_in(GONE_STATUSES)
-            )
-        )
-
-    score: sa.ColumnElement[int] = sa.literal(0)
-    if tokens:
-        score = sum((_token_score(t) for t in tokens[1:]), _token_score(tokens[0]))
-
-    base = sa.select(Book.id.label("id"), Book.title_key.label("title_key"), score.label("score")).join(
+    base = sa.select(Book.id.label("id"), Book.title_key.label("title_key"), _total_score(tokens).label("score")).join(
         Publisher, Publisher.id == Book.publisher_id
     )
     if conditions:
         base = base.where(*conditions)
 
-    if sort == "popularity":
-        counts = _loan_counts()
+    counts = _loan_count_query().subquery() if sort == "popularity" else None
+    if counts is not None:
         base = base.outerjoin(counts, counts.c.book_id == Book.id)
-        order = [sa.func.coalesce(counts.c.loan_count, 0).desc(), Book.title_key, Book.id]
-    elif sort == "title":
-        order = [Book.title_key, Book.id]
-    elif sort == "year_desc":
-        order = [Book.publication_year.desc(), Book.title_key, Book.id]
-    elif sort == "year_asc":
-        order = [Book.publication_year, Book.title_key, Book.id]
-    else:
-        order = [sa.literal_column("score").desc(), Book.title_key, Book.id]
 
     total = db.scalar(sa.select(sa.func.count()).select_from(base.order_by(None).subquery())) or 0
-    rows = db.execute(base.order_by(*order).limit(page.page_size).offset(page.offset)).all()
+    rows = db.execute(base.order_by(*_order_by(sort, counts)).limit(page.page_size).offset(page.offset)).all()
 
     book_ids = [r.id for r in rows]
-    loan_counts: dict[int, int] = {}
-    if book_ids:
-        loan_counts = {
-            book_id: count
-            for book_id, count in db.execute(
-                sa.select(Copy.book_id, sa.func.count(Loan.id))
-                .join(Loan, Loan.copy_id == Copy.id)
-                .where(Copy.book_id.in_(book_ids))
-                .group_by(Copy.book_id)
-            )
-        }
-    books = {b.id: b for b in db.scalars(sa.select(Book).where(Book.id.in_(book_ids)))} if book_ids else {}
+    loan_counts = _loan_counts_of(db, book_ids)
+    books = _books_by_id(db, book_ids)
     items = [
         SearchItemOut(book=book_out(db, books[r.id]), score=int(r.score), loan_count=loan_counts.get(r.id, 0))
         for r in rows
