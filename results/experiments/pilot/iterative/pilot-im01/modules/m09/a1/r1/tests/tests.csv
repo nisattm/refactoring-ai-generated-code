@@ -1,0 +1,16 @@
+case,module,table,type,set,result
+T-API-01-a,14,api,Normal,feedback,passed
+T-API-03-a,14,api,Normal,feedback,passed
+T-API-05-a,14,api,Error,feedback,passed
+T-E2E-01,e2e,e2e,Scenario,feedback,passed
+T-E2E-03,e2e,e2e,Scenario,feedback,passed
+T-E2E-05,e2e,e2e,Scenario,feedback,passed
+T-E2E-07,e2e,e2e,Scenario,feedback,passed
+T-E2E-09,e2e,e2e,Scenario,feedback,passed
+T-E2E-11,e2e,e2e,Scenario,feedback,passed
+T-SRCH-01-a,9,search,Normal,feedback,passed
+T-SRCH-02-a,9,search,Normal,feedback,passed
+T-SRCH-03-a,9,search,Normal,feedback,passed
+T-SRCH-05-a,9,search,Normal,feedback,passed
+T-SRCH-06-a,9,search,Normal,feedback,passed
+T-SRCH-07-a,9,search,Normal,feedback,passed

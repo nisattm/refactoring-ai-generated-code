@@ -1,0 +1,26 @@
+{
+  "label": "pilot-im01-final",
+  "code_sha": "d487a04cf5df117a84c5870973f71f172cf266fa",
+  "set": "both",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 21.2
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 245.3
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 7.3
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}
