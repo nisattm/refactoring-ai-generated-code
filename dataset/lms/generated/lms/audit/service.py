@@ -40,6 +40,10 @@ def changes(old: dict[str, Any], new: dict[str, Any]) -> dict[str, dict[str, Any
     return {k: {"old": old[k], "new": new[k]} for k in new if old.get(k) != new[k]}
 
 
+def _local_midnight(day: datetime.date) -> datetime.datetime:
+    return datetime.datetime.combine(day, datetime.time.min, LOCAL_TZ)
+
+
 def audit_list_stmt(
     *,
     event: str | None = None,
@@ -51,17 +55,17 @@ def audit_list_stmt(
 ) -> sa.Select[tuple[AuditEntry]]:
     """LIB-AUD-03: newest first; ``date_from`` and ``date_to`` are inclusive local dates of ``at``."""
     stmt = sa.select(AuditEntry).order_by(AuditEntry.id.desc())
-    if event is not None:
-        stmt = stmt.where(AuditEntry.event == event)
-    if actor_user_id is not None:
-        stmt = stmt.where(AuditEntry.actor_user_id == actor_user_id)
-    if entity_type is not None:
-        stmt = stmt.where(AuditEntry.entity_type == entity_type)
-    if entity_id is not None:
-        stmt = stmt.where(AuditEntry.entity_id == entity_id)
+    equals = (
+        (AuditEntry.event, event),
+        (AuditEntry.actor_user_id, actor_user_id),
+        (AuditEntry.entity_type, entity_type),
+        (AuditEntry.entity_id, entity_id),
+    )
+    for column, value in equals:
+        if value is not None:
+            stmt = stmt.where(column == value)
     if date_from is not None:
-        stmt = stmt.where(AuditEntry.at >= datetime.datetime.combine(date_from, datetime.time.min, LOCAL_TZ))
+        stmt = stmt.where(AuditEntry.at >= _local_midnight(date_from))
     if date_to is not None and date_to < datetime.date.max:
-        end = datetime.datetime.combine(date_to + datetime.timedelta(days=1), datetime.time.min, LOCAL_TZ)
-        stmt = stmt.where(AuditEntry.at < end)
+        stmt = stmt.where(AuditEntry.at < _local_midnight(date_to + datetime.timedelta(days=1)))
     return stmt

@@ -6,7 +6,7 @@ from typing import Any
 
 from sqlalchemy.orm import sessionmaker
 
-from lms.audit import exporter
+from lms.audit.exporter import build_document, record_export
 from lms.audit.importer import import_data
 from lms.auth.bootstrap import ensure_bootstrap_admin
 from lms.core.clock import local_now
@@ -44,6 +44,6 @@ def export_dataset(settings: Settings) -> dict[str, Any]:
     factory = _session_factory(settings)
     now = local_now(settings.clock)
     with factory.begin() as session:
-        document = exporter.build_document(session)
-        exporter.record_export(session, now, None, "all")
+        document = build_document(session)
+        record_export(session, now, None, "all")
     return document

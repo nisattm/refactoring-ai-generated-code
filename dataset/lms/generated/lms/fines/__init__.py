@@ -1,1 +1,1 @@
-"""Module placeholder; implemented in a later step."""
+"""Module 7: fees and payments (rules, models, schemas, service)."""
