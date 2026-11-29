@@ -371,7 +371,8 @@ def execute(run: Run, hooks: Hooks, auto_resume: bool) -> int:
     order = mod.processing_order(modules, mod.import_edges(run.baseline))
     run.state = {"modules": modules, "order": order, "position": 0, "current": None, "attempt": 1,
                  "module_start": None, "tests": prepare_module_tests(run, modules), "prepared": False}
-    run.record.update({"mode": "modules", "order": order, "modules": [], "max_attempts": MAX_ATTEMPTS})
+    run.record.update({"mode": "modules", "order": order, "modules": [], "max_attempts": MAX_ATTEMPTS,
+                       "module_paths_from": common.repo_relative(mod.files_csv(run.baseline), run.repo)})
     save_state(run)
     run.event(f"module mode: {len(order)} modules, order {order}")
     reasons = hooks.prepare(run)

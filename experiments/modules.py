@@ -39,11 +39,22 @@ def _rows(path: Path) -> list[dict]:
         return list(csv.DictReader(handle))
 
 
+FALLBACK_FILES = HERE.parent / "results" / "baseline" / "final" / "v0-ai-baseline" / "files.csv"
+
+
+def files_csv(baseline: Path) -> Path:
+    """``files.csv`` of the baseline; the detail CSVs of ``results/baseline/trial/`` are not committed, so a trial
+    baseline without it takes the module paths of the full code's measurement (the packages of a module are the same
+    in the pilot code and the full code; a path that a module does not have yet is simply never changed)."""
+    own = baseline / "files.csv"
+    return own if own.is_file() else FALLBACK_FILES
+
+
 def load_modules(baseline: Path) -> list[dict]:
     """Every generated module: number, name, level and the paths in lms/ that belong to it (a package folder, or a
     single file such as ``lms/__init__.py`` of Core)."""
     files: dict[int, set[str]] = {}
-    for row in _rows(baseline / "files.csv"):
+    for row in _rows(files_csv(baseline)):
         no = int(row["module_no"]) if str(row.get("module_no", "")).isdigit() else None
         if no is None:
             continue

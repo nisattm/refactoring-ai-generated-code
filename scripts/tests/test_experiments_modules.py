@@ -302,3 +302,12 @@ def test_stopper_verdict():
         ["API changed (real API change)"]
     assert "does not load" in run_modules.stopper_verdict({**ok, "api_loads": False, "api_changed": True})[0]
     assert run_modules.stopper_verdict({**ok, "status": "timeout"})[0].startswith("the tests timed out")
+
+
+def test_a_trial_baseline_without_files_csv_takes_the_paths_of_the_full_code(tmp_path):
+    # results/baseline/trial/*: the detail CSVs are not committed (pilot-ce03f54-v2 has no files.csv)
+    pilot = REPO / "results" / "baseline" / "trial" / "pilot-ce03f54-v2"
+    shutil.copy2(pilot / "modules.csv", tmp_path / "modules.csv")
+    modules = mod.load_modules(tmp_path)
+    assert mod.files_csv(tmp_path) == mod.FALLBACK_FILES
+    assert [m["no"] for m in modules] == list(range(1, 15)) and modules[4]["paths"] == ["lms/loans/"]
