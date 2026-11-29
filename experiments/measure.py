@@ -111,6 +111,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--code-sha", required=True)
     parser.add_argument("--set", choices=("feedback", "both"), required=True)
     parser.add_argument("--previous-best", type=Path)
+    parser.add_argument("--tests-before", type=Path, help="starting test results to compare with (default "
+                        "<baseline>/tests.csv); module mode: only the cases of the selected test files")
     parser.add_argument("--timeout", type=int, default=7200)
     args = parser.parse_args(argv)
     if not (args.code / "lms").is_dir():
@@ -158,7 +160,8 @@ def main(argv: list[str] | None = None) -> int:
         return finish("error")
 
     # 3. the cases that passed at the start and fail now run twice more (D18)
-    before = read_results(args.baseline / "tests.csv")
+    tests_before = args.tests_before or args.baseline / "tests.csv"
+    before = read_results(tests_before)
     flaky = read_flaky(args.baseline / "flaky.txt")
     failing = new_failures(before, read_results(out / "tests" / "tests.csv"), flaky)
     info["new_failures"] = failing
@@ -175,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # 4. compare.py with every argument
     cmd = [py, SCRIPTS / "compare.py", "--before", args.baseline, "--after", out / "analysis", "--out", out / "compare",
-           "--tests-before", args.baseline / "tests.csv", "--tests-after", out / "tests" / "tests.csv",
+           "--tests-before", tests_before, "--tests-after", out / "tests" / "tests.csv",
            "--before-code", args.start_code, "--after-code", args.code]
     for path in repeats:
         cmd += ["--tests-after-repeat", path]

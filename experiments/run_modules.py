@@ -1,0 +1,370 @@
+"""Module mode (Week 7, decisions K1-K11 of 29 November): the starting code is refactored module by module, and a
+stopper checks every module before the next one starts. The loop, the stopper, the retries and the resume points are
+the same for the three approaches; only two steps belong to an approach (``Hooks``):
+
+- ``prepare(run)``: once before the loop (Multi-Agent: the Analyzer writes one findings file per module);
+- ``module_call(run, module)``: the Claude Code call(s) for one attempt at one module, always in a new session (K11).
+
+    python experiments/run_modules.py --approach single|iterative|multiagent --start-ref <ref> --baseline <folder>
+        --account <label> --run-id <id> --window-pct <0-10> [--auto-resume] [--module-tests FILE] [options]
+    python experiments/run_modules.py --approach <a> --run-id <id> --resume-run --account <label> --window-pct <0-10>
+
+For each module, in the order of ``modules.processing_order`` (fewest dependents first):
+
+1. the workspace is committed (the module's clean start) and ``module_call`` runs;
+2. changes outside the module's paths are undone and recorded (outside lms/ already by every call, W3);
+3. nothing changed in the module: recorded as ``no_change``, next module;
+4. the stopper (K3) measures the code with the feedback tests of the module and of the modules that import it
+   (``modules.stopper_tests``, K9), the analyzer and the OpenAPI check; it passes when no test that passed at the start
+   fails (two repetitions, D18), the API is unchanged and loads, and the metrics can be measured. Metrics are recorded,
+   they do not stop a module; the success rule (D17-D21) is applied once, at the end;
+5. a failed attempt is recorded (K2: failing tests, API, metrics, diff) and the module starts again from its clean
+   state, at most 3 attempts (K1); after the third it is left unchanged and recorded as ``skipped``;
+6. every module is a resume point (K4): after a usage-limit cut the module starts again from its clean state, after
+   the 5-hour window reopened (``--auto-resume``) or by hand (``--resume-run``).
+
+After the last module: the full measurement (feedback and held-out tests, D18, compare.py) of the final code, and the
+outcome by the success rule. Tags: ``exp/<approach>/<run-id>/m<no>-a<k>`` for every stopper attempt and
+``exp/<approach>/<run-id>/final``.
+
+Exit code: 0 valid run · 1 invalid run · 2 usage error · 3 run lock not free · 5 stopped by a usage-limit cut.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import importlib
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import common  # noqa: E402
+import modules as mod  # noqa: E402
+from common import EngineError, Run, Workspace  # noqa: E402
+
+MAX_ATTEMPTS = 3                     # K1: the first attempt and at most two more
+MODULE_PROMPTS = {"single": "single-module.md"}
+
+
+# --- the two approach steps ------------------------------------------------------------------------------------------
+
+class Hooks:
+    """What an approach adds to the loop. ``module_call`` returns ``{"status": "ok" | "limit" | "error",
+    "invalid": [reasons], "calls": [call numbers], "rate_limit": <of the last call>}``; it must not commit, restore or
+    measure (the loop does). ``module`` is the dict of ``module_info``."""
+
+    def prepare(self, run: Run) -> list[str]:
+        """Runs once before the first module (not again after a resume). Returns reasons that make the run invalid."""
+        return []
+
+    def module_call(self, run: Run, module: dict) -> dict:
+        raise NotImplementedError
+
+
+class SingleHooks(Hooks):
+    """Single: one call per module attempt, the module prompt, no tests (the stopper is outside the model)."""
+
+    def module_call(self, run, module):
+        text = common.load_prompt(run.prompts, MODULE_PROMPTS["single"])
+        prompt = common.fill_prompt(text, module_name=module["name"], module_paths=", ".join(module["paths"]))
+        call = run.call(prompt, f"single-m{module['no']}", None)
+        return {"status": call["status"], "invalid": call["invalid"], "calls": [call["number"]],
+                "rate_limit": call.get("rate_limit")}
+
+
+def hooks_for(approach: str) -> Hooks:
+    if approach == "single":
+        return SingleHooks()
+    if approach == "iterative":
+        raise EngineError("Iterative in module mode is not there yet (next engine PR, Fatima)")
+    try:
+        hooks = getattr(importlib.import_module("run_multiagent"), "MODULE_HOOKS", None)
+    except ImportError:
+        hooks = None
+    if hooks is None:
+        raise EngineError("Multi-Agent in module mode needs MODULE_HOOKS in run_multiagent.py (Nisa)")
+    return hooks
+
+
+# --- modules and their tests -----------------------------------------------------------------------------------------
+
+def module_info(run: Run, module: dict, attempt: int) -> dict:
+    """Everything an approach gets for one attempt: number, name, paths, the stopper's tests (source and the files),
+    the feedback test command for Multi-Agent, and two folders of the run's work folder (kept after a usage-limit
+    cut): ``tests_dir`` (the module's test subset) and ``tests_before`` (its starting results)."""
+    no = module["no"]
+    folder = run.ws.root / "modules" / f"m{no:02d}"
+    return {**module, "attempt": attempt, "position": run.state["order"].index(no) + 1,
+            "of": len(run.state["order"]), "test_command": mod.TEST_COMMAND,
+            "tests": run.state["tests"][str(no)], "tests_dir": str(folder / "tests"),
+            "tests_before": str(folder / "tests_before.csv"), "state_dir": str(folder / f"a{attempt}")}
+
+
+def prepare_module_tests(run: Run, modules: list[dict]) -> dict:
+    """The stopper tests of every module (``modules.stopper_tests``), their test subsets and starting results."""
+    edges = mod.import_edges(run.baseline)
+    deps = mod.dependents(edges)
+    mapping = mod.read_mapping(run.args.module_tests)
+    tests_src = Path(run.args.tests).resolve()
+    out = {}
+    for m in modules:
+        sel = mod.stopper_tests(tests_src, m["no"], deps, mapping)
+        folder = run.ws.root / "modules" / f"m{m['no']:02d}"
+        if sel["stems"] is None:
+            shutil.copytree(run.ws.tests, folder / "tests")
+        else:
+            common.baseline_steps.make_subset(tests_src, sel["stems"], folder / "tests")
+        cases = mod.filter_tests_csv(run.baseline / "tests.csv", folder / "tests_before.csv", sel["stems"])
+        out[str(m["no"])] = {**sel, "cases": cases}
+    return out
+
+
+# --- the stopper -----------------------------------------------------------------------------------------------------
+
+def stopper_verdict(facts: dict) -> list[str]:
+    """K3: why a module does not pass (empty: it passes). Metrics never stop a module."""
+    reasons = []
+    if facts["status"] == "timeout":
+        reasons.append("the tests timed out again after one repetition")
+    elif facts["status"] not in ("ok", "not_measurable"):
+        reasons.append(f"measurement status {facts['status']}: {'; '.join(facts['problems'])}")
+    if facts["regressions"]:
+        reasons.append(f"{facts['regressions']} test regression(s): {', '.join(facts['regression_cases'][:10])}")
+    if facts["api_loads"] is False:
+        reasons.append("the code does not load (OpenAPI schema cannot be built)")
+    elif facts["api_changed"]:
+        reasons.append(f"API changed ({facts.get('api_change_kind') or 'unclassified'})")
+    if facts["invalid_metrics"] or facts["status"] == "not_measurable":
+        reasons.append("metric(s) not measurable: " + ", ".join(facts["invalid_metrics"] or ["analyzer"]))
+    return reasons
+
+
+def stopper(run: Run, module: dict, info: dict, start_commit: str) -> tuple[bool, dict]:
+    no, attempt = module["no"], info["attempt"]
+    state_commit = run.ws.commit(f"module {no} attempt {attempt}")
+    tag = f"exp/{run.approach}/{run.args.run_id}/m{no:02d}-a{attempt}"
+    sha = common.tag_code(run.repo, run.record["start_sha"], run.ws.model / "lms", tag,
+                          f"experiment {run.approach} {run.args.run_id} module {no} attempt {attempt}")
+    name = f"modules/m{no:02d}/a{attempt}"
+    facts, folder = run.measure(state_commit, sha, name, "feedback", None, tests=Path(info["tests_dir"]),
+                                tests_before=Path(info["tests_before"]))
+    reasons = stopper_verdict(facts)
+    diff = run.ws.diff(start_commit, state_commit, module["paths"])
+    (folder / "diff.patch").write_text(diff, encoding="utf-8")
+    entry = {"round": len(run.record["rounds"]) + 1, "module": no, "attempt": attempt, "call": len(run.record["calls"]),
+             "state_commit": state_commit, "tag": tag, "code_sha": sha, "accepted": not reasons, "facts": facts,
+             "stopper_reasons": reasons, "diff_lines": diff.count("\n")}
+    run.record["rounds"].append(entry)
+    run.event(f"module {no} attempt {attempt}: {'passed' if not reasons else 'failed: ' + '; '.join(reasons)}")
+    return not reasons, entry
+
+
+# --- the loop --------------------------------------------------------------------------------------------------------
+
+def save_state(run: Run) -> None:
+    common.write_json(run.out / "state.json", run.state)
+    run.save()
+
+
+def module_entry(run: Run, no: int) -> dict:
+    entry = next((m for m in run.record["modules"] if m["no"] == no), None)
+    if entry is None:
+        module = next(m for m in run.state["modules"] if m["no"] == no)
+        entry = {"no": no, "name": module["name"], "paths": module["paths"], "tests": run.state["tests"][str(no)],
+                 "attempts": [], "result": None}
+        run.record["modules"].append(entry)
+    return entry
+
+
+def limit_stop(run: Run, outcome: dict, auto_resume: bool) -> bool:
+    """A usage-limit cut in a module (K4). Returns True when the loop may go on (after waiting for the 5-hour
+    window); otherwise the run is left as ``limit_cut`` with its state saved."""
+    info = common.limit_info(outcome.get("rate_limit"))
+    run.record.setdefault("limit_cuts", []).append({"module": run.state["current"], "kind": info["kind"],
+                                                    "resets_at": info["resets_at"], "cut_at": common.CLOCK()})
+    run.ws.restore(run.state["module_start"])
+    if auto_resume and info["kind"] == "five_hour" and info["resets_at"] is not None:
+        held = run.lock is not None and run.lock.held
+        if held:
+            run.lock.__exit__()
+        run.event(f"5-hour window full: module {run.state['current']} starts again from its clean state after "
+                  f"{dt.datetime.fromtimestamp(info['resets_at']).strftime('%H:%M')} (+ margin)")
+        waited = common.wait_until(info["resets_at"], common.RESET_MARGIN_S,
+                                   on_tick=lambda left: run.event(f"still waiting: {int(left // 60)} min left"))
+        if held:
+            run.lock.acquire(None)
+        run.record["wait_s"] = round(run.record.get("wait_s", 0) + waited, 1)
+        run.record["pauses"] = run.record.get("pauses", 0) + 1
+        save_state(run)
+        return True
+    run.record["status"] = "limit_cut"
+    run.event(f"usage-limit cut ({info['kind'] or 'unknown window'}) in module {run.state['current']}: state saved; "
+              f"continue with --resume-run when the window is below {common.WINDOW_LIMIT_PCT:g} %")
+    save_state(run)
+    return False
+
+
+def loop(run: Run, hooks: Hooks, auto_resume: bool) -> int:
+    s = run.state
+    while s["position"] < len(s["order"]):
+        no = s["order"][s["position"]]
+        module = next(m for m in s["modules"] if m["no"] == no)
+        entry = module_entry(run, no)
+        if s["current"] != no:
+            s.update({"current": no, "attempt": 1, "module_start": run.ws.commit(f"before module {no}")})
+            save_state(run)
+        info = module_info(run, module, s["attempt"])
+        run.event(f"module {no} ({module['name']}), {info['position']} of {info['of']}, attempt {s['attempt']}")
+        before = run.ws.listing()
+        outcome = hooks.module_call(run, info)
+        if outcome["status"] == "limit":
+            if limit_stop(run, outcome, auto_resume):
+                continue
+            return common.EXIT_LIMIT
+        if outcome["invalid"] or outcome["status"] != "ok":
+            return run.finish("invalid", False, outcome["invalid"] or [f"call status {outcome['status']}"])
+        outside = run.ws.discard_outside_paths(before, module["paths"])
+        n_outside = sum(len(v) for v in outside.values())
+        if n_outside:
+            run.record.setdefault("outside_module_changes", []).append({"module": no, "attempt": s["attempt"], **outside})
+            run.event(f"module {no}: {n_outside} change(s) outside the module undone")
+        attempt = {"attempt": s["attempt"], "calls": outcome["calls"], "outside_module_changes": n_outside}
+        if not run.ws.changed_in(module["paths"]):
+            entry["attempts"].append({**attempt, "changed": False})
+            entry["result"] = "no_change"
+            run.event(f"module {no}: nothing changed")
+        else:
+            passed, rnd = stopper(run, module, info, s["module_start"])
+            if rnd["facts"]["status"] == "invalid":
+                return run.finish("invalid", False, rnd["facts"]["problems"] or ["measurement invalid"])
+            entry["attempts"].append({**attempt, "changed": True, "round": rnd["round"], "tag": rnd["tag"],
+                                      "passed": passed, "reasons": rnd["stopper_reasons"]})
+            if passed:
+                entry["result"], entry["tag"] = "passed", rnd["tag"]
+            elif s["attempt"] < MAX_ATTEMPTS:
+                run.ws.restore(s["module_start"])
+                s["attempt"] += 1
+                save_state(run)
+                continue
+            else:
+                run.ws.restore(s["module_start"])
+                entry["result"] = "skipped"
+                run.event(f"module {no}: skipped after {MAX_ATTEMPTS} failed attempts (left unchanged)")
+        s.update({"position": s["position"] + 1, "current": None})
+        save_state(run)
+    return final(run)
+
+
+def final(run: Run) -> int:
+    """The full measurement of the final code (K3, end): both test sets, D18, compare.py; then the success rule."""
+    results = [m["result"] for m in run.record["modules"]]
+    run.record["module_results"] = {r: results.count(r) for r in ("passed", "skipped", "no_change")}
+    run.record["stop_reason"] = f"{len(results)} modules: " + ", ".join(f"{n} {r}" for r, n in
+                                                                       run.record["module_results"].items() if n)
+    if not any(r == "passed" for r in results):
+        return run.finish(*common.classify([], None))
+    state_commit = run.ws.commit("final")
+    tag = f"exp/{run.approach}/{run.args.run_id}/final"
+    sha = common.tag_code(run.repo, run.record["start_sha"], run.ws.model / "lms", tag,
+                          f"experiment {run.approach} {run.args.run_id} final code")
+    facts, _ = run.measure(state_commit, sha, "final", "both", None)
+    last = len(run.record["rounds"])
+    run.record["final"] = {name: {**facts, "round": last} for name in ("best", "last")}
+    run.record.update({"best_round": last, "best_tag": tag, "best_facts": facts, "final_tag": tag})
+    save_state(run)
+    outcome, valid, reasons = common.classify([], facts)
+    return run.finish(outcome, valid, reasons)
+
+
+def execute(run: Run, hooks: Hooks, auto_resume: bool) -> int:
+    run.setup()
+    modules = mod.load_modules(run.baseline)
+    if run.args.only_modules:
+        wanted = {int(x) for x in run.args.only_modules.split(",")}
+        modules = [m for m in modules if m["no"] in wanted]
+    if not modules:
+        raise EngineError(f"no modules in {run.baseline / 'modules.csv'}")
+    order = mod.processing_order(modules, mod.import_edges(run.baseline))
+    run.state = {"modules": modules, "order": order, "position": 0, "current": None, "attempt": 1,
+                 "module_start": None, "tests": prepare_module_tests(run, modules), "prepared": False}
+    run.record.update({"mode": "modules", "order": order, "modules": [], "max_attempts": MAX_ATTEMPTS})
+    save_state(run)
+    run.event(f"module mode: {len(order)} modules, order {order}")
+    reasons = hooks.prepare(run)
+    if reasons:
+        return run.finish("invalid", False, reasons)
+    run.state["prepared"] = True
+    save_state(run)
+    return loop(run, hooks, auto_resume)
+
+
+def resume(run: Run, hooks: Hooks, args) -> int:
+    run.record = common.read_json(run.out / "run.json")
+    run.state = common.read_json(run.out / "state.json")
+    if run.record.get("status") != "limit_cut":
+        raise EngineError(f"run {args.run_id} is not waiting after a usage-limit cut")
+    if args.account != run.record["account"]:
+        raise EngineError("K4: a run continues on its own account (--account as at the start)")
+    if args.window_pct is None or args.window_pct > common.WINDOW_LIMIT_PCT:
+        raise EngineError(f"the 5-hour window must be at most {common.WINDOW_LIMIT_PCT:g} % to continue")
+    run.ws = Workspace(Path(run.record["work_root"]))
+    if not run.ws.git_dir.is_dir():
+        raise EngineError(f"work folder {run.ws.root} is gone: the run cannot continue")
+    run.ws.restore(run.state["module_start"] or run.ws.head())
+    run.record["status"] = "running"
+    run.record.setdefault("resumes", []).append({"at": common.now(), "window_pct": args.window_pct})
+    run.event(f"resumed by hand (window {args.window_pct} %): module {run.state['current']} starts again")
+    if not run.state.get("prepared"):
+        reasons = hooks.prepare(run)
+        if reasons:
+            return run.finish("invalid", False, reasons)
+        run.state["prepared"] = True
+    return loop(run, hooks, args.auto_resume)
+
+
+def main(argv: list[str] | None = None, toolkit: common.Toolkit | None = None, hooks: Hooks | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    common.add_arguments(parser)
+    parser.add_argument("--approach", required=True, choices=("single", "iterative", "multiagent"))
+    parser.add_argument("--module-tests", help="JSON mapping module -> stopper test files (K9, Şevval Sıla)")
+    parser.add_argument("--only-modules", help="comma-separated module numbers (pilot and tests only)")
+    parser.add_argument("--auto-resume", action="store_true",
+                        help="after a 5-hour usage-limit cut: wait for the reset and start the module again (K4)")
+    parser.add_argument("--resume-run", action="store_true", help="continue a run stopped as limit_cut, by hand")
+    if argv is None:
+        argv = sys.argv[1:]
+    if "--resume-run" in argv:
+        for action in parser._actions:
+            if action.dest in ("start_ref", "baseline"):
+                action.required = False
+    args = parser.parse_args(argv)
+    run = Run(args.approach, args, toolkit)
+    try:
+        hooks = hooks or hooks_for(args.approach)
+        if args.dry_run:
+            return common.dry_run(run)
+        with common.RunLock(Path(args.lock_file), f"run_modules.py {args.approach} {args.run_id}", args.wait,
+                            args.poll) as lock:
+            run.lock = lock
+            if args.resume_run:
+                run.baseline = common.from_repo(common.read_json(run.out / "run.json")["baseline"], run.repo)
+                return resume(run, hooks, args)
+            return execute(run, hooks, args.auto_resume)
+    except EngineError as exc:
+        print(f"run_modules: {exc}", file=sys.stderr)
+        if run.record and run.record.get("status") == "running":
+            run.record.update({"status": "stopped", "stop_reason": str(exc)})
+            run.save()
+        return exc.code
+    except KeyboardInterrupt:
+        if run.record:
+            run.record.update({"status": "aborted"})
+            run.save()
+        raise
+
+
+if __name__ == "__main__":
+    sys.exit(main())
