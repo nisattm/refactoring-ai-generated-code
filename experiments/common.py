@@ -768,8 +768,8 @@ class Toolkit:
 
     def measure(self, run: "Run", tree: Path, out: Path, label: str, code_sha: str, test_set: str,
                 previous_best: Path | None, **scope) -> dict:
-        """``scope`` (module mode only): ``tests`` (a subset of the run's tests) and ``tests_before`` (the starting
-        results of exactly those cases)."""
+        """``scope`` (module mode only): ``tests`` (a subset of the run's tests), ``hashes`` (the hashes of that
+        subset) and ``tests_before`` (the starting results of exactly those cases)."""
         raise NotImplementedError
 
     def format_feedback(self, tests_before: Path, tests_after: Path, repeats: list[Path], log_dir: Path) -> str:
@@ -780,7 +780,7 @@ class RealToolkit(Toolkit):
     """``experiments/measure.py`` in the Docker image with the network off (or here with ``--local``)."""
 
     def measure(self, run, tree, out, label, code_sha, test_set, previous_best, **scope):
-        args = ["--code", tree, "--tests", scope.get("tests") or run.ws.tests, "--hashes", run.ws.hashes,
+        args = ["--code", tree, "--tests", scope.get("tests") or run.ws.tests, "--hashes", scope.get("hashes") or run.ws.hashes,
                 "--baseline", run.baseline,
                 "--start-code", run.ws.start, "--out", out, "--label", label, "--code-sha", code_sha,
                 "--set", test_set, "--timeout", str(run.settings["test_timeout"])]

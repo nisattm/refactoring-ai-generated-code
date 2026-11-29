@@ -311,3 +311,40 @@ def test_a_trial_baseline_without_files_csv_takes_the_paths_of_the_full_code(tmp
     modules = mod.load_modules(tmp_path)
     assert mod.files_csv(tmp_path) == mod.FALLBACK_FILES
     assert [m["no"] for m in modules] == list(range(1, 15)) and modules[4]["paths"] == ["lms/loans/"]
+
+
+def test_stopper_gets_the_hashes_of_its_test_subset(tmp_path, monkeypatch):
+    # Nisa, 29 November: the full set's hashes with a subset made run_tests.py report the other files as removed (3)
+    _, toolkit, code, rec = start(tmp_path, monkeypatch, [{"write": BETTER_LOANS}, {"write": BETTER_CORE}])
+    assert code == 0
+    loans = toolkit.scopes[0]
+    sub, hashes = Path(loans["tests"]), json.loads(Path(loans["hashes"]).read_text())
+    assert hashes == common.test_hashes.compute(sub) and "feedback/test_core.py" not in hashes
+    assert common.test_hashes.is_unchanged(common.test_hashes.compare(hashes, common.test_hashes.compute(sub)))
+    full = json.loads((tmp_path / "work-m1" / "test-hashes.json").read_text())
+    assert common.test_hashes.compare(full, common.test_hashes.compute(sub))["removed"]    # the old bug
+    assert all(full[k] == v for k, v in hashes.items())                                    # same protected files
+
+
+def test_a_subset_that_differs_from_the_runs_tests_stops(tmp_path):
+    (tmp_path / "t").mkdir()
+    (tmp_path / "t" / "conftest.py").write_text("x = 1\n")
+    try:
+        run_modules.write_subset_hashes(tmp_path / "t", {"conftest.py": "0" * 64}, tmp_path / "h.json")
+    except common.EngineError as exc:
+        assert "conftest.py" in str(exc)
+    else:
+        raise AssertionError("no error")
+
+
+def test_resume_keeps_the_settings_of_the_start(tmp_path, monkeypatch):
+    calls = [{"write": BETTER_LOANS}, {"limit": True}, {"write": BETTER_CORE}]
+    project, toolkit, code, rec = start(tmp_path, monkeypatch, calls, "--effort", "medium", "--compact-window", "150000")
+    assert code == common.EXIT_LIMIT and rec["effort"] == "medium"
+    resumed = run_modules.main(["--approach", "single", *support.argv(project, "m1", "--resume-run")], toolkit)
+    rec = json.loads((tmp_path / "out" / "single" / "m1" / "run.json").read_text())
+    assert resumed == 0 and any(k.startswith("effort:") for k in rec["resume_settings_kept"])
+    last = support.fake_args(tmp_path, 3)
+    assert last[last.index("--effort") + 1] == "medium"
+    env = json.loads(next(tmp_path.glob("work-*/session/fake-call-3.json")).read_text())["env"]
+    assert env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "150000"
