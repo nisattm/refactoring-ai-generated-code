@@ -11,6 +11,15 @@ from lms.core.db import Base
 from lms.core.timeutil import TZDateTime
 
 
+# Transfer status values.
+IN_TRANSIT = "in_transit"
+RECEIVED = "received"
+
+# Transfer reasons.
+REASON_RELOCATION = "relocation"
+REASON_RESERVATION = "reservation"
+
+
 class Branch(Base):
     __tablename__ = "branches"
     __table_args__ = {"sqlite_autoincrement": True}
@@ -37,5 +46,5 @@ class Transfer(Base):
     reservation_id: Mapped[int | None] = mapped_column(default=None)
     started_on: Mapped[datetime.date] = mapped_column(sa.Date)
     expected_on: Mapped[datetime.date] = mapped_column(sa.Date)
-    status: Mapped[str] = mapped_column(sa.String(10), default="in_transit", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=IN_TRANSIT, index=True)
     received_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
