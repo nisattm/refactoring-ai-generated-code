@@ -175,6 +175,22 @@ def test_released_on_a_lock_not_held_does_nothing(tmp_path):
     assert info == {"released": False, "wait_s": 0.0} and not (tmp_path / ".run.lock").exists()
 
 
+def test_windows_line_endings_do_not_reach_the_model_or_the_tags(tmp_path, monkeypatch):
+    project = support.make_project(tmp_path)
+    config = tmp_path / "gitconfig"
+    config.write_text("[core]\n\tautocrlf = true\n")                  # the Git for Windows default
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
+    ws = common.Workspace(tmp_path / "work")
+    ws.create(project["repo"], project["sha"], project["interface"], Path("missing"))
+    assert not any(b"\r\n" in p.read_bytes() for p in (ws.model / "lms").rglob("*.py"))
+    (ws.model / "lms" / "loans" / "service.py").write_text("def fee(d):\n    return 2 * d\n")
+    commit = ws.commit("round 1")
+    assert not any(b"\r\n" in p.read_bytes() for p in (ws.tree_for(commit, "r1") / "lms").rglob("*.py"))
+    common.tag_code(project["repo"], project["sha"], ws.model / "lms", "exp/single/crlf/r1", "msg")
+    changed = support.run_git(project["repo"], "diff", "--name-only", project["sha"], "exp/single/crlf/r1").splitlines()
+    assert changed == ["dataset/lms/generated/lms/loans/service.py"]       # only the file the model changed
+
+
 def test_workspace_and_tag(tmp_path):
     project = support.make_project(tmp_path)
     ws = common.Workspace(tmp_path / "work")
