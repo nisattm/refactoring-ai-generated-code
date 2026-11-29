@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, FastAPI, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, FastAPI
+from sqlalchemy.engine import Engine
 from sqlalchemy.orm import sessionmaker
 
 from lms.api import (
@@ -14,6 +14,7 @@ from lms.api import (
     catalog,
     dataexchange,
     fines,
+    health,
     loans,
     members,
     notifications,
@@ -26,37 +27,24 @@ from lms.api import (
 )
 from lms.api.errors import register_error_handlers
 from lms.auth.bootstrap import ensure_bootstrap_admin
-from lms.core.clock import today
 from lms.core.db import create_schema, get_engine
 from lms.core.settings import Settings
 
 API_PREFIX = "/api/v1"
+APP_VERSION = "0.7"
 
 
-class HealthOut(BaseModel):
-    status: str
-    today: str
+def _build_session_factory(engine: Engine) -> sessionmaker:
+    return sessionmaker(engine, expire_on_commit=False)
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
-    settings = settings if settings is not None else Settings()
-
-    engine = get_engine(settings)
-    create_schema(engine)
-    session_factory = sessionmaker(engine, expire_on_commit=False)
+def _bootstrap(session_factory: sessionmaker, settings: Settings) -> None:
     with session_factory.begin() as session:
         ensure_bootstrap_admin(session, settings)
 
-    app = FastAPI(title="Library Management System", version="0.7", docs_url=None, redoc_url=None)
-    app.state.settings = settings
-    app.state.engine = engine
-    app.state.session_factory = session_factory
-    register_error_handlers(app)
 
-    @app.get("/health", response_model=HealthOut, tags=["health"])
-    def health(request: Request) -> HealthOut:
-        return HealthOut(status="ok", today=today(request.app.state.settings.clock).isoformat())
-
+def _register_routers(app: FastAPI) -> None:
+    app.include_router(health.router)
     api = APIRouter(prefix=API_PREFIX)
     api.include_router(calendar.router)
     api.include_router(auth.router)
@@ -75,4 +63,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     api.include_router(audit.router)
     api.include_router(dataexchange.router)
     app.include_router(api)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings if settings is not None else Settings()
+
+    engine = get_engine(settings)
+    create_schema(engine)
+    session_factory = _build_session_factory(engine)
+    _bootstrap(session_factory, settings)
+
+    app = FastAPI(title="Library Management System", version=APP_VERSION, docs_url=None, redoc_url=None)
+    app.state.settings = settings
+    app.state.engine = engine
+    app.state.session_factory = session_factory
+    register_error_handlers(app)
+    _register_routers(app)
     return app

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import Any, cast
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -14,7 +14,7 @@ from lms.core.errors import ApiError
 
 logger = logging.getLogger("lms")
 
-_STATUS_CODES = {
+_ERROR_CODE_BY_STATUS = {
     400: "VALIDATION_ERROR",
     401: "UNAUTHENTICATED",
     403: "FORBIDDEN",
@@ -24,20 +24,25 @@ _STATUS_CODES = {
     415: "VALIDATION_ERROR",
     422: "VALIDATION_ERROR",
 }
+_MESSAGE_BY_STATUS = {
+    404: "Resource not found",
+    405: "Method not allowed",
+}
 
 
-def error_body(code: str, message: str, details: dict[str, Any] | None = None) -> dict[str, Any]:
+def _error_body(code: str, message: str, details: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The single constructor of the common error body."""
     return {"error": {"code": code, "message": message, "details": details or {}}}
 
 
-def error_response(
+def _error_response(
     status_code: int,
     code: str,
     message: str,
     details: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
 ) -> JSONResponse:
-    return JSONResponse(status_code=status_code, content=error_body(code, message, details), headers=headers)
+    return JSONResponse(status_code=status_code, content=_error_body(code, message, details), headers=headers)
 
 
 def _field_name(loc: tuple[Any, ...]) -> str:
@@ -61,30 +66,41 @@ def _validation_fields(exc: RequestValidationError) -> list[dict[str, str]]:
     return fields
 
 
+def _error_code_for_status(status: int) -> str:
+    """The error code of a client-error status; unknown 4xx statuses are business-rule violations."""
+    if status in _ERROR_CODE_BY_STATUS:
+        return _ERROR_CODE_BY_STATUS[status]
+    if status >= 400:
+        return "BUSINESS_RULE_VIOLATION"
+    return "INTERNAL_ERROR"
+
+
 async def _handle_api_error(_: Request, exc: Exception) -> JSONResponse:
-    assert isinstance(exc, ApiError)
-    return error_response(exc.status_code, exc.code, exc.message, exc.details)
+    error = cast(ApiError, exc)
+    return _error_response(error.status_code, error.code, error.message, error.details)
 
 
 async def _handle_validation_error(_: Request, exc: Exception) -> JSONResponse:
-    assert isinstance(exc, RequestValidationError)
-    return error_response(422, "VALIDATION_ERROR", "Request validation failed", {"fields": _validation_fields(exc)})
+    error = cast(RequestValidationError, exc)
+    return _error_response(
+        422, "VALIDATION_ERROR", "Request validation failed", {"fields": _validation_fields(error)}
+    )
 
 
 async def _handle_http_exception(_: Request, exc: Exception) -> JSONResponse:
-    assert isinstance(exc, StarletteHTTPException)
-    status = exc.status_code
+    error = cast(StarletteHTTPException, exc)
+    status = error.status_code
     if status >= 500:
-        return error_response(status, "INTERNAL_ERROR", "Internal server error")
-    code = _STATUS_CODES.get(status, "BUSINESS_RULE_VIOLATION" if status >= 400 else "INTERNAL_ERROR")
-    message = {404: "Resource not found", 405: "Method not allowed"}.get(status, str(exc.detail))
+        return _error_response(status, "INTERNAL_ERROR", "Internal server error")
+    code = _error_code_for_status(status)
+    message = _MESSAGE_BY_STATUS.get(status, str(error.detail))
     details: dict[str, Any] = {"fields": []} if code == "VALIDATION_ERROR" else {}
-    return error_response(status, code, message, details, headers=dict(exc.headers) if exc.headers else None)
+    return _error_response(status, code, message, details, headers=dict(error.headers) if error.headers else None)
 
 
 async def _handle_unexpected(_: Request, exc: Exception) -> JSONResponse:
     logger.error("Unhandled error", exc_info=exc)
-    return error_response(500, "INTERNAL_ERROR", "Internal server error")
+    return _error_response(500, "INTERNAL_ERROR", "Internal server error")
 
 
 def register_error_handlers(app: FastAPI) -> None:
