@@ -18,6 +18,10 @@ router = APIRouter(prefix="/search", tags=["search"])
 MAX_Q_LENGTH = 200
 
 
+def _strip(value: str | None) -> str | None:
+    return value.strip() if value is not None else None
+
+
 @router.get("/books", response_model=Page[SearchItemOut])
 def search_books(
     db: SessionDep,
@@ -34,7 +38,7 @@ def search_books(
     available_only: Annotated[bool, Query()] = False,
     sort: Annotated[service.SortKey, Query()] = "relevance",
 ) -> Page[SearchItemOut]:
-    q = q.strip() if q is not None else None
+    q = _strip(q)
     if q is not None and len(q) > MAX_Q_LENGTH:
         raise ValidationFailed.single("q", f"q must be at most {MAX_Q_LENGTH} characters")
     if year_from is not None and year_to is not None and year_from > year_to:
@@ -43,12 +47,12 @@ def search_books(
         db,
         page,
         q=q,
-        author=author.strip() if author is not None else None,
-        publisher=publisher.strip() if publisher is not None else None,
-        language=language.strip() if language is not None else None,
+        author=_strip(author),
+        publisher=_strip(publisher),
+        language=_strip(language),
         year_from=year_from,
         year_to=year_to,
-        classification_prefix=classification_prefix.strip() if classification_prefix is not None else None,
+        classification_prefix=_strip(classification_prefix),
         branch_id=branch_id,
         available_only=available_only,
         sort=sort,
