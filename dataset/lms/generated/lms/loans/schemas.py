@@ -14,6 +14,7 @@ from lms.core.money import ZERO, Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.fines.service import accrued_late_fee, late_fee_amount
 from lms.loans.models import Loan
+from lms.loans.rules import OPEN, is_overdue
 
 LoanStatus = Literal["open", "returned", "lost"]
 ReturnCondition = Literal["good", "damaged"]
@@ -69,16 +70,15 @@ class LoanOut(BaseModel):
     accrued_late_fee: str
 
 
-def is_overdue(loan: Loan, today: datetime.date) -> bool:
-    """LIB-LOAN-02."""
-    return loan.status == "open" and today > loan.due_date
+def _late_fee_of(loan: Loan, today: datetime.date, holidays: Container[datetime.date]) -> Decimal:
+    """Accrued fee for an open loan, the final fee for a closed one."""
+    if loan.status == OPEN:
+        return accrued_late_fee(loan, today, holidays)
+    return late_fee_amount(loan.late_days or 0, loan.daily_fee)
 
 
 def loan_out(loan: Loan, today: datetime.date, holidays: Container[datetime.date]) -> LoanOut:
-    if loan.status == "open":
-        fee: Decimal = accrued_late_fee(loan, today, holidays)
-    else:
-        fee = late_fee_amount(loan.late_days or 0, loan.daily_fee)
+    fee = _late_fee_of(loan, today, holidays)
     return LoanOut(
         id=loan.id,
         copy_id=loan.copy_id,

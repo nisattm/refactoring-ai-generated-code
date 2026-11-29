@@ -1,1 +1,1 @@
-"""Module placeholder; implemented in a later step."""
+"""Module 6: reservations. Use ``lms.reservations.service`` as the entry point."""
