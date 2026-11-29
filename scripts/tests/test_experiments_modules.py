@@ -1,0 +1,244 @@
+"""Module mode (Week 7, K1-K11): experiments/modules.py on the real starting measurement, and run_modules.py end to
+end with a fake Claude and a fake measurement step (order, stopper scope, retries, skip, changes outside the module,
+no change, usage-limit cut with --auto-resume and --resume-run, the approach hooks)."""
+
+from __future__ import annotations
+
+import csv
+import json
+import shutil
+import sys
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+REPO = SCRIPTS.parent
+sys.path.insert(0, str(SCRIPTS / "tests" / "fixtures" / "experiments"))
+
+import support  # noqa: E402
+from support import common, quality  # noqa: E402
+
+sys.path.insert(0, str(REPO / "experiments"))
+import modules as mod  # noqa: E402
+import run_modules  # noqa: E402
+
+FINAL = REPO / "results" / "baseline" / "final" / "v0-ai-baseline-ct"
+TESTS = REPO / "dataset" / "lms" / "tests"
+
+
+# --- modules.py on the real data ---------------------------------------------------------------------------------------
+
+def test_real_modules_order_and_stopper_tests(tmp_path):
+    modules = mod.load_modules(FINAL)
+    assert len(modules) == 29 and modules[0]["paths"] == ["lms/__init__.py", "lms/core/"]
+    edges = mod.import_edges(FINAL)
+    order = mod.processing_order(modules, edges)
+    assert sorted(order) == list(range(1, 30)) and order[-1] == 1           # Core is imported by every other module
+    deps = mod.dependents(edges)
+    assert mod.stopper_tests(TESTS, 14, deps)["source"] == "full"           # API layer: every HTTP test
+    loans = mod.stopper_tests(TESTS, 5, deps)
+    assert loans["source"] == "feedback" and "loans" in loans["stems"] and loans["modules"][0] == 5
+    assert set(loans["modules"]) == {5} | deps[5] or "e2e" in loans["stems"]
+    catalog = mod.stopper_tests(TESTS, 4, deps)
+    assert "char_catalog" in catalog["stems"]                               # characterization tests go with it
+    n = mod.filter_tests_csv(FINAL / "tests.csv", tmp_path / "before.csv", loans["stems"])
+    with (tmp_path / "before.csv").open(newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert n == len(rows) > 0 and {r["set"] for r in rows} == {"feedback"} and {r["table"] for r in rows} <= set(loans["stems"])
+    assert mod.stopper_tests(TESTS, 5, deps, {"5": {"stems": ["loans"], "source": "Şevval"}})["source"] == "mapping"
+
+
+# --- the fixture: two modules, Loans (5) imports Core (1) --------------------------------------------------------------
+
+def make_modules_project(tmp_path) -> dict:
+    project = support.make_project(tmp_path)
+    repo, base, tests = project["repo"], project["baseline"], project["tests"]
+    gen = repo / "dataset" / "lms" / "generated"
+    (gen / "lms" / "core").mkdir()
+    (gen / "lms" / "core" / "__init__.py").write_text("")
+    (gen / "lms" / "core" / "clock.py").write_text("def now():\n    return 0\n")
+    support.run_git(repo, "add", "-A")
+    support.run_git(repo, "commit", "-q", "-m", "core")
+    project["sha"] = support.run_git(repo, "rev-parse", "HEAD")
+    summary = json.loads((base / "summary.json").read_text())
+    (base / "summary.json").write_text(json.dumps({**summary, "code_sha": project["sha"]}))
+    (base / "modules.csv").write_text("module_no,module_name,level,status\n1,Core,simple,generated\n"
+                                      "5,Loans and returns,complex,generated\n30,Later,complex,not generated\n")
+    (base / "files.csv").write_text("path,module_no\n__init__.py,1\ncore/clock.py,1\nloans/service.py,5\n")
+    (base / "architecture.csv").write_text("kind,source,target,value\nmodule_edge,5,1,2\nmodule_fan_in,1,,1\n")
+    with (base / "tests.csv").open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["case", "module", "table", "type", "set", "result"])
+        for case, table, module, kind in [("T-A-01-a", "core", "1", "feedback"), ("T-A-02-a", "loans", "5", "feedback"),
+                                          ("T-A-01-b", "loans", "5", "heldout")]:
+            writer.writerow([case, module, table, "Normal", kind, "passed"])
+    shutil.rmtree(tests)
+    for kind in ("feedback", "heldout"):
+        (tests / kind).mkdir(parents=True)
+        for stem in ("core", "loans"):
+            (tests / kind / f"test_{stem}.py").write_text("def test_x():\n    pass\n")
+    (tests / "conftest.py").write_text("")
+    (project["prompts"] / "single-module.md").write_text("Refactor {module_name} ({module_paths}).\n")
+    return project
+
+
+class ScopedToolkit(support.FakeToolkit):
+    """The fake measurement, with the stopper's scope recorded; a quality.json anywhere in lms/ counts (a module
+    attempt can write only inside its own folder)."""
+
+    def __init__(self):
+        super().__init__()
+        self.scopes: list[dict] = []
+
+    def measure(self, run, tree, out, label, code_sha, test_set, previous_best, **scope):
+        found = sorted((tree / "lms").rglob("quality.json"))
+        if found and not (tree / "lms" / "quality.json").is_file():
+            merged = {}
+            for path in found:
+                merged.update(json.loads(path.read_text()))
+            (tree / "lms" / "quality.json").write_text(json.dumps(merged))
+        self.scopes.append({"label": label, "set": test_set, **{k: str(v) for k, v in scope.items()}})
+        return super().measure(run, tree, out, label, code_sha, test_set, previous_best)
+
+
+def start(tmp_path, monkeypatch, calls, *extra, run_id="m1", hooks=None):
+    project = make_modules_project(tmp_path)
+    support.scenario(monkeypatch, tmp_path, calls)
+    toolkit = ScopedToolkit()
+    code = run_modules.main(["--approach", "single", *support.argv(project, run_id, *extra)], toolkit, hooks)
+    out = tmp_path / "out" / "single" / run_id
+    record = json.loads((out / "run.json").read_text()) if (out / "run.json").is_file() else None
+    return project, toolkit, code, record
+
+
+BETTER_LOANS = {"lms/loans/service.py": "def fee(days):\n    return 2 * days\n",
+                "lms/loans/quality.json": quality(mean_cc=2.5)}
+BETTER_CORE = {"lms/core/clock.py": "def now() -> int:\n    return 0\n"}
+
+
+def test_two_modules_in_order_then_the_final_measurement(tmp_path, monkeypatch):
+    project, toolkit, code, rec = start(tmp_path, monkeypatch, [{"write": BETTER_LOANS}, {"write": BETTER_CORE}])
+    assert code == 0 and rec["outcome"] == "success" and rec["mode"] == "modules"
+    assert rec["order"] == [5, 1]                                           # Loans has no dependents, Core has one
+    assert [(m["no"], m["result"]) for m in rec["modules"]] == [(5, "passed"), (1, "passed")]
+    assert [r["tag"] for r in rec["rounds"]] == ["exp/single/m1/m05-a1", "exp/single/m1/m01-a1"]
+    assert rec["best_tag"] == "exp/single/m1/final" and rec["final"]["best"]["run_successful"] is True
+    # the stopper of Loans runs the Loans tests only; Core's stopper also runs the tests of Loans (it imports Core)
+    loans, core, final = toolkit.scopes
+    assert loans["set"] == core["set"] == "feedback" and final["set"] == "both" and "tests" not in final
+    assert sorted(p.name for p in (Path(loans["tests"]) / "feedback").glob("test_*.py")) == ["test_loans.py"]
+    assert sorted(p.name for p in (Path(core["tests"]) / "feedback").glob("test_*.py")) == ["test_core.py", "test_loans.py"]
+    with open(loans["tests_before"], newline="") as handle:
+        assert [r["case"] for r in csv.DictReader(handle)] == ["T-A-02-a"]   # starting results of the selected cases only
+    assert rec["modules"][0]["tests"]["source"] == "feedback" and rec["modules"][1]["tests"]["modules"] == [1, 5]
+    # one new session per module (K11) and the module prompt
+    args = [support.fake_args(tmp_path, n) for n in (1, 2)]
+    assert all("--resume" not in a for a in args)
+    assert "Refactor Loans and returns (lms/loans/)." in args[0][args[0].index("-p") + 1]
+    tags = support.run_git(project["repo"], "tag", "--list", "exp/single/m1/*").split()
+    assert sorted(tags) == ["exp/single/m1/final", "exp/single/m1/m01-a1", "exp/single/m1/m05-a1"]
+    assert (tmp_path / "out" / "single" / "m1" / "modules" / "m05" / "a1" / "diff.patch").read_text().count("+") >= 1
+    assert support.read_runs(tmp_path)[0]["accepted_rounds"] == "2"
+
+
+def test_a_failing_module_is_retried_from_its_clean_state_and_skipped_after_three_attempts(tmp_path, monkeypatch):
+    broken = {"lms/loans/service.py": "def fee(days):\n    return 0\n",
+              "lms/loans/quality.json": quality(fail={"feedback": ["T-A-02-a"]})}
+    calls = [{"write": broken}, {"write": {"lms/loans/other.py": "x = 1\n", **broken}}, {"write": broken},
+             {"write": BETTER_CORE}]
+    project, toolkit, code, rec = start(tmp_path, monkeypatch, calls)
+    loans = rec["modules"][0]
+    assert loans["result"] == "skipped" and [a["attempt"] for a in loans["attempts"]] == [1, 2, 3]
+    assert all(a["passed"] is False and "regression" in a["reasons"][0] for a in loans["attempts"])
+    assert rec["modules"][1]["result"] == "passed" and code == 0
+    work = tmp_path / "work-m1" / "model" / "lms" / "loans"
+    assert not (work / "other.py").exists() and (work / "service.py").read_text() == "def fee(days):\n    return days * 4\n"
+    assert not (work / "quality.json").exists()                            # the skipped module is left unchanged
+    assert rec["module_results"] == {"passed": 1, "skipped": 1, "no_change": 0}
+
+
+def test_changes_outside_the_module_are_undone_and_recorded(tmp_path, monkeypatch):
+    calls = [{"write": {**BETTER_LOANS, "lms/core/clock.py": "def now():\n    return 1\n", "lms/new_shared.py": "y = 2\n"}},
+             {"write": BETTER_CORE}]
+    _, _, code, rec = start(tmp_path, monkeypatch, calls)
+    assert code == 0
+    outside = rec["outside_module_changes"][0]
+    assert outside["module"] == 5 and outside["changed"] == ["lms/core/clock.py"] and outside["added"] == ["lms/new_shared.py"]
+    assert rec["modules"][0]["attempts"][0]["outside_module_changes"] == 2
+
+
+def test_nothing_changed_in_any_module_is_no_change(tmp_path, monkeypatch):
+    _, toolkit, code, rec = start(tmp_path, monkeypatch, [{}, {"write": {"lms/loans/x.py": "1\n"}}])
+    assert [m["result"] for m in rec["modules"]] == ["no_change", "no_change"]       # Core's call wrote in Loans: undone
+    assert code == 0 and rec["outcome"] == "no_change" and toolkit.scopes == []
+
+
+def test_usage_limit_cut_stops_and_resume_starts_the_module_again(tmp_path, monkeypatch):
+    calls = [{"write": BETTER_LOANS}, {"write": {"lms/core/half.py": "1\n"}, "limit": True}, {"write": BETTER_CORE}]
+    project, toolkit, code, rec = start(tmp_path, monkeypatch, calls)
+    assert code == common.EXIT_LIMIT and rec["status"] == "limit_cut" and rec["limit_cuts"][0]["module"] == 1
+    assert not (tmp_path / "work-m1" / "model" / "lms" / "core" / "half.py").exists()   # back to the clean module start
+    resumed = run_modules.main(["--approach", "single", *support.argv(project, "m1", "--resume-run")], toolkit)
+    rec = json.loads((tmp_path / "out" / "single" / "m1" / "run.json").read_text())
+    assert resumed == 0 and rec["outcome"] == "success" and len(rec["resumes"]) == 1
+    assert [m["result"] for m in rec["modules"]] == ["passed", "passed"]
+
+
+def test_auto_resume_waits_for_the_five_hour_window(tmp_path, monkeypatch):
+    waits = []
+    monkeypatch.setattr(common, "wait_until", lambda ts, margin, on_tick=None: waits.append(ts) or 12.0)
+    calls = [{"write": BETTER_LOANS, "limit": True, "resets_at": 1_800_000_000}, {"write": BETTER_LOANS},
+             {"write": BETTER_CORE}]
+    _, _, code, rec = start(tmp_path, monkeypatch, calls, "--auto-resume")
+    assert code == 0 and waits == [1_800_000_000] and rec["pauses"] == 1 and rec["wait_s"] == 12.0
+    assert rec["modules"][0]["result"] == "passed" and rec["modules"][0]["attempts"][0]["attempt"] == 1
+
+
+class RecordingHooks(run_modules.SingleHooks):
+    def __init__(self, reasons=None):
+        self.prepared, self.seen, self.reasons = 0, [], reasons or []
+
+    def prepare(self, run):
+        self.prepared += 1
+        (run.ws.root / "findings").mkdir(exist_ok=True)
+        return self.reasons
+
+    def module_call(self, run, module):
+        self.seen.append({k: module[k] for k in ("no", "attempt", "position", "of", "test_command")}
+                         | {"tests_dir": Path(module["tests_dir"]).is_dir(),
+                            "tests_before": Path(module["tests_before"]).is_file()})
+        return super().module_call(run, module)
+
+
+def test_hooks_get_the_module_and_prepare_runs_once(tmp_path, monkeypatch):
+    hooks = RecordingHooks()
+    _, _, code, rec = start(tmp_path, monkeypatch, [{"write": BETTER_LOANS}, {"write": BETTER_CORE}], hooks=hooks)
+    assert code == 0 and hooks.prepared == 1
+    assert hooks.seen == [{"no": 5, "attempt": 1, "position": 1, "of": 2, "test_command": mod.TEST_COMMAND,
+                           "tests_dir": True, "tests_before": True},
+                          {"no": 1, "attempt": 1, "position": 2, "of": 2, "test_command": mod.TEST_COMMAND,
+                           "tests_dir": True, "tests_before": True}]
+
+
+def test_a_failed_prepare_makes_the_run_invalid(tmp_path, monkeypatch):
+    _, _, code, rec = start(tmp_path, monkeypatch, [], hooks=RecordingHooks(["the Analyzer wrote no findings"]))
+    assert code == common.EXIT_INVALID and rec["reasons"] == ["the Analyzer wrote no findings"] and rec["calls"] == []
+
+
+def test_approaches_without_module_hooks_say_so(tmp_path):
+    for approach in ("iterative", "multiagent"):
+        try:
+            run_modules.hooks_for(approach)
+        except common.EngineError as exc:
+            assert ("Fatima" if approach == "iterative" else "Nisa") in str(exc)
+        else:
+            raise AssertionError(approach)
+
+
+def test_stopper_verdict():
+    ok = {"status": "ok", "problems": [], "regressions": 0, "regression_cases": [], "api_loads": True,
+          "api_changed": False, "api_change_kind": None, "invalid_metrics": []}
+    assert run_modules.stopper_verdict(ok) == []
+    assert run_modules.stopper_verdict({**ok, "api_changed": True, "api_change_kind": "real API change"}) == \
+        ["API changed (real API change)"]
+    assert "does not load" in run_modules.stopper_verdict({**ok, "api_loads": False, "api_changed": True})[0]
+    assert run_modules.stopper_verdict({**ok, "status": "timeout"})[0].startswith("the tests timed out")

@@ -101,6 +101,32 @@ files and prints a stream-json log, and a fake measurement step; they cover acce
 feedback, API change, subagent, limit cut (discard and resume), changes outside `lms/`, hidden files and the stop rules.
 `measure.py` is tested with stub scripts; the real tools run in the pilot.
 
+## Module mode (Week 7, K1-K11)
+
+```bash
+python experiments/run_modules.py --approach single --start-ref ce03f54 --baseline results/baseline/trial/pilot-ce03f54-v2 \
+  --tests-modules 1-14 --account exp-1 --run-id pilot-sm01 --window-pct 4 --env-file .env --auto-resume
+```
+
+The code is refactored module by module (`run_modules.py`, `modules.py`); the loop, the stopper, the retries and the
+resume points are the same for the three approaches, and an approach adds only `prepare(run)` (once before the loop)
+and `module_call(run, module)` (one attempt at one module, always in a new session, K11).
+
+| Step | Rule |
+| --- | --- |
+| Modules | `modules.csv` (status `generated`), their paths from `files.csv` |
+| Order | fewest dependents first (`module_edge` of `architecture.csv`), then module number; Core is last |
+| Changes | only inside the module's paths; changes elsewhere are undone and recorded (`outside_module_changes`) |
+| Stopper (K3) | feedback tests of the module and of every module that imports it (characterization tests, else the full set, K9; the API layer always the full set; e2e with modules 1-14; `--module-tests` mapping wins), the analyzer and the OpenAPI check; it compares only the selected cases (`tests_before.csv`). Metrics are recorded, they do not stop a module |
+| Retry (K1, K2) | a failed attempt is recorded (reasons, `diff.patch`, tag `m<no>-a<k>`) and the module starts again from its clean state; after 3 attempts it is left unchanged (`skipped`) |
+| Resume (K4) | a usage-limit cut restarts the module from its clean state: after the 5-hour window reopens (`--auto-resume`) or by hand (`--resume-run`, same account, window at most 10 %) |
+| End | full measurement of the final code (both sets, D18, compare.py; tag `final`) and the success rule |
+
+`module_call` gets the module (`no`, `name`, `paths`, `attempt`, `position`, `of`), its stopper tests (`tests`),
+`test_command` (Multi-Agent: the same feedback command; write `tests_dir` as `tests` and `tests_before` into its
+config, `feedback_tests.py` reads `tests_before`) and `state_dir`. Single is implemented (`prompts/single-module.md`);
+Iterative follows; Multi-Agent provides `MODULE_HOOKS` in `run_multiagent.py`.
+
 ## Dashboard
 
 ```bash

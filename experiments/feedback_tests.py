@@ -85,7 +85,9 @@ def main(argv: list[str] | None = None) -> int:
             meta["status"] = "invalid" if code_tests == 3 else "error"
         else:
             baseline = Path(cfg["baseline"])
-            failing = measure.new_failures(measure.read_results(baseline / "tests.csv"), measure.read_results(after_csv),
+            # module mode: the starting results of the module's test files only (``tests_before``, written by the engine)
+            before_csv = Path(cfg.get("tests_before") or baseline / "tests.csv")
+            failing = measure.new_failures(measure.read_results(before_csv), measure.read_results(after_csv),
                                            measure.read_flaky(baseline / "flaky.txt"))
             meta["new_failures"] = failing
             repeats = []
@@ -95,7 +97,7 @@ def main(argv: list[str] | None = None) -> int:
                     run(snap / f"repeat{n}", "--cases", str(snap / "failing.txt"))
                     if (snap / f"repeat{n}" / "tests.csv").is_file():
                         repeats.append(snap / f"repeat{n}" / "tests.csv")
-            body = feedback.format_feedback(baseline / "tests.csv", after_csv, repeats, snap / "tests")
+            body = feedback.format_feedback(before_csv, after_csv, repeats, snap / "tests")
             meta["feedback_lines"] = len(body.splitlines())
             meta["regressions_confirmed"] = bool(body)
             text = body or NO_REGRESSION_TEXT

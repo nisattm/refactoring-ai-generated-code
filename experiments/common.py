@@ -88,6 +88,7 @@ REVERTED_TEXT = "Your previous changes were reverted. Read the files again befor
 ACCEPTED_TEXT = "Your previous changes were kept."
 PLACEHOLDERS = ("{round}", "{max_rounds}", "{feedback}", "{reverted}")          # Iterative (ADR 004)
 MULTIAGENT_PLACEHOLDERS = ("{test_command}", "{max_refactoring_calls}", "{max_test_runs}")
+MODULE_PLACEHOLDERS = ("{module_name}", "{module_paths}")                       # module mode (Week 7)
 
 LIMIT_PATTERN = re.compile(r"usage limit|rate.?limit|limit reached|quota|too many requests|\b429\b", re.I)
 
@@ -360,6 +361,31 @@ class Workspace:
                 folder.rmdir()
         return changes
 
+    def discard_outside_paths(self, before: dict[str, str], allowed: list[str]) -> dict[str, list[str]]:
+        """Module mode (K11): undo changes in lms/ outside the module's paths (a folder ``lms/x/`` or a file) and
+        return them. Changes outside lms/ were already undone by the call (W3)."""
+        after = self.listing()
+        inside = lambda k: any(k.startswith(p) if p.endswith("/") else k == p for p in allowed)  # noqa: E731
+        other = lambda keys: sorted(k for k in keys if k.startswith("lms/") and not inside(k))  # noqa: E731
+        changes = {"changed": other(k for k in before.keys() & after.keys() if before[k] != after[k]),
+                   "added": other(after.keys() - before.keys()),
+                   "removed": other(before.keys() - after.keys())}
+        for rel in changes["added"]:
+            (self.model / rel).unlink()
+        for rel in changes["changed"] + changes["removed"]:
+            self._g("checkout", "HEAD", "--", rel)
+        for folder in sorted({p for p in (self.model / "lms").rglob("*") if p.is_dir()}, reverse=True):
+            if not any(folder.iterdir()):
+                folder.rmdir()
+        return changes
+
+    def changed_in(self, paths: list[str]) -> bool:
+        """Whether anything under ``paths`` differs from the last commit (module mode)."""
+        return bool(self._g("status", "--porcelain", "--untracked-files=all", "--", *[p.rstrip("/") for p in paths]))
+
+    def diff(self, old: str, new: str, paths: list[str]) -> str:
+        return self._g("diff", old, new, "--", *[p.rstrip("/") for p in paths])
+
     def tree_for(self, commit: str, name: str) -> Path:
         """Measurement tree (W3): the starting project with lms/ taken from ``commit`` of the state repository."""
         dest = self.measure_root / name
@@ -408,7 +434,7 @@ def prepare_tests(tests_src: Path, modules: str | None, ws: Workspace) -> list[s
 def fill_prompt(text: str, **values: Any) -> str:
     """Only the four placeholders are filled; the text itself is never changed (Aslınur's contract)."""
     for key, value in values.items():
-        if f"{{{key}}}" not in PLACEHOLDERS + MULTIAGENT_PLACEHOLDERS:
+        if f"{{{key}}}" not in PLACEHOLDERS + MULTIAGENT_PLACEHOLDERS + MODULE_PLACEHOLDERS:
             raise ValueError(f"unknown placeholder {key}")
         text = text.replace(f"{{{key}}}", str(value))
     return text
@@ -736,7 +762,9 @@ class Toolkit:
     """The measurement step. The engine only reads ``compare.json`` and ``measure.json`` from its output."""
 
     def measure(self, run: "Run", tree: Path, out: Path, label: str, code_sha: str, test_set: str,
-                previous_best: Path | None) -> dict:
+                previous_best: Path | None, **scope) -> dict:
+        """``scope`` (module mode only): ``tests`` (a subset of the run's tests) and ``tests_before`` (the starting
+        results of exactly those cases)."""
         raise NotImplementedError
 
     def format_feedback(self, tests_before: Path, tests_after: Path, repeats: list[Path], log_dir: Path) -> str:
@@ -746,12 +774,15 @@ class Toolkit:
 class RealToolkit(Toolkit):
     """``experiments/measure.py`` in the Docker image with the network off (or here with ``--local``)."""
 
-    def measure(self, run, tree, out, label, code_sha, test_set, previous_best):
-        args = ["--code", tree, "--tests", run.ws.tests, "--hashes", run.ws.hashes, "--baseline", run.baseline,
+    def measure(self, run, tree, out, label, code_sha, test_set, previous_best, **scope):
+        args = ["--code", tree, "--tests", scope.get("tests") or run.ws.tests, "--hashes", run.ws.hashes,
+                "--baseline", run.baseline,
                 "--start-code", run.ws.start, "--out", out, "--label", label, "--code-sha", code_sha,
                 "--set", test_set, "--timeout", str(run.settings["test_timeout"])]
         if previous_best:
             args += ["--previous-best", previous_best]
+        if scope.get("tests_before"):
+            args += ["--tests-before", scope["tests_before"]]
         out.mkdir(parents=True, exist_ok=True)
         if run.settings["local"]:
             cmd = [sys.executable, str(EXPERIMENTS / "measure.py"), *map(str, args)]
@@ -1087,13 +1118,13 @@ class Run:
         return entry
 
     def measure(self, state_commit: str, code_sha: str, name: str, test_set: str,
-                previous_best: Path | None) -> tuple[dict, Path]:
+                previous_best: Path | None, **scope) -> tuple[dict, Path]:
         out = self.out / name
         tree = self.ws.tree_for(state_commit, name.replace("/", "-"))
-        self.event(f"measurement {name} ({test_set}) started")
+        self.event(f"measurement {name} ({test_set}{', module tests' if scope else ''}) started")
         started = time.monotonic()
         measurement = self.toolkit.measure(self, tree, out, f"{self.args.run_id}-{name.replace('/', '-')}",
-                                           code_sha, test_set, previous_best)
+                                           code_sha, test_set, previous_best, **scope)
         facts = digest(measurement)
         facts["wall_s"] = round(time.monotonic() - started, 1)
         facts["folder"] = str(out.relative_to(self.out))
