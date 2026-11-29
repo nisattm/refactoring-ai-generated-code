@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Container
+from decimal import Decimal
 from typing import Any
 
 import sqlalchemy as sa
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from lms.audit.service import changes, record
 from lms.auth.models import User
@@ -21,31 +22,81 @@ from lms.catalog.schemas import (
     BookOut,
     PublisherOut,
 )
-from lms.catalog.status import GONE_STATUSES, invalid_status, set_status
+from lms.catalog.status import GONE_STATUSES, WITHDRAWABLE_STATUSES, invalid_status, set_status
 from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_found
+from lms.core.money import format_amount
 from lms.core.text import normalize
 from lms.core.timeutil import format_datetime
 
+# --- shared helpers -----------------------------------------------------------------
 
-def _not_found(resource: str, resource_id: int) -> NotFound:
-    return NotFound(f"{resource.capitalize()} {resource_id} does not exist", details={"resource": resource, "id": resource_id})
+
+def _get_or_404[T](db: Session, model: type[T], resource: str, resource_id: int) -> T:
+    entity = db.get(model, resource_id)
+    if entity is None:
+        raise NotFound(
+            f"{resource.capitalize()} {resource_id} does not exist", details={"resource": resource, "id": resource_id}
+        )
+    return entity
+
+
+def _require_reference(db: Session, model: type[Any], field: str, entity_id: int) -> None:
+    """A reference from a request body: ``404 NOT_FOUND`` with the field name (LIB-COM-29)."""
+    if db.get(model, entity_id) is None:
+        raise reference_not_found(field, entity_id)
+
+
+def _exists(db: Session, stmt: sa.Select[Any]) -> bool:
+    return db.scalar(stmt.limit(1)) is not None
+
+
+def _ensure_unique(
+    db: Session,
+    id_column: InstrumentedAttribute[int],
+    key_column: InstrumentedAttribute[Any],
+    key: Any,
+    *,
+    field: str,
+    message: str,
+    own_id: int | None = None,
+) -> None:
+    """``409 CONFLICT`` if another row (not ``own_id``) already has ``key`` in ``key_column``."""
+    stmt = sa.select(id_column).where(key_column == key)
+    if own_id is not None:
+        stmt = stmt.where(id_column != own_id)
+    if _exists(db, stmt):
+        raise Conflict(message, details={"field": field})
+
+
+def _audit(
+    db: Session,
+    now: datetime.datetime,
+    actor: User,
+    event: str,
+    entity_type: str,
+    entity_id: int,
+    details: dict[str, Any],
+) -> None:
+    record(
+        db,
+        at=now,
+        event=event,
+        actor_user_id=actor.id,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        details=details,
+    )
 
 
 # --- authors and publishers ---------------------------------------------------
 
 
 def get_author_or_404(db: Session, author_id: int) -> Author:
-    author = db.get(Author, author_id)
-    if author is None:
-        raise _not_found("author", author_id)
-    return author
+    return _get_or_404(db, Author, "author", author_id)
 
 
 def get_publisher_or_404(db: Session, publisher_id: int) -> Publisher:
-    publisher = db.get(Publisher, publisher_id)
-    if publisher is None:
-        raise _not_found("publisher", publisher_id)
-    return publisher
+    return _get_or_404(db, Publisher, "publisher", publisher_id)
 
 
 def create_author(db: Session, name: str) -> Author:
@@ -63,17 +114,21 @@ def update_author(author: Author, name: str | None) -> Author:
 
 
 def delete_author(db: Session, author: Author) -> None:
-    if db.scalar(sa.select(BookAuthor.book_id).where(BookAuthor.author_id == author.id).limit(1)) is not None:
+    if _exists(db, sa.select(BookAuthor.book_id).where(BookAuthor.author_id == author.id)):
         raise Conflict("The author is used by a book", code="IN_USE", details={"id": author.id})
     db.delete(author)
 
 
 def _check_unique_publisher(db: Session, name: str, *, own_id: int | None = None) -> None:
-    stmt = sa.select(Publisher.id).where(Publisher.name_key == normalize(name))
-    if own_id is not None:
-        stmt = stmt.where(Publisher.id != own_id)
-    if db.scalar(stmt) is not None:
-        raise Conflict("A publisher with this name already exists", details={"field": "name"})
+    _ensure_unique(
+        db,
+        Publisher.id,
+        Publisher.name_key,
+        normalize(name),
+        field="name",
+        message="A publisher with this name already exists",
+        own_id=own_id,
+    )
 
 
 def create_publisher(db: Session, name: str) -> Publisher:
@@ -93,7 +148,7 @@ def update_publisher(db: Session, publisher: Publisher, name: str | None) -> Pub
 
 
 def delete_publisher(db: Session, publisher: Publisher) -> None:
-    if db.scalar(sa.select(Book.id).where(Book.publisher_id == publisher.id).limit(1)) is not None:
+    if _exists(db, sa.select(Book.id).where(Book.publisher_id == publisher.id)):
         raise Conflict("The publisher is used by a book", code="IN_USE", details={"id": publisher.id})
     db.delete(publisher)
 
@@ -102,10 +157,7 @@ def delete_publisher(db: Session, publisher: Publisher) -> None:
 
 
 def get_book_or_404(db: Session, book_id: int) -> Book:
-    book = db.get(Book, book_id)
-    if book is None:
-        raise _not_found("book", book_id)
-    return book
+    return _get_or_404(db, Book, "book", book_id)
 
 
 def check_publication_year(year: int, today: datetime.date) -> None:
@@ -124,25 +176,27 @@ def book_author_ids(db: Session, book_id: int) -> list[int]:
 
 def _require_authors(db: Session, author_ids: list[int]) -> None:
     for author_id in author_ids:
-        if db.get(Author, author_id) is None:
-            raise reference_not_found("author_ids", author_id)
-
-
-def _require_publisher(db: Session, publisher_id: int) -> None:
-    if db.get(Publisher, publisher_id) is None:
-        raise reference_not_found("publisher_id", publisher_id)
+        _require_reference(db, Author, "author_ids", author_id)
 
 
 def _check_unique_isbn(db: Session, isbn: str, *, own_id: int | None = None) -> None:
-    stmt = sa.select(Book.id).where(Book.isbn == isbn)
-    if own_id is not None:
-        stmt = stmt.where(Book.id != own_id)
-    if db.scalar(stmt) is not None:
-        raise Conflict("A book with this ISBN already exists", details={"field": "isbn"})
+    _ensure_unique(
+        db,
+        Book.id,
+        Book.isbn,
+        isbn,
+        field="isbn",
+        message="A book with this ISBN already exists",
+        own_id=own_id,
+    )
+
+
+def _delete_book_authors(db: Session, book_id: int) -> None:
+    db.execute(sa.delete(BookAuthor).where(BookAuthor.book_id == book_id))
 
 
 def _set_authors(db: Session, book: Book, author_ids: list[int]) -> None:
-    db.execute(sa.delete(BookAuthor).where(BookAuthor.book_id == book.id))
+    _delete_book_authors(db, book.id)
     db.add_all(BookAuthor(book_id=book.id, author_id=a, position=i) for i, a in enumerate(author_ids))
     db.flush()
 
@@ -163,7 +217,7 @@ def create_book(
 ) -> Book:
     """LIB-CAT-03."""
     _require_authors(db, author_ids)
-    _require_publisher(db, publisher_id)
+    _require_reference(db, Publisher, "publisher_id", publisher_id)
     _check_unique_isbn(db, isbn)
     book = Book(
         isbn=isbn,
@@ -179,14 +233,14 @@ def create_book(
     db.add(book)
     db.flush()
     _set_authors(db, book, author_ids)
-    record(
+    _audit(
         db,
-        at=now,
-        event="book_created",
-        actor_user_id=actor.id,
-        entity_type="book",
-        entity_id=book.id,
-        details={
+        now,
+        actor,
+        "book_created",
+        "book",
+        book.id,
+        {
             "isbn": isbn,
             "title": title,
             "subtitle": subtitle,
@@ -205,42 +259,38 @@ def update_book(db: Session, now: datetime.datetime, actor: User, book: Book, fi
     if "author_ids" in fields:
         _require_authors(db, fields["author_ids"])
     if "publisher_id" in fields:
-        _require_publisher(db, fields["publisher_id"])
+        _require_reference(db, Publisher, "publisher_id", fields["publisher_id"])
     if "isbn" in fields:
         _check_unique_isbn(db, fields["isbn"], own_id=book.id)
 
     old = {name: book_author_ids(db, book.id) if name == "author_ids" else getattr(book, name) for name in fields}
     diff = changes(old, fields)
     for name, value in fields.items():
-        if name == "author_ids":
-            if "author_ids" in diff:
-                _set_authors(db, book, value)
-        else:
+        if name != "author_ids":
             setattr(book, name, value)
+    if "author_ids" in diff:
+        _set_authors(db, book, fields["author_ids"])
     if "title" in fields:
         book.title_key = normalize(book.title)
     if diff:
-        record(
-            db, at=now, event="book_updated", actor_user_id=actor.id, entity_type="book", entity_id=book.id, details=diff
-        )
+        _audit(db, now, actor, "book_updated", "book", book.id, diff)
     return book
 
 
 def delete_book(db: Session, now: datetime.datetime, actor: User, book: Book) -> None:
     """LIB-CAT-06."""
-    if db.scalar(sa.select(Copy.id).where(Copy.book_id == book.id).limit(1)) is not None:
+    if _exists(db, sa.select(Copy.id).where(Copy.book_id == book.id)):
         raise Conflict("The book has copies", code="BOOK_HAS_COPIES", details={"id": book.id})
     details = {"isbn": book.isbn, "title": book.title}
-    db.execute(sa.delete(BookAuthor).where(BookAuthor.book_id == book.id))
+    _delete_book_authors(db, book.id)
     db.delete(book)
     db.flush()
-    record(db, at=now, event="book_deleted", actor_user_id=actor.id, entity_type="book", entity_id=book.id, details=details)
+    _audit(db, now, actor, "book_deleted", "book", book.id, details)
 
 
 def is_lendable(db: Session, book_id: int) -> bool:
     """LIB-CAT-12."""
-    stmt = sa.select(Copy.id).where(Copy.book_id == book_id, Copy.status.not_in(GONE_STATUSES)).limit(1)
-    return db.scalar(stmt) is not None
+    return _exists(db, sa.select(Copy.id).where(Copy.book_id == book_id, Copy.status.not_in(GONE_STATUSES)))
 
 
 def availability(db: Session, book_id: int) -> list[AvailabilityOut]:
@@ -265,8 +315,7 @@ def book_out(db: Session, book: Book) -> BookOut:
         .where(BookAuthor.book_id == book.id)
         .order_by(BookAuthor.position)
     )
-    publisher = db.get(Publisher, book.publisher_id)
-    assert publisher is not None
+    publisher = get_publisher_or_404(db, book.publisher_id)
     return BookOut(
         id=book.id,
         isbn=book.isbn,
@@ -286,10 +335,7 @@ def book_out(db: Session, book: Book) -> BookOut:
 
 
 def get_copy_or_404(db: Session, copy_id: int) -> Copy:
-    copy = db.get(Copy, copy_id)
-    if copy is None:
-        raise _not_found("copy", copy_id)
-    return copy
+    return _get_or_404(db, Copy, "copy", copy_id)
 
 
 def get_copy_by_barcode_or_404(db: Session, barcode: str) -> Copy:
@@ -313,15 +359,16 @@ def add_copy(
     *,
     barcode: str,
     home_branch_id: int,
-    price: Any,
+    price: Decimal,
     acquired_on: datetime.date,
     shelf_location: str | None,
     holidays: Container[datetime.date],
 ) -> Copy:
     """LIB-CAT-07. Also used for received purchase-order lines (LIB-PUR-06)."""
     require_active_branch(db, "home_branch_id", home_branch_id)
-    if db.scalar(sa.select(Copy.id).where(Copy.barcode == barcode)) is not None:
-        raise Conflict("A copy with this barcode already exists", details={"field": "barcode"})
+    _ensure_unique(
+        db, Copy.id, Copy.barcode, barcode, field="barcode", message="A copy with this barcode already exists"
+    )
     copy = Copy(
         book_id=book.id,
         barcode=barcode,
@@ -334,18 +381,18 @@ def add_copy(
     )
     db.add(copy)
     db.flush()
-    record(
+    _audit(
         db,
-        at=now,
-        event="copy_added",
-        actor_user_id=actor.id,
-        entity_type="copy",
-        entity_id=copy.id,
-        details={
+        now,
+        actor,
+        "copy_added",
+        "copy",
+        copy.id,
+        {
             "book_id": book.id,
             "barcode": barcode,
             "home_branch_id": home_branch_id,
-            "price": format(price, ".2f"),
+            "price": format_amount(price),
             "acquired_on": acquired_on.isoformat(),
             "shelf_location": shelf_location,
         },
@@ -369,28 +416,19 @@ def update_copy(db: Session, now: datetime.datetime, actor: User, copy: Copy, fi
     if "home_branch_id" in diff:
         copy.current_branch_id = copy.home_branch_id
     if diff:
-        shown = {k: {f: (format(v, ".2f") if k == "price" else v) for f, v in d.items()} for k, d in diff.items()}
-        record(
-            db, at=now, event="copy_updated", actor_user_id=actor.id, entity_type="copy", entity_id=copy.id, details=shown
-        )
+        if "price" in diff:
+            diff["price"] = {side: format_amount(amount) for side, amount in diff["price"].items()}
+        _audit(db, now, actor, "copy_updated", "copy", copy.id, diff)
     return copy
 
 
 def withdraw_copy(db: Session, now: datetime.datetime, actor: User, copy: Copy, reason: str) -> Copy:
     """LIB-CAT-10."""
-    if copy.status not in ("available", "damaged", "lost"):
+    if copy.status not in WITHDRAWABLE_STATUSES:
         raise invalid_status(copy, "withdrawal")
     set_status(copy, "withdrawn")
     copy.withdrawn_reason = reason
-    record(
-        db,
-        at=now,
-        event="copy_withdrawn",
-        actor_user_id=actor.id,
-        entity_type="copy",
-        entity_id=copy.id,
-        details={"reason": reason},
-    )
+    _audit(db, now, actor, "copy_withdrawn", "copy", copy.id, {"reason": reason})
     return copy
 
 
@@ -400,6 +438,6 @@ def repair_copy(
     """LIB-CAT-11."""
     if copy.status != "damaged":
         raise invalid_status(copy, "repair")
-    record(db, at=now, event="copy_repaired", actor_user_id=actor.id, entity_type="copy", entity_id=copy.id, details={})
+    _audit(db, now, actor, "copy_repaired", "copy", copy.id, {})
     release_copy(db, copy, now, holidays, actor.id)
     return copy

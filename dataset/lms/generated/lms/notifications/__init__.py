@@ -1,1 +1,1 @@
-"""Module placeholder; implemented in a later step."""
+"""Module 8: notifications (models, message texts, service and response schemas)."""
