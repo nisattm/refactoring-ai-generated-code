@@ -46,7 +46,8 @@ import modules as mod  # noqa: E402
 from common import EngineError, Run, Workspace  # noqa: E402
 
 MAX_ATTEMPTS = 3                     # K1: the first attempt and at most two more
-MODULE_PROMPTS = {"single": "single-module.md"}
+MODULE_PROMPTS = {"single": "single-module.md", "iterative-1": "iterative-module-round-1.md",
+                  "iterative-n": "iterative-module-round-n.md"}
 
 
 # --- the two approach steps ------------------------------------------------------------------------------------------
@@ -75,11 +76,90 @@ class SingleHooks(Hooks):
                 "rate_limit": call.get("rate_limit")}
 
 
+class IterativeHooks(Hooks):
+    """Iterative in module mode (K10, K11): one new session per module attempt and the rules of W4/W5 inside it:
+    at most 4 calls and 3 rounds that change the module; after every such round the module's feedback tests (the
+    stopper's scope) and the acceptance rule against the best version of this attempt (the module's start, or the
+    best round so far); a rejected round goes back to that version and the next prompt gets the fixed sentence and
+    the W2 feedback; stop when 3 rounds changed code, after 4 calls, or when a later call wrote REFACTORING_DONE and
+    left no regression. The module ends on its best version; the stopper then checks it like any other module."""
+
+    def module_call(self, run, module):
+        paths, prefix = module["paths"], f"modules/m{module['no']:02d}/a{module['attempt']}"
+        best_commit, best_round, best_analysis = run.ws.head(), 0, reference_analysis(run)
+        session, feedback, sentence, calls, rounds = None, "", "", [], []
+        while True:
+            k = len(calls) + 1
+            if k == 1:
+                text = common.load_prompt(run.prompts, MODULE_PROMPTS["iterative-1"])
+            else:
+                text = common.load_prompt(run.prompts, MODULE_PROMPTS["iterative-n"])
+            prompt = common.fill_prompt(text, module_name=module["name"], module_paths=", ".join(paths),
+                                        round=k, max_rounds=common.MAX_CALLS, feedback=feedback, reverted=sentence)
+            before = run.ws.listing()
+            call = run.call(prompt, f"iterative-m{module['no']}-c{k}", session)
+            calls.append(call["number"])
+            if call["status"] == "limit" or call["invalid"] or call["status"] != "ok":
+                return {"status": call["status"], "invalid": call["invalid"], "calls": calls,
+                        "rate_limit": call.get("rate_limit"), "detail": {"rounds": rounds}}
+            session = call["session_id"] or session
+            run.ws.discard_outside_paths(before, paths)          # before a round is committed (K11)
+            regression = False
+            if run.ws.changed_in(paths):                     # HEAD is always the best version of this attempt
+                n = len(rounds) + 1
+                commit = run.ws.commit(f"module {module['no']} attempt {module['attempt']} round {n}")
+                tag = f"exp/{run.approach}/{run.args.run_id}/m{module['no']:02d}-a{module['attempt']}-r{n}"
+                sha = common.tag_code(run.repo, run.record["start_sha"], run.ws.model / "lms", tag,
+                                      f"experiment {run.approach} {run.args.run_id} module {module['no']} round {n}")
+                facts, folder = run.measure(commit, sha, f"{prefix}/r{n}", "feedback", best_analysis,
+                                            tests=Path(module["tests_dir"]), tests_before=Path(module["tests_before"]))
+                if facts["status"] == "invalid":
+                    return {"status": "error", "invalid": facts["problems"] or ["measurement invalid"], "calls": calls,
+                            "detail": {"rounds": rounds}}
+                accepted, regression = facts["round_accepted"] is True, bool(facts["regressions"])
+                repeats = [folder / f"repeat{i}" / "tests.csv" for i in (1, 2) if (folder / f"repeat{i}" / "tests.csv").is_file()]
+                tests_csv = folder / "tests" / "tests.csv"
+                feedback = run.toolkit.format_feedback(Path(module["tests_before"]), tests_csv, repeats,
+                                                       folder / "tests") if tests_csv.is_file() else ""
+                (folder / "feedback.txt").write_text(feedback, encoding="utf-8")
+                rounds.append({"round": n, "call": call["number"], "tag": tag, "accepted": accepted,
+                               "regressions": facts["regressions"],
+                               "reasons": facts["accept_reasons"], "folder": facts["folder"],
+                               "feedback_lines": len(feedback.splitlines())})
+                if accepted:
+                    best_commit, best_round, best_analysis = commit, n, folder / "analysis"
+                    sentence = common.fixed_sentence(run.prompts, "accepted.md", common.ACCEPTED_TEXT)
+                else:
+                    run.ws.restore(best_commit)
+                    sentence = common.fixed_sentence(run.prompts, "reverted.md", common.REVERTED_TEXT)
+                    run.event(f"module {module['no']} round {n} rejected: back to "
+                              f"{'round ' + str(best_round) if best_round else 'the module start'}")
+            else:
+                feedback, sentence = "", ""
+                run.event(f"module {module['no']} call {k} changed nothing in the module (not a round)")
+            if len(calls) >= common.MAX_CALLS or len(rounds) >= common.MAX_CODE_ROUNDS or \
+                    (len(calls) >= 2 and call["done_marker"] and not regression):
+                break
+        run.ws.restore(best_commit)
+        return {"status": "ok", "invalid": [], "calls": calls, "rate_limit": None,
+                "detail": {"rounds": rounds, "best_round": best_round}}
+
+
+def reference_analysis(run: Run) -> Path | None:
+    """The analysis that a module's first round is compared with: the last stopper that passed (the code as it is
+    at the module's start), or None (the starting measurement) before any module passed."""
+    passed = [r for r in run.record["rounds"] if r.get("accepted")]
+    if not passed:
+        return None
+    folder = run.out / passed[-1]["facts"]["folder"] / "analysis"
+    return folder if folder.is_dir() else None
+
+
 def hooks_for(approach: str) -> Hooks:
     if approach == "single":
         return SingleHooks()
     if approach == "iterative":
-        raise EngineError("Iterative in module mode is not there yet (next engine PR, Fatima)")
+        return IterativeHooks()
     try:
         hooks = getattr(importlib.import_module("run_multiagent"), "MODULE_HOOKS", None)
     except ImportError:
@@ -231,8 +311,9 @@ def loop(run: Run, hooks: Hooks, auto_resume: bool) -> int:
         if n_outside:
             run.record.setdefault("outside_module_changes", []).append({"module": no, "attempt": s["attempt"], **outside})
             run.event(f"module {no}: {n_outside} change(s) outside the module undone")
-        attempt = {"attempt": s["attempt"], "calls": outcome["calls"], "outside_module_changes": n_outside}
-        if not run.ws.changed_in(module["paths"]):
+        attempt = {"attempt": s["attempt"], "calls": outcome["calls"], "outside_module_changes": n_outside,
+                   **(outcome.get("detail") or {})}
+        if not run.ws.changed_since(s["module_start"], module["paths"]):
             entry["attempts"].append({**attempt, "changed": False})
             entry["result"] = "no_change"
             run.event(f"module {no}: nothing changed")

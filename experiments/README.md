@@ -124,8 +124,12 @@ and `module_call(run, module)` (one attempt at one module, always in a new sessi
 
 `module_call` gets the module (`no`, `name`, `paths`, `attempt`, `position`, `of`), its stopper tests (`tests`),
 `test_command` (Multi-Agent: the same feedback command; write `tests_dir` as `tests` and `tests_before` into its
-config, `feedback_tests.py` reads `tests_before`) and `state_dir`. Single is implemented (`prompts/single-module.md`);
-Iterative follows; Multi-Agent provides `MODULE_HOOKS` in `run_multiagent.py`.
+config, `feedback_tests.py` reads `tests_before`) and `state_dir`. Single: one call per attempt
+(`prompts/single-module.md`). Iterative (K10): one new session per attempt with the rules of W4/W5 inside it (at most
+4 calls and 3 rounds that change the module; every round measured with the module's feedback tests against the best
+version of the attempt, a rejected round reverted with the W2 feedback; `prompts/iterative-module-round-1.md`,
+`-round-n.md`; tags `m<no>-a<k>-r<n>`); the module ends on its best version and the stopper checks it.
+Multi-Agent provides `MODULE_HOOKS` in `run_multiagent.py`.
 
 ## Dashboard
 
