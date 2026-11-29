@@ -331,6 +331,48 @@ def test_measure_timeout_is_repeated_once(tmp_path, monkeypatch):
     assert [s[0] for s in steps] == ["analyze", "run_tests", "run_tests"]
 
 
+def locked_replace(monkeypatch, target, failures):
+    """``os.replace`` raises PermissionError ``failures`` times for ``target`` (None: always), as Windows does while
+    another process has the file open. Returns the list of the failed tries."""
+    real, failed = common.os.replace, []
+
+    def replace(src, dst):
+        if Path(dst) == target and (failures is None or len(failed) < failures):
+            failed.append(src)
+            raise PermissionError(13, "Access is denied")
+        return real(src, dst)
+
+    monkeypatch.setattr(common.os, "replace", replace)
+    return failed
+
+
+def test_write_json_tries_again_while_the_file_is_locked(tmp_path, monkeypatch):
+    target, sleeps = tmp_path / "run.json", []
+    target.write_text("{}", encoding="utf-8")
+    failed = locked_replace(monkeypatch, target, failures=3)
+    monkeypatch.setattr(common, "SLEEP", sleeps.append)
+    common.write_json(target, {"status": "running"}, wait_s=0.25)
+    assert len(failed) == 3 and sleeps == [0.25] * 3
+    assert json.loads(target.read_text(encoding="utf-8")) == {"status": "running"}
+    assert not (tmp_path / "run.json.tmp").exists()
+
+
+def test_write_json_without_a_lock_does_not_wait(tmp_path, monkeypatch):
+    sleeps = []
+    monkeypatch.setattr(common, "SLEEP", sleeps.append)
+    common.write_json(tmp_path / "sub" / "state.json", {"a": 1})
+    assert sleeps == [] and json.loads((tmp_path / "sub" / "state.json").read_text(encoding="utf-8")) == {"a": 1}
+
+
+def test_write_json_raises_when_every_try_failed(tmp_path, monkeypatch):
+    target, sleeps = tmp_path / "run.json", []
+    failed = locked_replace(monkeypatch, target, failures=None)
+    monkeypatch.setattr(common, "SLEEP", sleeps.append)
+    with pytest.raises(PermissionError):
+        common.write_json(target, {"status": "running"}, tries=4)
+    assert len(failed) == 4 and len(sleeps) == 3
+
+
 def test_baseline_is_recorded_relative_to_the_repository(tmp_path):
     repo = tmp_path / "repo"
     inside = repo / "results" / "baseline" / "trial" / "pilot"

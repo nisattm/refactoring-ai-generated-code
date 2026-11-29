@@ -150,11 +150,21 @@ def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def write_json(path: Path, data: Any) -> None:
+def write_json(path: Path, data: Any, *, tries: int = 10, wait_s: float = 0.5) -> None:
+    """Writes ``path`` through a temporary file. On Windows ``os.replace`` fails with ``PermissionError`` while another
+    process (a reader, a virus scanner, the indexer) has the target open; it is tried again ``tries`` times, ``wait_s``
+    apart, and the error is raised only when every try failed."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    for attempt in range(1, tries + 1):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == tries:
+                raise
+            SLEEP(wait_s)
 
 
 def read_json(path: Path) -> Any:
