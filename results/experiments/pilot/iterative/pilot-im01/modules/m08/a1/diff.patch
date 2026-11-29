@@ -1,0 +1,280 @@
+diff --git a/lms/notifications/__init__.py b/lms/notifications/__init__.py
+index b7f4789..08fe877 100644
+--- a/lms/notifications/__init__.py
++++ b/lms/notifications/__init__.py
+@@ -1 +1 @@
+-"""Module placeholder; implemented in a later step."""
++"""Module 8: notifications (models, message texts, service and response schemas)."""
+diff --git a/lms/notifications/messages.py b/lms/notifications/messages.py
+new file mode 100644
+index 0000000..11b4459
+--- /dev/null
++++ b/lms/notifications/messages.py
+@@ -0,0 +1,90 @@
++"""Message texts of module 8: pure functions that turn event data into notification messages."""
++
++from __future__ import annotations
++
++import datetime
++from decimal import Decimal
++
++from lms.core.money import format_amount
++
++
++def _kind_label(kind: str) -> str:
++    return kind.replace("_", " ")
++
++
++def _tl(amount: Decimal) -> str:
++    return f"{format_amount(amount)} TRY"
++
++
++# --- loans -----------------------------------------------------------------------
++
++
++def loan_message(type_: str, title: str, due_date: datetime.date) -> str:
++    """Message for ``loan_created``, ``loan_renewed``, ``loan_returned`` and ``loan_lost``."""
++    due = due_date.isoformat()
++    templates = {
++        "loan_created": f'You borrowed "{title}". It is due on {due}.',
++        "loan_renewed": f'Your loan of "{title}" was renewed. The new due date is {due}.',
++        "loan_returned": f'You returned "{title}" (due date {due}).',
++        "loan_lost": f'Your loan of "{title}" (due date {due}) was reported as lost.',
++    }
++    return templates[type_]
++
++
++# --- reservations ----------------------------------------------------------------
++
++
++def reservation_message(
++    type_: str, title: str, hold_until: datetime.date | None, cancel_reason: str | None
++) -> str:
++    """Message for the four ``reservation_*`` types; any unknown type is treated as a cancellation."""
++    hold = hold_until.isoformat() if hold_until is not None else None
++    if type_ == "reservation_ready":
++        return f'Your reservation of "{title}" is ready for pickup until {hold}.'
++    if type_ == "reservation_in_transit":
++        return f'A copy of "{title}" is on its way to your pickup branch.'
++    if type_ == "reservation_expired":
++        return f'Your reservation of "{title}" expired because it was not collected by {hold}.'
++    message = f'Your reservation of "{title}" was cancelled ({cancel_reason}).'
++    if hold is not None:
++        message += f" The hold ran until {hold}."
++    return message
++
++
++# --- fees and payments -----------------------------------------------------------
++
++
++def fee_created_message(kind: str, amount: Decimal) -> str:
++    return f"A {_kind_label(kind)} of {_tl(amount)} was added to your account."
++
++
++def payment_received_message(amount: Decimal) -> str:
++    return f"Your payment of {_tl(amount)} was received."
++
++
++def fee_waived_message(kind: str, amount: Decimal, waived_amount: Decimal) -> str:
++    return (
++        f"Your {_kind_label(kind)} of {_tl(amount)} was waived "
++        f"(waived amount {_tl(waived_amount)})."
++    )
++
++
++# --- membership ------------------------------------------------------------------
++
++
++def membership_renewed_message(valid_until: datetime.date) -> str:
++    return f"Your membership was renewed. It is valid until {valid_until.isoformat()}."
++
++
++MEMBER_DEACTIVATED_MESSAGE = "Your membership was deactivated."
++
++
++# --- reminders -------------------------------------------------------------------
++
++
++def due_reminder_message(title: str, due_date: datetime.date) -> str:
++    return f'Your loan of "{title}" is due on {due_date.isoformat()}.'
++
++
++def overdue_notice_message(title: str, due_date: datetime.date) -> str:
++    return f'Your loan of "{title}" was due on {due_date.isoformat()} and is overdue.'
+diff --git a/lms/notifications/service.py b/lms/notifications/service.py
+index f7d93c4..3332b8b 100644
+--- a/lms/notifications/service.py
++++ b/lms/notifications/service.py
+@@ -6,7 +6,7 @@ Other modules call the ``notify_*`` functions in the transaction of the event th
+ from __future__ import annotations
+ 
+ import datetime
+-from collections.abc import Container
++from collections.abc import Callable, Container, Iterable, Sequence
+ from decimal import Decimal
+ 
+ import sqlalchemy as sa
+@@ -17,9 +17,9 @@ from lms.auth.models import User
+ from lms.catalog.models import Book, Copy
+ from lms.core.calendar import add_working_days
+ from lms.core.errors import NotFound
+-from lms.core.money import format_amount
+ from lms.fines.models import Fee
+ from lms.loans.models import Loan
++from lms.notifications import messages
+ from lms.notifications.models import Notification
+ from lms.reservations.models import Reservation
+ 
+@@ -76,14 +76,7 @@ def _title_of_loan(db: Session, loan: Loan) -> str:
+ 
+ def notify_loan(db: Session, now: datetime.datetime, type_: str, loan: Loan) -> Notification:
+     """``loan_created``, ``loan_renewed``, ``loan_returned`` and ``loan_lost``."""
+-    title = _title_of_loan(db, loan)
+-    due = loan.due_date.isoformat()
+-    message = {
+-        "loan_created": f'You borrowed "{title}". It is due on {due}.',
+-        "loan_renewed": f'Your loan of "{title}" was renewed. The new due date is {due}.',
+-        "loan_returned": f'You returned "{title}" (due date {due}).',
+-        "loan_lost": f'Your loan of "{title}" (due date {due}) was reported as lost.',
+-    }[type_]
++    message = messages.loan_message(type_, _title_of_loan(db, loan), loan.due_date)
+     return _create(db, now, loan.member_id, type_, message, loan_id=loan.id)
+ 
+ 
+@@ -92,19 +85,9 @@ def notify_loan(db: Session, now: datetime.datetime, type_: str, loan: Loan) ->
+ 
+ def notify_reservation(db: Session, now: datetime.datetime, type_: str, reservation: Reservation) -> Notification:
+     """``reservation_ready``, ``reservation_in_transit``, ``reservation_expired`` and ``reservation_cancelled``."""
+-    title = _title_of_book(db, reservation.book_id)
+-    hold = reservation.hold_until.isoformat() if reservation.hold_until is not None else None
+-    if type_ == "reservation_ready":
+-        message = f'Your reservation of "{title}" is ready for pickup until {hold}.'
+-    elif type_ == "reservation_in_transit":
+-        message = f'A copy of "{title}" is on its way to your pickup branch.'
+-    elif type_ == "reservation_expired":
+-        message = f'Your reservation of "{title}" expired because it was not collected by {hold}.'
+-    else:
+-        reason = reservation.cancel_reason
+-        message = f'Your reservation of "{title}" was cancelled ({reason}).'
+-        if hold is not None:
+-            message += f" The hold ran until {hold}."
++    message = messages.reservation_message(
++        type_, _title_of_book(db, reservation.book_id), reservation.hold_until, reservation.cancel_reason
++    )
+     return _create(db, now, reservation.member_id, type_, message, reservation_id=reservation.id)
+ 
+ 
+@@ -112,20 +95,16 @@ def notify_reservation(db: Session, now: datetime.datetime, type_: str, reservat
+ 
+ 
+ def notify_fee_created(db: Session, now: datetime.datetime, fee: Fee) -> Notification:
+-    message = f"A {fee.kind.replace('_', ' ')} of {format_amount(fee.amount)} TRY was added to your account."
++    message = messages.fee_created_message(fee.kind, fee.amount)
+     return _create(db, now, fee.member_id, "fee_created", message, loan_id=fee.loan_id, fee_id=fee.id)
+ 
+ 
+ def notify_payment_received(db: Session, now: datetime.datetime, member_id: int, amount: Decimal) -> Notification:
+-    message = f"Your payment of {format_amount(amount)} TRY was received."
+-    return _create(db, now, member_id, "payment_received", message)
++    return _create(db, now, member_id, "payment_received", messages.payment_received_message(amount))
+ 
+ 
+ def notify_fee_waived(db: Session, now: datetime.datetime, fee: Fee, waived_amount: Decimal) -> Notification:
+-    message = (
+-        f"Your {fee.kind.replace('_', ' ')} of {format_amount(fee.amount)} TRY was waived "
+-        f"(waived amount {format_amount(waived_amount)} TRY)."
+-    )
++    message = messages.fee_waived_message(fee.kind, fee.amount, waived_amount)
+     return _create(db, now, fee.member_id, "fee_waived", message, loan_id=fee.loan_id, fee_id=fee.id)
+ 
+ 
+@@ -133,12 +112,12 @@ def notify_fee_waived(db: Session, now: datetime.datetime, fee: Fee, waived_amou
+ 
+ 
+ def notify_membership_renewed(db: Session, now: datetime.datetime, member_id: int, valid_until: datetime.date) -> Notification:
+-    message = f"Your membership was renewed. It is valid until {valid_until.isoformat()}."
++    message = messages.membership_renewed_message(valid_until)
+     return _create(db, now, member_id, "membership_renewed", message)
+ 
+ 
+ def notify_member_deactivated(db: Session, now: datetime.datetime, member_id: int) -> Notification:
+-    return _create(db, now, member_id, "member_deactivated", "Your membership was deactivated.")
++    return _create(db, now, member_id, "member_deactivated", messages.MEMBER_DEACTIVATED_MESSAGE)
+ 
+ 
+ # --- reminders (LIB-NOT-05, LIB-NOT-06) -------------------------------------------
+@@ -151,42 +130,45 @@ def _already_sent(db: Session, type_: str, loan_id: int, reminder_date: datetime
+     return db.scalar(stmt.limit(1)) is not None
+ 
+ 
++def _open_loans(db: Session, *conditions: sa.ColumnElement[bool]) -> Sequence[Loan]:
++    return db.scalars(sa.select(Loan).where(Loan.status == "open", *conditions).order_by(Loan.id)).all()
++
++
++def _send_loan_reminders(
++    db: Session,
++    now: datetime.datetime,
++    type_: str,
++    loans: Iterable[Loan],
++    reminder_date_of: Callable[[Loan], datetime.date],
++    message_of: Callable[[str, datetime.date], str],
++) -> int:
++    """Create one ``type_`` notification per loan that has none for its reminder date; returns the count."""
++    sent = 0
++    for loan in loans:
++        reminder_date = reminder_date_of(loan)
++        if _already_sent(db, type_, loan.id, reminder_date):
++            continue
++        message = message_of(_title_of_loan(db, loan), loan.due_date)
++        _create(db, now, loan.member_id, type_, message, loan_id=loan.id, reminder_date=reminder_date)
++        sent += 1
++    return sent
++
++
+ def run_reminders(
+     db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date]
+ ) -> tuple[int, int]:
+     """Create today's ``due_reminder`` and ``overdue_notice`` notifications; returns the two counts."""
+     today = now.date()
+     next_day = add_working_days(today, 1, holidays)
+-    due_reminders = 0
+-    overdue_notices = 0
+-
+-    due_loans = db.scalars(
+-        sa.select(Loan).where(Loan.status == "open", Loan.due_date == next_day).order_by(Loan.id)
+-    ).all()
+-    for loan in due_loans:
+-        if _already_sent(db, "due_reminder", loan.id, loan.due_date):
+-            continue
+-        title = _title_of_loan(db, loan)
+-        _create(
+-            db, now, loan.member_id, "due_reminder",
+-            f'Your loan of "{title}" is due on {loan.due_date.isoformat()}.',
+-            loan_id=loan.id, reminder_date=loan.due_date,
+-        )
+-        due_reminders += 1
+ 
+-    overdue_loans = db.scalars(
+-        sa.select(Loan).where(Loan.status == "open", Loan.due_date < today).order_by(Loan.id)
+-    ).all()
+-    for loan in overdue_loans:
+-        if _already_sent(db, "overdue_notice", loan.id, today):
+-            continue
+-        title = _title_of_loan(db, loan)
+-        _create(
+-            db, now, loan.member_id, "overdue_notice",
+-            f'Your loan of "{title}" was due on {loan.due_date.isoformat()} and is overdue.',
+-            loan_id=loan.id, reminder_date=today,
+-        )
+-        overdue_notices += 1
++    due_reminders = _send_loan_reminders(
++        db, now, "due_reminder", _open_loans(db, Loan.due_date == next_day),
++        lambda loan: loan.due_date, messages.due_reminder_message,
++    )
++    overdue_notices = _send_loan_reminders(
++        db, now, "overdue_notice", _open_loans(db, Loan.due_date < today),
++        lambda loan: today, messages.overdue_notice_message,
++    )
+ 
+     record(
+         db,

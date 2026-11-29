@@ -1,0 +1,292 @@
+diff --git a/lms/fines/__init__.py b/lms/fines/__init__.py
+index b7f4789..b3c6ffe 100644
+--- a/lms/fines/__init__.py
++++ b/lms/fines/__init__.py
+@@ -1 +1 @@
+-"""Module placeholder; implemented in a later step."""
++"""Module 7: fees and payments (rules, models, schemas, service)."""
+diff --git a/lms/fines/models.py b/lms/fines/models.py
+index 7caf1fc..9468a2c 100644
+--- a/lms/fines/models.py
++++ b/lms/fines/models.py
+@@ -9,8 +9,9 @@ import sqlalchemy as sa
+ from sqlalchemy.orm import Mapped, mapped_column
+ 
+ from lms.core.db import Base
+-from lms.core.money import MoneyType
++from lms.core.money import ZERO, MoneyType
+ from lms.core.timeutil import TZDateTime
++from lms.fines.rules import FEE_OPEN
+ 
+ 
+ class Fee(Base):
+@@ -22,8 +23,8 @@ class Fee(Base):
+     loan_id: Mapped[int | None] = mapped_column(sa.ForeignKey("loans.id"), index=True, default=None)
+     kind: Mapped[str] = mapped_column(sa.String(20))
+     amount: Mapped[Decimal] = mapped_column(MoneyType)
+-    paid_amount: Mapped[Decimal] = mapped_column(MoneyType, default=Decimal("0.00"))
+-    status: Mapped[str] = mapped_column(sa.String(10), default="open", index=True)
++    paid_amount: Mapped[Decimal] = mapped_column(MoneyType, default=ZERO)
++    status: Mapped[str] = mapped_column(sa.String(10), default=FEE_OPEN, index=True)
+     created_on: Mapped[datetime.date] = mapped_column(sa.Date)
+     waived_by: Mapped[int | None] = mapped_column(sa.ForeignKey("users.id"), default=None)
+     waived_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
+@@ -32,7 +33,7 @@ class Fee(Base):
+     @property
+     def outstanding(self) -> Decimal:
+         """``amount`` − ``paid_amount`` for open fees, zero otherwise (``FeeOut``)."""
+-        return self.amount - self.paid_amount if self.status == "open" else Decimal("0.00")
++        return self.amount - self.paid_amount if self.status == FEE_OPEN else ZERO
+ 
+ 
+ class Payment(Base):
+diff --git a/lms/fines/rules.py b/lms/fines/rules.py
+new file mode 100644
+index 0000000..68c4c57
+--- /dev/null
++++ b/lms/fines/rules.py
+@@ -0,0 +1,30 @@
++"""Constants and pure calculations of the fee rules (LIB-FEE-02 to LIB-FEE-04)."""
++
++from __future__ import annotations
++
++import datetime
++from collections.abc import Container
++from decimal import Decimal
++
++from lms.core.calendar import working_days_between
++from lms.core.money import ZERO, quantize
++
++LATE_FEE_CAP = Decimal("100.00")
++LOST_PROCESSING_FEE = Decimal("25.00")
++BLOCKING_DEBT = Decimal("50.00")
++
++FEE_OPEN = "open"
++FEE_PAID = "paid"
++FEE_WAIVED = "waived"
++
++
++def late_days_between(due_date: datetime.date, until: datetime.date, holidays: Container[datetime.date]) -> int:
++    """LIB-LOAN-10: working days between the due date and ``until``."""
++    return working_days_between(due_date, until, holidays)
++
++
++def late_fee_amount(late_days: int, daily_fee: Decimal) -> Decimal:
++    """LIB-FEE-02: ``min(late_days × daily_fee, 100.00)``, rounded once."""
++    if late_days <= 0:
++        return ZERO
++    return quantize(min(late_days * daily_fee, LATE_FEE_CAP))
+diff --git a/lms/fines/schemas.py b/lms/fines/schemas.py
+index 4a646ff..d84b13b 100644
+--- a/lms/fines/schemas.py
++++ b/lms/fines/schemas.py
+@@ -11,8 +11,7 @@ from lms.core.money import ZERO, Money, format_amount
+ from lms.core.schemas import RequestModel
+ from lms.core.timeutil import format_datetime
+ from lms.fines.models import Fee, Payment
+-
+-BLOCKING_DEBT = Decimal("50.00")
++from lms.fines.rules import BLOCKING_DEBT  # noqa: F401  (re-exported for lms.members)
+ 
+ FeeKind = Literal["late_fee", "damage_fee", "lost_book", "lost_processing"]
+ FeeStatus = Literal["open", "paid", "waived"]
+diff --git a/lms/fines/service.py b/lms/fines/service.py
+index 0087a60..c353280 100644
+--- a/lms/fines/service.py
++++ b/lms/fines/service.py
+@@ -11,15 +11,21 @@ from sqlalchemy.orm import Session
+ 
+ from lms.audit.service import record
+ from lms.auth.models import User
+-from lms.core.calendar import working_days_between
+ from lms.core.errors import Conflict, NotFound
+-from lms.core.money import ZERO, format_amount, quantize
++from lms.core.money import ZERO, format_amount
+ from lms.fines.models import Fee, Payment, PaymentAllocation
++from lms.fines.rules import (
++    FEE_OPEN,
++    FEE_PAID,
++    FEE_WAIVED,
++    LOST_PROCESSING_FEE,  # noqa: F401  (re-exported for lms.loans)
++    late_days_between,
++    late_fee_amount,
++)
+ from lms.loans.models import Loan
+ from lms.notifications.service import notify_fee_created, notify_fee_waived, notify_payment_received
+ 
+-LATE_FEE_CAP = Decimal("100.00")
+-LOST_PROCESSING_FEE = Decimal("25.00")
++Allocation = tuple[int, Decimal]  # (fee_id, amount)
+ 
+ 
+ def get_fee_or_404(db: Session, fee_id: int) -> Fee:
+@@ -29,19 +35,7 @@ def get_fee_or_404(db: Session, fee_id: int) -> Fee:
+     return fee
+ 
+ 
+-# --- amounts --------------------------------------------------------------------
+-
+-
+-def late_days_between(due_date: datetime.date, until: datetime.date, holidays: Container[datetime.date]) -> int:
+-    """LIB-LOAN-10: working days between the due date and ``until``."""
+-    return working_days_between(due_date, until, holidays)
+-
+-
+-def late_fee_amount(late_days: int, daily_fee: Decimal) -> Decimal:
+-    """LIB-FEE-02: ``min(late_days × daily_fee, 100.00)``, rounded once."""
+-    if late_days <= 0:
+-        return ZERO
+-    return quantize(min(late_days * daily_fee, LATE_FEE_CAP))
++# --- balances -------------------------------------------------------------------
+ 
+ 
+ def accrued_late_fee(loan: Loan, today: datetime.date, holidays: Container[datetime.date]) -> Decimal:
+@@ -49,10 +43,13 @@ def accrued_late_fee(loan: Loan, today: datetime.date, holidays: Container[datet
+     return late_fee_amount(late_days_between(loan.due_date, today, holidays), loan.daily_fee)
+ 
+ 
++def _open_fees_stmt(member_id: int) -> sa.Select[tuple[Fee]]:
++    return sa.select(Fee).where(Fee.member_id == member_id, Fee.status == FEE_OPEN)
++
++
+ def outstanding_fees(db: Session, member_id: int) -> Decimal:
+     """Sum of ``outstanding`` of the member's open fees."""
+-    fees = db.scalars(sa.select(Fee).where(Fee.member_id == member_id, Fee.status == "open"))
+-    return sum((f.outstanding for f in fees), ZERO)
++    return sum((fee.outstanding for fee in db.scalars(_open_fees_stmt(member_id))), ZERO)
+ 
+ 
+ def accrued_late_fees(db: Session, member_id: int, today: datetime.date, holidays: Container[datetime.date]) -> Decimal:
+@@ -83,7 +80,7 @@ def create_fee(
+         kind=kind,
+         amount=amount,
+         paid_amount=ZERO,
+-        status="open",
++        status=FEE_OPEN,
+         created_on=now.date(),
+     )
+     db.add(fee)
+@@ -101,6 +98,49 @@ def create_fee(
+     return fee
+ 
+ 
++def waive_fee(db: Session, now: datetime.datetime, actor: User, fee: Fee, reason: str) -> Fee:
++    """LIB-FEE-07: the outstanding part is waived; amounts already paid stay paid."""
++    if fee.status != FEE_OPEN:
++        raise Conflict("The fee is not open", code="FEE_NOT_OPEN", details={"id": fee.id, "status": fee.status})
++    waived_amount = fee.outstanding
++    fee.status = FEE_WAIVED
++    fee.waived_by = actor.id
++    fee.waived_at = now
++    fee.waive_reason = reason
++    record(
++        db,
++        at=now,
++        event="fee_waived",
++        actor_user_id=actor.id,
++        entity_type="fee",
++        entity_id=fee.id,
++        details={"member_id": fee.member_id, "reason": reason, "waived_amount": format_amount(waived_amount)},
++    )
++    notify_fee_waived(db, now, fee, waived_amount)
++    return fee
++
++
++# --- payments -------------------------------------------------------------------
++
++
++def _allocate_to_open_fees(db: Session, payment: Payment, member_id: int, amount: Decimal) -> list[Allocation]:
++    """LIB-FEE-06: spread ``amount`` over the open fees, oldest first, and store the allocations."""
++    open_fees = db.scalars(_open_fees_stmt(member_id).order_by(Fee.created_on, Fee.id))
++    remaining = amount
++    allocations: list[Allocation] = []
++    for fee in open_fees:
++        if remaining <= ZERO:
++            break
++        share = min(remaining, fee.outstanding)
++        fee.paid_amount += share
++        if fee.paid_amount == fee.amount:
++            fee.status = FEE_PAID
++        remaining -= share
++        allocations.append((fee.id, share))
++        db.add(PaymentAllocation(payment_id=payment.id, fee_id=fee.id, position=len(allocations), amount=share))
++    return allocations
++
++
+ def record_payment(
+     db: Session,
+     now: datetime.datetime,
+@@ -108,7 +148,7 @@ def record_payment(
+     member_id: int,
+     amount: Decimal,
+     method: str,
+-) -> tuple[Payment, list[tuple[int, Decimal]]]:
++) -> tuple[Payment, list[Allocation]]:
+     """LIB-FEE-05, LIB-FEE-06. ``amount`` is already known to be greater than zero."""
+     outstanding = outstanding_fees(db, member_id)
+     if amount > outstanding:
+@@ -121,21 +161,7 @@ def record_payment(
+     db.add(payment)
+     db.flush()
+ 
+-    open_fees = db.scalars(
+-        sa.select(Fee).where(Fee.member_id == member_id, Fee.status == "open").order_by(Fee.created_on, Fee.id)
+-    )
+-    remaining = amount
+-    allocations: list[tuple[int, Decimal]] = []
+-    for fee in open_fees:
+-        if remaining <= ZERO:
+-            break
+-        share = min(remaining, fee.outstanding)
+-        fee.paid_amount += share
+-        if fee.paid_amount == fee.amount:
+-            fee.status = "paid"
+-        remaining -= share
+-        allocations.append((fee.id, share))
+-        db.add(PaymentAllocation(payment_id=payment.id, fee_id=fee.id, position=len(allocations), amount=share))
++    allocations = _allocate_to_open_fees(db, payment, member_id, amount)
+     db.flush()
+     record(
+         db,
+@@ -148,39 +174,17 @@ def record_payment(
+             "member_id": member_id,
+             "amount": format_amount(amount),
+             "method": method,
+-            "allocations": [{"fee_id": f, "amount": format_amount(a)} for f, a in allocations],
++            "allocations": [{"fee_id": fee_id, "amount": format_amount(share)} for fee_id, share in allocations],
+         },
+     )
+     notify_payment_received(db, now, member_id, amount)
+     return payment, allocations
+ 
+ 
+-def payment_allocations(db: Session, payment_id: int) -> list[tuple[int, Decimal]]:
++def payment_allocations(db: Session, payment_id: int) -> list[Allocation]:
+     rows = db.execute(
+         sa.select(PaymentAllocation.fee_id, PaymentAllocation.amount)
+         .where(PaymentAllocation.payment_id == payment_id)
+         .order_by(PaymentAllocation.position)
+     )
+     return [(fee_id, amount) for fee_id, amount in rows]
+-
+-
+-def waive_fee(db: Session, now: datetime.datetime, actor: User, fee: Fee, reason: str) -> Fee:
+-    """LIB-FEE-07: the outstanding part is waived; amounts already paid stay paid."""
+-    if fee.status != "open":
+-        raise Conflict("The fee is not open", code="FEE_NOT_OPEN", details={"id": fee.id, "status": fee.status})
+-    waived_amount = fee.outstanding
+-    fee.status = "waived"
+-    fee.waived_by = actor.id
+-    fee.waived_at = now
+-    fee.waive_reason = reason
+-    record(
+-        db,
+-        at=now,
+-        event="fee_waived",
+-        actor_user_id=actor.id,
+-        entity_type="fee",
+-        entity_id=fee.id,
+-        details={"member_id": fee.member_id, "reason": reason, "waived_amount": format_amount(waived_amount)},
+-    )
+-    notify_fee_waived(db, now, fee, waived_amount)
+-    return fee

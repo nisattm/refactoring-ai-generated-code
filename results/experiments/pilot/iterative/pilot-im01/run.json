@@ -1,0 +1,6117 @@
+{
+  "approach": "iterative",
+  "run_id": "pilot-im01",
+  "repetition": "",
+  "start_ref": "ce03f54",
+  "start_sha": "ce03f5420a2da697772c0441607f35a94d75c8f8",
+  "start_state_commit": "a5ec3b3eb9bf18b329a093307b25129e7bd7be89",
+  "baseline": "results/baseline/trial/pilot-ce03f54-v2",
+  "baseline_primary": {
+    "mean_cc": 2.6795,
+    "mean_cognitive": 1.8578,
+    "mi_weighted": 45.8653,
+    "duplication_pct": 0.809,
+    "smell_count": 83
+  },
+  "tests_modules": "1-14",
+  "test_files": [
+    "api",
+    "audit_io",
+    "auth",
+    "branches",
+    "catalog",
+    "core",
+    "e2e",
+    "fees",
+    "loans",
+    "members",
+    "notifications",
+    "purchasing",
+    "reports",
+    "reservations",
+    "search"
+  ],
+  "account": "exp-1",
+  "accounts_used": [
+    "exp-1"
+  ],
+  "window_pct_start": 0.0,
+  "work_root": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\exp-pilot-im01-_de987xx",
+  "image": "refactoring-env",
+  "image_id": "sha256:952feefa2878bab27b68d5531ad6bb1a4d4c594907951ebeacff8e397507541b",
+  "model": "claude-sonnet-5-5",
+  "effort": "high",
+  "flags": [
+    "--model",
+    "claude-sonnet-5-5",
+    "--effort",
+    "high",
+    "--tools",
+    "Read,Edit,Write,Glob,Grep",
+    "--allowedTools",
+    "Read",
+    "Edit",
+    "Write",
+    "Glob",
+    "Grep",
+    "--disallowedTools",
+    "Task",
+    "Agent",
+    "--safe-mode",
+    "--permission-mode",
+    "dontAsk",
+    "--output-format",
+    "stream-json",
+    "--verbose"
+  ],
+  "env": {
+    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"
+  },
+  "compact_window": 200000,
+  "expected_version": "2.1.308",
+  "host": {
+    "os": "Windows-11-10.0.26200-SP0",
+    "python": "3.12.10"
+  },
+  "interface_sha256": "f01b787e6a38fe9236f6f1c8851e8b476e7d2e791d237cf0f5d85794801acb89",
+  "test_hashes_sha256": "f3f9502d862aaa3c601d184646d2a19768fddd8ce341fe60b55156800a0e56e4",
+  "started_at": "2026-11-29T17:35:12+03:00",
+  "finished_at": "2026-11-29T19:35:19+03:00",
+  "status": "finished",
+  "calls": [
+    {
+      "number": 1,
+      "kind": "iterative-m9-c1",
+      "account": "exp-1",
+      "started_at": "2026-11-29T17:35:52+03:00",
+      "wall_s": 35.4,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "b812fa1d-239b-45e0-8618-b71a8670bed0",
+      "prompt_sha256": "f02f4fd8c4cf56f9f1cea4af819130879a4f6e180002365288a89ce76f0efacb",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Glob": 1,
+        "Read": 5,
+        "Grep": 1,
+        "Write": 1,
+        "Edit": 2
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/search.py",
+        "/work/lms/search/__init__.py",
+        "/work/lms/search/schemas.py",
+        "/work/lms/search/service.py"
+      ],
+      "files_written": [
+        "/work/lms/search/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 11,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.01,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.16,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "b812fa1d-239b-45e0-8618-b71a8670bed0"
+      },
+      "usd_raw": 0.140387,
+      "usd_diff": 0.140387,
+      "summary_raw": {
+        "input_tokens": 10,
+        "output_tokens": 5378,
+        "cache_write_tokens": 20004,
+        "cache_write_1h_tokens": 20004,
+        "cache_read_tokens": 65710,
+        "thinking_tokens": 392,
+        "total_input_tokens": 85724,
+        "usd": 0.140387,
+        "usd_recomputed": 0.140387,
+        "duration_s": 31.494,
+        "api_duration_s": 30.497,
+        "num_turns": 11,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "b812fa1d-239b-45e0-8618-b71a8670bed0",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 10,
+        "output_tokens": 5378,
+        "cache_write_tokens": 20004,
+        "cache_write_1h_tokens": 20004,
+        "cache_read_tokens": 65710,
+        "thinking_tokens": 392,
+        "total_input_tokens": 85724,
+        "usd": 0.140387,
+        "usd_recomputed": 0.140387,
+        "duration_s": 31.494,
+        "api_duration_s": 30.497,
+        "num_turns": 11,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "b812fa1d-239b-45e0-8618-b71a8670bed0",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 10,
+        "output_tokens": 5378,
+        "cache_write_tokens": 20004,
+        "cache_read_tokens": 65710,
+        "thinking_tokens": 392
+      },
+      "tokens": {
+        "input_tokens": 10,
+        "output_tokens": 5378,
+        "cache_write_tokens": 20004,
+        "cache_read_tokens": 65710,
+        "thinking_tokens": 392
+      }
+    },
+    {
+      "number": 2,
+      "kind": "iterative-m9-c2",
+      "account": "exp-1",
+      "started_at": "2026-11-29T17:37:08+03:00",
+      "wall_s": 24.9,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": "b812fa1d-239b-45e0-8618-b71a8670bed0",
+      "session_id": "b812fa1d-239b-45e0-8618-b71a8670bed0",
+      "prompt_sha256": "be913354213c533df5a62d10e1744bf549c2b0f660e5ccb366e585d147bc6064",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 3,
+        "Write": 2
+      },
+      "files_read": [
+        "/work/lms/search/__init__.py",
+        "/work/lms/search/schemas.py",
+        "/work/lms/search/service.py"
+      ],
+      "files_written": [
+        "/work/lms/search/__init__.py",
+        "/work/lms/search/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 6,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.02,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.16,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "b812fa1d-239b-45e0-8618-b71a8670bed0"
+      },
+      "usd_raw": 0.2201083,
+      "usd_diff": 0.079721,
+      "summary_raw": {
+        "input_tokens": 16,
+        "output_tokens": 9588,
+        "cache_write_tokens": 27511,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 141523,
+        "thinking_tokens": 531,
+        "total_input_tokens": 169050,
+        "usd": 0.2201083,
+        "usd_recomputed": 0.2201083,
+        "duration_s": 22.716,
+        "api_duration_s": 52.477,
+        "num_turns": 6,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "b812fa1d-239b-45e0-8618-b71a8670bed0",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 6,
+        "output_tokens": 4210,
+        "cache_write_tokens": 7507,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 75813,
+        "thinking_tokens": 139,
+        "total_input_tokens": 83326,
+        "usd": 0.079721,
+        "usd_recomputed": 0.079721,
+        "duration_s": 22.716,
+        "api_duration_s": 52.477,
+        "num_turns": 6,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "b812fa1d-239b-45e0-8618-b71a8670bed0",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 16,
+        "output_tokens": 9588,
+        "cache_write_tokens": 27511,
+        "cache_read_tokens": 141523,
+        "thinking_tokens": 531
+      },
+      "tokens": {
+        "input_tokens": 6,
+        "output_tokens": 4210,
+        "cache_write_tokens": 7507,
+        "cache_read_tokens": 75813,
+        "thinking_tokens": 139
+      }
+    },
+    {
+      "number": 3,
+      "kind": "iterative-m14-c1",
+      "account": "exp-1",
+      "started_at": "2026-11-29T17:41:07+03:00",
+      "wall_s": 186.1,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "d38b9c9c-1ba5-4a21-80cc-62f1a5764f21",
+      "prompt_sha256": "702ed07c3e6164e21fe93f2b6d2fa101264fd9c282c7d8941d9e6f1baaa9d70f",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Glob": 1,
+        "Read": 24,
+        "Grep": 5,
+        "Write": 13,
+        "Edit": 40
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/__init__.py",
+        "/work/lms/api/app.py",
+        "/work/lms/api/audit.py",
+        "/work/lms/api/auth.py",
+        "/work/lms/api/branches.py",
+        "/work/lms/api/calendar.py",
+        "/work/lms/api/catalog.py",
+        "/work/lms/api/dataexchange.py",
+        "/work/lms/api/errors.py",
+        "/work/lms/api/fines.py",
+        "/work/lms/api/loans.py",
+        "/work/lms/api/members.py",
+        "/work/lms/api/notifications.py",
+        "/work/lms/api/purchasing.py",
+        "/work/lms/api/reports.py",
+        "/work/lms/api/reservations.py",
+        "/work/lms/api/search.py",
+        "/work/lms/api/transfers.py",
+        "/work/lms/api/users.py",
+        "/work/lms/core/clock.py",
+        "/work/lms/core/db.py",
+        "/work/lms/core/pagination.py"
+      ],
+      "files_written": [
+        "/work/lms/api/app.py",
+        "/work/lms/api/audit.py",
+        "/work/lms/api/auth.py",
+        "/work/lms/api/branches.py",
+        "/work/lms/api/calendar.py",
+        "/work/lms/api/catalog.py",
+        "/work/lms/api/common.py",
+        "/work/lms/api/dataexchange.py",
+        "/work/lms/api/fines.py",
+        "/work/lms/api/loans.py",
+        "/work/lms/api/members.py",
+        "/work/lms/api/notifications.py",
+        "/work/lms/api/purchasing.py",
+        "/work/lms/api/reports.py",
+        "/work/lms/api/reservations.py",
+        "/work/lms/api/search.py",
+        "/work/lms/api/transfers.py",
+        "/work/lms/api/users.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 84,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.08,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.17,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "d38b9c9c-1ba5-4a21-80cc-62f1a5764f21"
+      },
+      "usd_raw": 0.8198135000000001,
+      "usd_diff": 0.8198135000000001,
+      "summary_raw": {
+        "input_tokens": 46,
+        "output_tokens": 33950,
+        "cache_write_tokens": 87396,
+        "cache_write_1h_tokens": 87396,
+        "cache_read_tokens": 1306375,
+        "thinking_tokens": 2575,
+        "total_input_tokens": 1393817,
+        "usd": 0.8198135000000001,
+        "usd_recomputed": 0.8198135,
+        "duration_s": 183.688,
+        "api_duration_s": 181.455,
+        "num_turns": 84,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "d38b9c9c-1ba5-4a21-80cc-62f1a5764f21",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 46,
+        "output_tokens": 33950,
+        "cache_write_tokens": 87396,
+        "cache_write_1h_tokens": 87396,
+        "cache_read_tokens": 1306375,
+        "thinking_tokens": 2575,
+        "total_input_tokens": 1393817,
+        "usd": 0.8198135000000001,
+        "usd_recomputed": 0.8198135,
+        "duration_s": 183.688,
+        "api_duration_s": 181.455,
+        "num_turns": 84,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "d38b9c9c-1ba5-4a21-80cc-62f1a5764f21",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 46,
+        "output_tokens": 33950,
+        "cache_write_tokens": 87396,
+        "cache_read_tokens": 1306375,
+        "thinking_tokens": 2575
+      },
+      "tokens": {
+        "input_tokens": 46,
+        "output_tokens": 33950,
+        "cache_write_tokens": 87396,
+        "cache_read_tokens": 1306375,
+        "thinking_tokens": 2575
+      }
+    },
+    {
+      "number": 4,
+      "kind": "iterative-m14-c2",
+      "account": "exp-1",
+      "started_at": "2026-11-29T17:46:03+03:00",
+      "wall_s": 24.4,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": "d38b9c9c-1ba5-4a21-80cc-62f1a5764f21",
+      "session_id": "d38b9c9c-1ba5-4a21-80cc-62f1a5764f21",
+      "prompt_sha256": "6ee15a6709f409ac20c27cf2a258f870ad62a84c5a5bd16c5ad0c396a0ddf2a0",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 2,
+        "Edit": 17
+      },
+      "files_read": [
+        "/work/lms/api/catalog.py",
+        "/work/lms/api/reports.py"
+      ],
+      "files_written": [
+        "/work/lms/api/catalog.py",
+        "/work/lms/api/common.py",
+        "/work/lms/api/members.py",
+        "/work/lms/api/users.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 20,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.09,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.17,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "d38b9c9c-1ba5-4a21-80cc-62f1a5764f21"
+      },
+      "usd_raw": 0.9336661,
+      "usd_diff": 0.113853,
+      "summary_raw": {
+        "input_tokens": 54,
+        "output_tokens": 37475,
+        "cache_write_tokens": 97450,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 1690081,
+        "thinking_tokens": 2882,
+        "total_input_tokens": 1787585,
+        "usd": 0.9336661,
+        "usd_recomputed": 0.9336661,
+        "duration_s": 21.523,
+        "api_duration_s": 202.166,
+        "num_turns": 20,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "d38b9c9c-1ba5-4a21-80cc-62f1a5764f21",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 8,
+        "output_tokens": 3525,
+        "cache_write_tokens": 10054,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 383706,
+        "thinking_tokens": 307,
+        "total_input_tokens": 393768,
+        "usd": 0.113853,
+        "usd_recomputed": 0.113853,
+        "duration_s": 21.523,
+        "api_duration_s": 202.166,
+        "num_turns": 20,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "d38b9c9c-1ba5-4a21-80cc-62f1a5764f21",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 54,
+        "output_tokens": 37475,
+        "cache_write_tokens": 97450,
+        "cache_read_tokens": 1690081,
+        "thinking_tokens": 2882
+      },
+      "tokens": {
+        "input_tokens": 8,
+        "output_tokens": 3525,
+        "cache_write_tokens": 10054,
+        "cache_read_tokens": 383706,
+        "thinking_tokens": 307
+      }
+    },
+    {
+      "number": 5,
+      "kind": "iterative-m10-c1",
+      "account": "exp-1",
+      "started_at": "2026-11-29T17:55:58+03:00",
+      "wall_s": 52.9,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "5f363fd9-8d48-44c7-b803-d050c61803bf",
+      "prompt_sha256": "4e3ae33cbf75db2805d4d247f05f65fd4f648e6ddfe5f22fb2c65fe6d6b724d4",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 5,
+        "Glob": 1,
+        "Grep": 2,
+        "Write": 3,
+        "Edit": 2
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/reports.py",
+        "/work/lms/reports/__init__.py",
+        "/work/lms/reports/schemas.py",
+        "/work/lms/reports/service.py"
+      ],
+      "files_written": [
+        "/work/lms/reports/__init__.py",
+        "/work/lms/reports/csv_export.py",
+        "/work/lms/reports/monthly.py",
+        "/work/lms/reports/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 14,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.11,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.17,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "5f363fd9-8d48-44c7-b803-d050c61803bf"
+      },
+      "usd_raw": 0.2124513,
+      "usd_diff": 0.2124513,
+      "summary_raw": {
+        "input_tokens": 14,
+        "output_tokens": 8844,
+        "cache_write_tokens": 27816,
+        "cache_write_1h_tokens": 27816,
+        "cache_read_tokens": 127193,
+        "thinking_tokens": 832,
+        "total_input_tokens": 155023,
+        "usd": 0.2124513,
+        "usd_recomputed": 0.2124513,
+        "duration_s": 50.282,
+        "api_duration_s": 48.992,
+        "num_turns": 14,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "5f363fd9-8d48-44c7-b803-d050c61803bf",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 14,
+        "output_tokens": 8844,
+        "cache_write_tokens": 27816,
+        "cache_write_1h_tokens": 27816,
+        "cache_read_tokens": 127193,
+        "thinking_tokens": 832,
+        "total_input_tokens": 155023,
+        "usd": 0.2124513,
+        "usd_recomputed": 0.2124513,
+        "duration_s": 50.282,
+        "api_duration_s": 48.992,
+        "num_turns": 14,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "5f363fd9-8d48-44c7-b803-d050c61803bf",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 14,
+        "output_tokens": 8844,
+        "cache_write_tokens": 27816,
+        "cache_read_tokens": 127193,
+        "thinking_tokens": 832
+      },
+      "tokens": {
+        "input_tokens": 14,
+        "output_tokens": 8844,
+        "cache_write_tokens": 27816,
+        "cache_read_tokens": 127193,
+        "thinking_tokens": 832
+      }
+    },
+    {
+      "number": 6,
+      "kind": "iterative-m10-c2",
+      "account": "exp-1",
+      "started_at": "2026-11-29T17:57:32+03:00",
+      "wall_s": 14.1,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": "5f363fd9-8d48-44c7-b803-d050c61803bf",
+      "session_id": "5f363fd9-8d48-44c7-b803-d050c61803bf",
+      "prompt_sha256": "74dd145334c83c48a29b75aacc51cda8eb29f848ec4f5bbea7b69a6a313047bb",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 1,
+        "Edit": 2
+      },
+      "files_read": [
+        "/work/lms/reports/service.py"
+      ],
+      "files_written": [
+        "/work/lms/reports/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 4,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.11,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.17,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "5f363fd9-8d48-44c7-b803-d050c61803bf"
+      },
+      "usd_raw": 0.25615309999999997,
+      "usd_diff": 0.043702,
+      "summary_raw": {
+        "input_tokens": 20,
+        "output_tokens": 10298,
+        "cache_write_tokens": 32563,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 228811,
+        "thinking_tokens": 935,
+        "total_input_tokens": 261394,
+        "usd": 0.25615309999999997,
+        "usd_recomputed": 0.2561531,
+        "duration_s": 11.304,
+        "api_duration_s": 59.411,
+        "num_turns": 4,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "5f363fd9-8d48-44c7-b803-d050c61803bf",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 6,
+        "output_tokens": 1454,
+        "cache_write_tokens": 4747,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 101618,
+        "thinking_tokens": 103,
+        "total_input_tokens": 106371,
+        "usd": 0.043702,
+        "usd_recomputed": 0.043702,
+        "duration_s": 11.304,
+        "api_duration_s": 59.411,
+        "num_turns": 4,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "5f363fd9-8d48-44c7-b803-d050c61803bf",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 20,
+        "output_tokens": 10298,
+        "cache_write_tokens": 32563,
+        "cache_read_tokens": 228811,
+        "thinking_tokens": 935
+      },
+      "tokens": {
+        "input_tokens": 6,
+        "output_tokens": 1454,
+        "cache_write_tokens": 4747,
+        "cache_read_tokens": 101618,
+        "thinking_tokens": 103
+      }
+    },
+    {
+      "number": 7,
+      "kind": "iterative-m12-c1",
+      "account": "exp-1",
+      "started_at": "2026-11-29T18:01:14+03:00",
+      "wall_s": 58.2,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "a663211e-fffe-4e69-b6f3-eba23af1971c",
+      "prompt_sha256": "fd1481b65bd0a3db780197214e857aae5119449a928a3e58ea957ff264755035",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 6,
+        "Glob": 1,
+        "Grep": 4,
+        "Edit": 4,
+        "Write": 2
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/purchasing.py",
+        "/work/lms/purchasing/__init__.py",
+        "/work/lms/purchasing/models.py",
+        "/work/lms/purchasing/schemas.py",
+        "/work/lms/purchasing/service.py"
+      ],
+      "files_written": [
+        "/work/lms/purchasing/__init__.py",
+        "/work/lms/purchasing/models.py",
+        "/work/lms/purchasing/schemas.py",
+        "/work/lms/purchasing/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 18,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.13,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.17,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "a663211e-fffe-4e69-b6f3-eba23af1971c"
+      },
+      "usd_raw": 0.2505089,
+      "usd_diff": 0.2505089,
+      "summary_raw": {
+        "input_tokens": 18,
+        "output_tokens": 9679,
+        "cache_write_tokens": 33219,
+        "cache_write_1h_tokens": 33219,
+        "cache_read_tokens": 208069,
+        "thinking_tokens": 950,
+        "total_input_tokens": 241306,
+        "usd": 0.2505089,
+        "usd_recomputed": 0.2505089,
+        "duration_s": 55.49,
+        "api_duration_s": 53.994,
+        "num_turns": 18,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "a663211e-fffe-4e69-b6f3-eba23af1971c",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 18,
+        "output_tokens": 9679,
+        "cache_write_tokens": 33219,
+        "cache_write_1h_tokens": 33219,
+        "cache_read_tokens": 208069,
+        "thinking_tokens": 950,
+        "total_input_tokens": 241306,
+        "usd": 0.2505089,
+        "usd_recomputed": 0.2505089,
+        "duration_s": 55.49,
+        "api_duration_s": 53.994,
+        "num_turns": 18,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "a663211e-fffe-4e69-b6f3-eba23af1971c",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 18,
+        "output_tokens": 9679,
+        "cache_write_tokens": 33219,
+        "cache_read_tokens": 208069,
+        "thinking_tokens": 950
+      },
+      "tokens": {
+        "input_tokens": 18,
+        "output_tokens": 9679,
+        "cache_write_tokens": 33219,
+        "cache_read_tokens": 208069,
+        "thinking_tokens": 950
+      }
+    },
+    {
+      "number": 8,
+      "kind": "iterative-m12-c2",
+      "account": "exp-1",
+      "started_at": "2026-11-29T18:03:40+03:00",
+      "wall_s": 41.5,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": "a663211e-fffe-4e69-b6f3-eba23af1971c",
+      "session_id": "a663211e-fffe-4e69-b6f3-eba23af1971c",
+      "prompt_sha256": "0dc135ef1dfaf5e2631d9980351da141831ea628829620bb3e05127a3d10fdba",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 3,
+        "Edit": 4,
+        "Write": 2
+      },
+      "files_read": [
+        "/work/lms/purchasing/models.py",
+        "/work/lms/purchasing/schemas.py",
+        "/work/lms/purchasing/service.py"
+      ],
+      "files_written": [
+        "/work/lms/purchasing/__init__.py",
+        "/work/lms/purchasing/models.py",
+        "/work/lms/purchasing/schemas.py",
+        "/work/lms/purchasing/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 10,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.14,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.17,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "a663211e-fffe-4e69-b6f3-eba23af1971c"
+      },
+      "usd_raw": 0.4156856,
+      "usd_diff": 0.165177,
+      "summary_raw": {
+        "input_tokens": 24,
+        "output_tokens": 17576,
+        "cache_write_tokens": 51632,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 333496,
+        "thinking_tokens": 1040,
+        "total_input_tokens": 385152,
+        "usd": 0.4156856,
+        "usd_recomputed": 0.4156856,
+        "duration_s": 38.697,
+        "api_duration_s": 91.559,
+        "num_turns": 10,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "a663211e-fffe-4e69-b6f3-eba23af1971c",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 6,
+        "output_tokens": 7897,
+        "cache_write_tokens": 18413,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 125427,
+        "thinking_tokens": 90,
+        "total_input_tokens": 143846,
+        "usd": 0.165177,
+        "usd_recomputed": 0.165177,
+        "duration_s": 38.697,
+        "api_duration_s": 91.559,
+        "num_turns": 10,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "a663211e-fffe-4e69-b6f3-eba23af1971c",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 24,
+        "output_tokens": 17576,
+        "cache_write_tokens": 51632,
+        "cache_read_tokens": 333496,
+        "thinking_tokens": 1040
+      },
+      "tokens": {
+        "input_tokens": 6,
+        "output_tokens": 7897,
+        "cache_write_tokens": 18413,
+        "cache_read_tokens": 125427,
+        "thinking_tokens": 90
+      }
+    },
+    {
+      "number": 9,
+      "kind": "iterative-m7-c1",
+      "account": "exp-1",
+      "started_at": "2026-11-29T18:06:13+03:00",
+      "wall_s": 48.0,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "393e6f56-5eb5-44d4-9cde-32aa392d75a9",
+      "prompt_sha256": "1dd4d9089d17c236c48bd9218b9d729c8b80402ad8625af6f0684d93dc8ffcd1",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 6,
+        "Glob": 1,
+        "Grep": 4,
+        "Write": 3,
+        "Edit": 4
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/fines.py",
+        "/work/lms/fines/__init__.py",
+        "/work/lms/fines/models.py",
+        "/work/lms/fines/schemas.py",
+        "/work/lms/fines/service.py"
+      ],
+      "files_written": [
+        "/work/lms/fines/__init__.py",
+        "/work/lms/fines/models.py",
+        "/work/lms/fines/rules.py",
+        "/work/lms/fines/schemas.py",
+        "/work/lms/fines/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 19,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.16,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.17,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "393e6f56-5eb5-44d4-9cde-32aa392d75a9"
+      },
+      "usd_raw": 0.1967369,
+      "usd_diff": 0.1967369,
+      "summary_raw": {
+        "input_tokens": 22,
+        "output_tokens": 6708,
+        "cache_write_tokens": 26546,
+        "cache_write_1h_tokens": 26546,
+        "cache_read_tokens": 234289,
+        "thinking_tokens": 751,
+        "total_input_tokens": 260857,
+        "usd": 0.1967369,
+        "usd_recomputed": 0.1967369,
+        "duration_s": 45.548,
+        "api_duration_s": 44.001,
+        "num_turns": 19,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "393e6f56-5eb5-44d4-9cde-32aa392d75a9",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 22,
+        "output_tokens": 6708,
+        "cache_write_tokens": 26546,
+        "cache_write_1h_tokens": 26546,
+        "cache_read_tokens": 234289,
+        "thinking_tokens": 751,
+        "total_input_tokens": 260857,
+        "usd": 0.1967369,
+        "usd_recomputed": 0.1967369,
+        "duration_s": 45.548,
+        "api_duration_s": 44.001,
+        "num_turns": 19,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "393e6f56-5eb5-44d4-9cde-32aa392d75a9",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 22,
+        "output_tokens": 6708,
+        "cache_write_tokens": 26546,
+        "cache_read_tokens": 234289,
+        "thinking_tokens": 751
+      },
+      "tokens": {
+        "input_tokens": 22,
+        "output_tokens": 6708,
+        "cache_write_tokens": 26546,
+        "cache_read_tokens": 234289,
+        "thinking_tokens": 751
+      }
+    },
+    {
+      "number": 10,
+      "kind": "iterative-m7-c2",
+      "account": "exp-1",
+      "started_at": "2026-11-29T18:09:24+03:00",
+      "wall_s": 10.9,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": "393e6f56-5eb5-44d4-9cde-32aa392d75a9",
+      "session_id": "393e6f56-5eb5-44d4-9cde-32aa392d75a9",
+      "prompt_sha256": "6a548221d0067b6e04822007b2ec531090b8011b8960fd8019781a1753c00ab4",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Edit": 1
+      },
+      "files_read": [],
+      "files_written": [
+        "/work/lms/fines/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 2,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.16,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.17,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "393e6f56-5eb5-44d4-9cde-32aa392d75a9"
+      },
+      "usd_raw": 0.218033,
+      "usd_diff": 0.021296,
+      "summary_raw": {
+        "input_tokens": 26,
+        "output_tokens": 7596,
+        "cache_write_tokens": 28068,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 297490,
+        "thinking_tokens": 1116,
+        "total_input_tokens": 325584,
+        "usd": 0.218033,
+        "usd_recomputed": 0.218033,
+        "duration_s": 8.278,
+        "api_duration_s": 51.392,
+        "num_turns": 2,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "393e6f56-5eb5-44d4-9cde-32aa392d75a9",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 4,
+        "output_tokens": 888,
+        "cache_write_tokens": 1522,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 63201,
+        "thinking_tokens": 365,
+        "total_input_tokens": 64727,
+        "usd": 0.021296,
+        "usd_recomputed": 0.021296,
+        "duration_s": 8.278,
+        "api_duration_s": 51.392,
+        "num_turns": 2,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "393e6f56-5eb5-44d4-9cde-32aa392d75a9",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 26,
+        "output_tokens": 7596,
+        "cache_write_tokens": 28068,
+        "cache_read_tokens": 297490,
+        "thinking_tokens": 1116
+      },
+      "tokens": {
+        "input_tokens": 4,
+        "output_tokens": 888,
+        "cache_write_tokens": 1522,
+        "cache_read_tokens": 63201,
+        "thinking_tokens": 365
+      }
+    },
+    {
+      "number": 11,
+      "kind": "iterative-m8-c1",
+      "account": "exp-1",
+      "started_at": "2026-11-29T18:14:50+03:00",
+      "wall_s": 41.6,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "3f8d2205-043d-4682-b879-68a60aac012c",
+      "prompt_sha256": "7a693a2ee21f0208ad0943857eb9cd8f74e9d0a2daae183c448d6768e4b26ece",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 7,
+        "Glob": 1,
+        "Grep": 2,
+        "Write": 2,
+        "Edit": 7
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/notifications.py",
+        "/work/lms/notifications/__init__.py",
+        "/work/lms/notifications/models.py",
+        "/work/lms/notifications/schemas.py",
+        "/work/lms/notifications/service.py"
+      ],
+      "files_written": [
+        "/work/lms/notifications/__init__.py",
+        "/work/lms/notifications/messages.py",
+        "/work/lms/notifications/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 20,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.18,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.17,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "3f8d2205-043d-4682-b879-68a60aac012c"
+      },
+      "usd_raw": 0.1900324,
+      "usd_diff": 0.1900324,
+      "summary_raw": {
+        "input_tokens": 14,
+        "output_tokens": 6616,
+        "cache_write_tokens": 27928,
+        "cache_write_1h_tokens": 27928,
+        "cache_read_tokens": 121324,
+        "thinking_tokens": 511,
+        "total_input_tokens": 149266,
+        "usd": 0.1900324,
+        "usd_recomputed": 0.1900324,
+        "duration_s": 39.254,
+        "api_duration_s": 38.259,
+        "num_turns": 20,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "3f8d2205-043d-4682-b879-68a60aac012c",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 14,
+        "output_tokens": 6616,
+        "cache_write_tokens": 27928,
+        "cache_write_1h_tokens": 27928,
+        "cache_read_tokens": 121324,
+        "thinking_tokens": 511,
+        "total_input_tokens": 149266,
+        "usd": 0.1900324,
+        "usd_recomputed": 0.1900324,
+        "duration_s": 39.254,
+        "api_duration_s": 38.259,
+        "num_turns": 20,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "3f8d2205-043d-4682-b879-68a60aac012c",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 14,
+        "output_tokens": 6616,
+        "cache_write_tokens": 27928,
+        "cache_read_tokens": 121324,
+        "thinking_tokens": 511
+      },
+      "tokens": {
+        "input_tokens": 14,
+        "output_tokens": 6616,
+        "cache_write_tokens": 27928,
+        "cache_read_tokens": 121324,
+        "thinking_tokens": 511
+      }
+    },
+    {
+      "number": 12,
+      "kind": "iterative-m8-c2",
+      "account": "exp-1",
+      "started_at": "2026-11-29T18:17:19+03:00",
+      "wall_s": 7.2,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": "3f8d2205-043d-4682-b879-68a60aac012c",
+      "session_id": "3f8d2205-043d-4682-b879-68a60aac012c",
+      "prompt_sha256": "229ecc278593b1767c51aafb1939dd7b698a481307d90326e3351b8deb408606",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {},
+      "files_read": [],
+      "files_written": [],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 1,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.18,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.17,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "3f8d2205-043d-4682-b879-68a60aac012c"
+      },
+      "usd_raw": 0.1994997,
+      "usd_diff": 0.009467,
+      "summary_raw": {
+        "input_tokens": 16,
+        "output_tokens": 6993,
+        "cache_write_tokens": 28537,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 153897,
+        "thinking_tokens": 659,
+        "total_input_tokens": 182450,
+        "usd": 0.1994997,
+        "usd_recomputed": 0.1994997,
+        "duration_s": 4.577,
+        "api_duration_s": 42.169,
+        "num_turns": 1,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "3f8d2205-043d-4682-b879-68a60aac012c",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 2,
+        "output_tokens": 377,
+        "cache_write_tokens": 609,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 32573,
+        "thinking_tokens": 148,
+        "total_input_tokens": 33184,
+        "usd": 0.009467,
+        "usd_recomputed": 0.009467,
+        "duration_s": 4.577,
+        "api_duration_s": 42.169,
+        "num_turns": 1,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "3f8d2205-043d-4682-b879-68a60aac012c",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 16,
+        "output_tokens": 6993,
+        "cache_write_tokens": 28537,
+        "cache_read_tokens": 153897,
+        "thinking_tokens": 659
+      },
+      "tokens": {
+        "input_tokens": 2,
+        "output_tokens": 377,
+        "cache_write_tokens": 609,
+        "cache_read_tokens": 32573,
+        "thinking_tokens": 148
+      }
+    },
+    {
+      "number": 13,
+      "kind": "iterative-m3-c1",
+      "account": "exp-1",
+      "started_at": "2026-11-29T18:20:36+03:00",
+      "wall_s": 48.9,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "09ff3ad4-c5ea-4ca3-933f-15b4b9339547",
+      "prompt_sha256": "39e48f78242ef52f35561a146252f0f59b94c9b15b1d60c613641c988626177b",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 7,
+        "Glob": 1,
+        "Grep": 5,
+        "Write": 1,
+        "Edit": 2
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/members.py",
+        "/work/lms/members/__init__.py",
+        "/work/lms/members/models.py",
+        "/work/lms/members/schemas.py",
+        "/work/lms/members/service.py",
+        "/work/lms/members/types.py"
+      ],
+      "files_written": [
+        "/work/lms/members/schemas.py",
+        "/work/lms/members/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 17,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.19,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.18,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "09ff3ad4-c5ea-4ca3-933f-15b4b9339547"
+      },
+      "usd_raw": 0.2124915,
+      "usd_diff": 0.2124915,
+      "summary_raw": {
+        "input_tokens": 18,
+        "output_tokens": 7459,
+        "cache_write_tokens": 29590,
+        "cache_write_1h_tokens": 29590,
+        "cache_read_tokens": 195055,
+        "thinking_tokens": 740,
+        "total_input_tokens": 224663,
+        "usd": 0.2124915,
+        "usd_recomputed": 0.2124915,
+        "duration_s": 46.23,
+        "api_duration_s": 44.988,
+        "num_turns": 17,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "09ff3ad4-c5ea-4ca3-933f-15b4b9339547",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 18,
+        "output_tokens": 7459,
+        "cache_write_tokens": 29590,
+        "cache_write_1h_tokens": 29590,
+        "cache_read_tokens": 195055,
+        "thinking_tokens": 740,
+        "total_input_tokens": 224663,
+        "usd": 0.2124915,
+        "usd_recomputed": 0.2124915,
+        "duration_s": 46.23,
+        "api_duration_s": 44.988,
+        "num_turns": 17,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "09ff3ad4-c5ea-4ca3-933f-15b4b9339547",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 18,
+        "output_tokens": 7459,
+        "cache_write_tokens": 29590,
+        "cache_read_tokens": 195055,
+        "thinking_tokens": 740
+      },
+      "tokens": {
+        "input_tokens": 18,
+        "output_tokens": 7459,
+        "cache_write_tokens": 29590,
+        "cache_read_tokens": 195055,
+        "thinking_tokens": 740
+      }
+    },
+    {
+      "number": 14,
+      "kind": "iterative-m3-c2",
+      "account": "exp-1",
+      "started_at": "2026-11-29T18:23:25+03:00",
+      "wall_s": 32.1,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": "09ff3ad4-c5ea-4ca3-933f-15b4b9339547",
+      "session_id": "09ff3ad4-c5ea-4ca3-933f-15b4b9339547",
+      "prompt_sha256": "5e583e025031cf776d961158ab7071a9545ac3a7c7e1f2a7a0db8853e37d6b29",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 4,
+        "Write": 1,
+        "Edit": 2
+      },
+      "files_read": [
+        "/work/lms/members/models.py",
+        "/work/lms/members/schemas.py",
+        "/work/lms/members/service.py",
+        "/work/lms/members/types.py"
+      ],
+      "files_written": [
+        "/work/lms/members/schemas.py",
+        "/work/lms/members/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 8,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.2,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.18,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "09ff3ad4-c5ea-4ca3-933f-15b4b9339547"
+      },
+      "usd_raw": 0.3417542,
+      "usd_diff": 0.129263,
+      "summary_raw": {
+        "input_tokens": 24,
+        "output_tokens": 13361,
+        "cache_write_tokens": 44318,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 308242,
+        "thinking_tokens": 828,
+        "total_input_tokens": 352584,
+        "usd": 0.3417542,
+        "usd_recomputed": 0.3417542,
+        "duration_s": 29.787,
+        "api_duration_s": 73.98,
+        "num_turns": 8,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "09ff3ad4-c5ea-4ca3-933f-15b4b9339547",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 6,
+        "output_tokens": 5902,
+        "cache_write_tokens": 14728,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 113187,
+        "thinking_tokens": 88,
+        "total_input_tokens": 127921,
+        "usd": 0.129263,
+        "usd_recomputed": 0.129263,
+        "duration_s": 29.787,
+        "api_duration_s": 73.98,
+        "num_turns": 8,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "09ff3ad4-c5ea-4ca3-933f-15b4b9339547",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 24,
+        "output_tokens": 13361,
+        "cache_write_tokens": 44318,
+        "cache_read_tokens": 308242,
+        "thinking_tokens": 828
+      },
+      "tokens": {
+        "input_tokens": 6,
+        "output_tokens": 5902,
+        "cache_write_tokens": 14728,
+        "cache_read_tokens": 113187,
+        "thinking_tokens": 88
+      }
+    },
+    {
+      "number": 15,
+      "kind": "iterative-m6-c1",
+      "account": "exp-1",
+      "started_at": "2026-11-29T18:27:13+03:00",
+      "wall_s": 86.7,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "23a42278-8448-47c9-9544-8cf01014ea45",
+      "prompt_sha256": "a15993acf84e4b1df48a38dab211a83bc9a508ae77e6e8fc9f94ee5d3c79c6f3",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 7,
+        "Glob": 1,
+        "Grep": 6,
+        "Edit": 5,
+        "Write": 8
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/reservations.py",
+        "/work/lms/branches/transfers.py",
+        "/work/lms/reservations/__init__.py",
+        "/work/lms/reservations/models.py",
+        "/work/lms/reservations/schemas.py",
+        "/work/lms/reservations/service.py"
+      ],
+      "files_written": [
+        "/work/lms/reservations/__init__.py",
+        "/work/lms/reservations/closing.py",
+        "/work/lms/reservations/creation.py",
+        "/work/lms/reservations/events.py",
+        "/work/lms/reservations/lending.py",
+        "/work/lms/reservations/models.py",
+        "/work/lms/reservations/queries.py",
+        "/work/lms/reservations/release.py",
+        "/work/lms/reservations/schemas.py",
+        "/work/lms/reservations/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 28,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.23,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.18,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "23a42278-8448-47c9-9544-8cf01014ea45"
+      },
+      "usd_raw": 0.3281687,
+      "usd_diff": 0.3281687,
+      "summary_raw": {
+        "input_tokens": 22,
+        "output_tokens": 13988,
+        "cache_write_tokens": 39551,
+        "cache_write_1h_tokens": 39551,
+        "cache_read_tokens": 300407,
+        "thinking_tokens": 1914,
+        "total_input_tokens": 339980,
+        "usd": 0.3281687,
+        "usd_recomputed": 0.3281687,
+        "duration_s": 84.138,
+        "api_duration_s": 82.045,
+        "num_turns": 28,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "23a42278-8448-47c9-9544-8cf01014ea45",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 22,
+        "output_tokens": 13988,
+        "cache_write_tokens": 39551,
+        "cache_write_1h_tokens": 39551,
+        "cache_read_tokens": 300407,
+        "thinking_tokens": 1914,
+        "total_input_tokens": 339980,
+        "usd": 0.3281687,
+        "usd_recomputed": 0.3281687,
+        "duration_s": 84.138,
+        "api_duration_s": 82.045,
+        "num_turns": 28,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "23a42278-8448-47c9-9544-8cf01014ea45",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 22,
+        "output_tokens": 13988,
+        "cache_write_tokens": 39551,
+        "cache_read_tokens": 300407,
+        "thinking_tokens": 1914
+      },
+      "tokens": {
+        "input_tokens": 22,
+        "output_tokens": 13988,
+        "cache_write_tokens": 39551,
+        "cache_read_tokens": 300407,
+        "thinking_tokens": 1914
+      }
+    },
+    {
+      "number": 16,
+      "kind": "iterative-m6-c2",
+      "account": "exp-1",
+      "started_at": "2026-11-29T18:30:46+03:00",
+      "wall_s": 16.4,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": "23a42278-8448-47c9-9544-8cf01014ea45",
+      "session_id": "23a42278-8448-47c9-9544-8cf01014ea45",
+      "prompt_sha256": "ce8854b3d5137cdc323268f28b99e22a5a45477f07d1fd619e888ef26eae862b",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Edit": 6
+      },
+      "files_read": [],
+      "files_written": [
+        "/work/lms/reservations/closing.py",
+        "/work/lms/reservations/creation.py",
+        "/work/lms/reservations/events.py",
+        "/work/lms/reservations/models.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 7,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.23,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.18,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "23a42278-8448-47c9-9544-8cf01014ea45"
+      },
+      "usd_raw": 0.36891199999999996,
+      "usd_diff": 0.040743,
+      "summary_raw": {
+        "input_tokens": 26,
+        "output_tokens": 15971,
+        "cache_write_tokens": 42546,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 389660,
+        "thinking_tokens": 2431,
+        "total_input_tokens": 432232,
+        "usd": 0.36891199999999996,
+        "usd_recomputed": 0.368912,
+        "duration_s": 13.509,
+        "api_duration_s": 94.59,
+        "num_turns": 7,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "23a42278-8448-47c9-9544-8cf01014ea45",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 4,
+        "output_tokens": 1983,
+        "cache_write_tokens": 2995,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 89253,
+        "thinking_tokens": 517,
+        "total_input_tokens": 92252,
+        "usd": 0.040743,
+        "usd_recomputed": 0.040743,
+        "duration_s": 13.509,
+        "api_duration_s": 94.59,
+        "num_turns": 7,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "23a42278-8448-47c9-9544-8cf01014ea45",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 26,
+        "output_tokens": 15971,
+        "cache_write_tokens": 42546,
+        "cache_read_tokens": 389660,
+        "thinking_tokens": 2431
+      },
+      "tokens": {
+        "input_tokens": 4,
+        "output_tokens": 1983,
+        "cache_write_tokens": 2995,
+        "cache_read_tokens": 89253,
+        "thinking_tokens": 517
+      }
+    },
+    {
+      "number": 17,
+      "kind": "iterative-m11-c1",
+      "account": "exp-1",
+      "started_at": "2026-11-29T18:38:14+03:00",
+      "wall_s": 48.2,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "aeacd733-93a0-4f88-9fc0-304eb6f7fcd5",
+      "prompt_sha256": "718ab758d03f27d918a8b2f468ed8736dd4c80e3e7a368a164d6b75a76314cfe",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 8,
+        "Glob": 1,
+        "Grep": 2,
+        "Write": 3,
+        "Edit": 2
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/branches.py",
+        "/work/lms/api/transfers.py",
+        "/work/lms/branches/__init__.py",
+        "/work/lms/branches/models.py",
+        "/work/lms/branches/schemas.py",
+        "/work/lms/branches/service.py",
+        "/work/lms/branches/transfers.py"
+      ],
+      "files_written": [
+        "/work/lms/branches/dispatch.py",
+        "/work/lms/branches/models.py",
+        "/work/lms/branches/service.py",
+        "/work/lms/branches/transfers.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 17,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.25,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.18,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "aeacd733-93a0-4f88-9fc0-304eb6f7fcd5"
+      },
+      "usd_raw": 0.19097360000000002,
+      "usd_diff": 0.19097360000000002,
+      "summary_raw": {
+        "input_tokens": 14,
+        "output_tokens": 7270,
+        "cache_write_tokens": 26526,
+        "cache_write_1h_tokens": 26526,
+        "cache_read_tokens": 121416,
+        "thinking_tokens": 1172,
+        "total_input_tokens": 147956,
+        "usd": 0.19097360000000002,
+        "usd_recomputed": 0.1909736,
+        "duration_s": 45.567,
+        "api_duration_s": 44.243,
+        "num_turns": 17,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "aeacd733-93a0-4f88-9fc0-304eb6f7fcd5",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 14,
+        "output_tokens": 7270,
+        "cache_write_tokens": 26526,
+        "cache_write_1h_tokens": 26526,
+        "cache_read_tokens": 121416,
+        "thinking_tokens": 1172,
+        "total_input_tokens": 147956,
+        "usd": 0.19097360000000002,
+        "usd_recomputed": 0.1909736,
+        "duration_s": 45.567,
+        "api_duration_s": 44.243,
+        "num_turns": 17,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "aeacd733-93a0-4f88-9fc0-304eb6f7fcd5",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 14,
+        "output_tokens": 7270,
+        "cache_write_tokens": 26526,
+        "cache_read_tokens": 121416,
+        "thinking_tokens": 1172
+      },
+      "tokens": {
+        "input_tokens": 14,
+        "output_tokens": 7270,
+        "cache_write_tokens": 26526,
+        "cache_read_tokens": 121416,
+        "thinking_tokens": 1172
+      }
+    },
+    {
+      "number": 18,
+      "kind": "iterative-m11-c2",
+      "account": "exp-1",
+      "started_at": "2026-11-29T18:41:45+03:00",
+      "wall_s": 12.0,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": "aeacd733-93a0-4f88-9fc0-304eb6f7fcd5",
+      "session_id": "aeacd733-93a0-4f88-9fc0-304eb6f7fcd5",
+      "prompt_sha256": "eefd5923e64d8e0a9806646cc404fb287bc4034e6a9786673ad0fa8f78b67f63",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Write": 1,
+        "Edit": 1
+      },
+      "files_read": [],
+      "files_written": [
+        "/work/lms/branches/__init__.py",
+        "/work/lms/branches/transfers.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 3,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.25,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.18,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "aeacd733-93a0-4f88-9fc0-304eb6f7fcd5"
+      },
+      "usd_raw": 0.21652310000000002,
+      "usd_diff": 0.02555,
+      "summary_raw": {
+        "input_tokens": 20,
+        "output_tokens": 8134,
+        "cache_write_tokens": 28352,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 217351,
+        "thinking_tokens": 1433,
+        "total_input_tokens": 245723,
+        "usd": 0.21652310000000002,
+        "usd_recomputed": 0.2165231,
+        "duration_s": 9.167,
+        "api_duration_s": 52.069,
+        "num_turns": 3,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "aeacd733-93a0-4f88-9fc0-304eb6f7fcd5",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 6,
+        "output_tokens": 864,
+        "cache_write_tokens": 1826,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 95935,
+        "thinking_tokens": 261,
+        "total_input_tokens": 97767,
+        "usd": 0.02555,
+        "usd_recomputed": 0.02555,
+        "duration_s": 9.167,
+        "api_duration_s": 52.069,
+        "num_turns": 3,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "aeacd733-93a0-4f88-9fc0-304eb6f7fcd5",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 20,
+        "output_tokens": 8134,
+        "cache_write_tokens": 28352,
+        "cache_read_tokens": 217351,
+        "thinking_tokens": 1433
+      },
+      "tokens": {
+        "input_tokens": 6,
+        "output_tokens": 864,
+        "cache_write_tokens": 1826,
+        "cache_read_tokens": 95935,
+        "thinking_tokens": 261
+      }
+    },
+    {
+      "number": 19,
+      "kind": "iterative-m5-c1",
+      "account": "exp-1",
+      "started_at": "2026-11-29T18:49:19+03:00",
+      "wall_s": 60.6,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "c160e272-181e-4c0c-bc79-22a002661541",
+      "prompt_sha256": "8f6938117aec681024e90fb7e8e140f349e2905598fb944de9008122e72292d8",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 6,
+        "Glob": 2,
+        "Grep": 3,
+        "Write": 3,
+        "Edit": 5
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/loans.py",
+        "/work/lms/loans/__init__.py",
+        "/work/lms/loans/models.py",
+        "/work/lms/loans/schemas.py",
+        "/work/lms/loans/service.py"
+      ],
+      "files_written": [
+        "/work/lms/loans/queries.py",
+        "/work/lms/loans/rules.py",
+        "/work/lms/loans/schemas.py",
+        "/work/lms/loans/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 20,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.27,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.18,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "c160e272-181e-4c0c-bc79-22a002661541"
+      },
+      "usd_raw": 0.2412131,
+      "usd_diff": 0.2412131,
+      "summary_raw": {
+        "input_tokens": 18,
+        "output_tokens": 9720,
+        "cache_write_tokens": 31233,
+        "cache_write_1h_tokens": 31233,
+        "cache_read_tokens": 190451,
+        "thinking_tokens": 1227,
+        "total_input_tokens": 221702,
+        "usd": 0.2412131,
+        "usd_recomputed": 0.2412131,
+        "duration_s": 58.065,
+        "api_duration_s": 56.549,
+        "num_turns": 20,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "c160e272-181e-4c0c-bc79-22a002661541",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 18,
+        "output_tokens": 9720,
+        "cache_write_tokens": 31233,
+        "cache_write_1h_tokens": 31233,
+        "cache_read_tokens": 190451,
+        "thinking_tokens": 1227,
+        "total_input_tokens": 221702,
+        "usd": 0.2412131,
+        "usd_recomputed": 0.2412131,
+        "duration_s": 58.065,
+        "api_duration_s": 56.549,
+        "num_turns": 20,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "c160e272-181e-4c0c-bc79-22a002661541",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 18,
+        "output_tokens": 9720,
+        "cache_write_tokens": 31233,
+        "cache_read_tokens": 190451,
+        "thinking_tokens": 1227
+      },
+      "tokens": {
+        "input_tokens": 18,
+        "output_tokens": 9720,
+        "cache_write_tokens": 31233,
+        "cache_read_tokens": 190451,
+        "thinking_tokens": 1227
+      }
+    },
+    {
+      "number": 20,
+      "kind": "iterative-m5-c2",
+      "account": "exp-1",
+      "started_at": "2026-11-29T18:53:50+03:00",
+      "wall_s": 45.4,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": "c160e272-181e-4c0c-bc79-22a002661541",
+      "session_id": "c160e272-181e-4c0c-bc79-22a002661541",
+      "prompt_sha256": "7569e038397a016b2155c71121e8633dc3f5d1e176a08b4eff176090da0bc13a",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Glob": 1,
+        "Read": 4,
+        "Write": 4,
+        "Edit": 2
+      },
+      "files_read": [
+        "/work/lms/loans/__init__.py",
+        "/work/lms/loans/models.py",
+        "/work/lms/loans/schemas.py",
+        "/work/lms/loans/service.py"
+      ],
+      "files_written": [
+        "/work/lms/loans/__init__.py",
+        "/work/lms/loans/queries.py",
+        "/work/lms/loans/rules.py",
+        "/work/lms/loans/schemas.py",
+        "/work/lms/loans/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 12,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.28,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.18,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "c160e272-181e-4c0c-bc79-22a002661541"
+      },
+      "usd_raw": 0.4054283,
+      "usd_diff": 0.164215,
+      "summary_raw": {
+        "input_tokens": 28,
+        "output_tokens": 17488,
+        "cache_write_tokens": 47695,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 397123,
+        "thinking_tokens": 1574,
+        "total_input_tokens": 444846,
+        "usd": 0.4054283,
+        "usd_recomputed": 0.4054283,
+        "duration_s": 42.67,
+        "api_duration_s": 98.111,
+        "num_turns": 12,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "c160e272-181e-4c0c-bc79-22a002661541",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 10,
+        "output_tokens": 7768,
+        "cache_write_tokens": 16462,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 206672,
+        "thinking_tokens": 347,
+        "total_input_tokens": 223144,
+        "usd": 0.164215,
+        "usd_recomputed": 0.164215,
+        "duration_s": 42.67,
+        "api_duration_s": 98.111,
+        "num_turns": 12,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "c160e272-181e-4c0c-bc79-22a002661541",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 28,
+        "output_tokens": 17488,
+        "cache_write_tokens": 47695,
+        "cache_read_tokens": 397123,
+        "thinking_tokens": 1574
+      },
+      "tokens": {
+        "input_tokens": 10,
+        "output_tokens": 7768,
+        "cache_write_tokens": 16462,
+        "cache_read_tokens": 206672,
+        "thinking_tokens": 347
+      }
+    },
+    {
+      "number": 21,
+      "kind": "iterative-m4-c1",
+      "account": "exp-1",
+      "started_at": "2026-11-29T18:59:11+03:00",
+      "wall_s": 95.9,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "f0d6b07b-a71c-4fdf-84e6-ea059d0ec684",
+      "prompt_sha256": "c47525ad4f52593fba246acf954f2a57de113184eef43e808ea86acd2f6e7974",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 11,
+        "Glob": 1,
+        "Grep": 3,
+        "Write": 2,
+        "Edit": 3
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/catalog.py",
+        "/work/lms/audit/exchange_schemas.py",
+        "/work/lms/catalog/__init__.py",
+        "/work/lms/catalog/isbn.py",
+        "/work/lms/catalog/models.py",
+        "/work/lms/catalog/release.py",
+        "/work/lms/catalog/schemas.py",
+        "/work/lms/catalog/service.py",
+        "/work/lms/catalog/status.py",
+        "/work/lms/core/money.py"
+      ],
+      "files_written": [
+        "/work/lms/catalog/isbn.py",
+        "/work/lms/catalog/schemas.py",
+        "/work/lms/catalog/service.py",
+        "/work/lms/catalog/status.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 21,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.31,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.18,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "f0d6b07b-a71c-4fdf-84e6-ea059d0ec684"
+      },
+      "usd_raw": 0.3809862,
+      "usd_diff": 0.3809862,
+      "summary_raw": {
+        "input_tokens": 24,
+        "output_tokens": 15102,
+        "cache_write_tokens": 48093,
+        "cache_write_1h_tokens": 48093,
+        "cache_read_tokens": 375462,
+        "thinking_tokens": 3216,
+        "total_input_tokens": 423579,
+        "usd": 0.3809862,
+        "usd_recomputed": 0.3809862,
+        "duration_s": 93.709,
+        "api_duration_s": 91.46,
+        "num_turns": 21,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "f0d6b07b-a71c-4fdf-84e6-ea059d0ec684",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 24,
+        "output_tokens": 15102,
+        "cache_write_tokens": 48093,
+        "cache_write_1h_tokens": 48093,
+        "cache_read_tokens": 375462,
+        "thinking_tokens": 3216,
+        "total_input_tokens": 423579,
+        "usd": 0.3809862,
+        "usd_recomputed": 0.3809862,
+        "duration_s": 93.709,
+        "api_duration_s": 91.46,
+        "num_turns": 21,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "f0d6b07b-a71c-4fdf-84e6-ea059d0ec684",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 24,
+        "output_tokens": 15102,
+        "cache_write_tokens": 48093,
+        "cache_read_tokens": 375462,
+        "thinking_tokens": 3216
+      },
+      "tokens": {
+        "input_tokens": 24,
+        "output_tokens": 15102,
+        "cache_write_tokens": 48093,
+        "cache_read_tokens": 375462,
+        "thinking_tokens": 3216
+      }
+    },
+    {
+      "number": 22,
+      "kind": "iterative-m4-c2",
+      "account": "exp-1",
+      "started_at": "2026-11-29T19:02:34+03:00",
+      "wall_s": 50.5,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": "f0d6b07b-a71c-4fdf-84e6-ea059d0ec684",
+      "session_id": "f0d6b07b-a71c-4fdf-84e6-ea059d0ec684",
+      "prompt_sha256": "46b21bdd57c2ef03e40cfbc8b4dbf5312c902d7f7a8894f7e705eb44b19e96b3",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Glob": 1,
+        "Grep": 2,
+        "Write": 5
+      },
+      "files_read": [],
+      "files_written": [
+        "/work/lms/catalog/books.py",
+        "/work/lms/catalog/common.py",
+        "/work/lms/catalog/contributors.py",
+        "/work/lms/catalog/copies.py",
+        "/work/lms/catalog/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 9,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.32,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.19,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "f0d6b07b-a71c-4fdf-84e6-ea059d0ec684"
+      },
+      "usd_raw": 0.5359534000000001,
+      "usd_diff": 0.154967,
+      "summary_raw": {
+        "input_tokens": 34,
+        "output_tokens": 23791,
+        "cache_write_tokens": 58155,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 653554,
+        "thinking_tokens": 3948,
+        "total_input_tokens": 711743,
+        "usd": 0.5359534000000001,
+        "usd_recomputed": 0.5359534,
+        "duration_s": 48.279,
+        "api_duration_s": 138.879,
+        "num_turns": 9,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "f0d6b07b-a71c-4fdf-84e6-ea059d0ec684",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 10,
+        "output_tokens": 8689,
+        "cache_write_tokens": 10062,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 278092,
+        "thinking_tokens": 732,
+        "total_input_tokens": 288164,
+        "usd": 0.154967,
+        "usd_recomputed": 0.154967,
+        "duration_s": 48.279,
+        "api_duration_s": 138.879,
+        "num_turns": 9,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "f0d6b07b-a71c-4fdf-84e6-ea059d0ec684",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 34,
+        "output_tokens": 23791,
+        "cache_write_tokens": 58155,
+        "cache_read_tokens": 653554,
+        "thinking_tokens": 3948
+      },
+      "tokens": {
+        "input_tokens": 10,
+        "output_tokens": 8689,
+        "cache_write_tokens": 10062,
+        "cache_read_tokens": 278092,
+        "thinking_tokens": 732
+      }
+    },
+    {
+      "number": 23,
+      "kind": "iterative-m2-c1",
+      "account": "exp-1",
+      "started_at": "2026-11-29T19:08:10+03:00",
+      "wall_s": 68.6,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "085b93b2-b506-4e12-ab34-80ab709bb0ca",
+      "prompt_sha256": "3c0bebc86614b40d7807c92f42a1b049794948a17a25d37965d3d3534cb4744e",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 10,
+        "Glob": 1,
+        "Grep": 4,
+        "Write": 8,
+        "Edit": 6
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/auth.py",
+        "/work/lms/auth/__init__.py",
+        "/work/lms/auth/bootstrap.py",
+        "/work/lms/auth/deps.py",
+        "/work/lms/auth/models.py",
+        "/work/lms/auth/passwords.py",
+        "/work/lms/auth/schemas.py",
+        "/work/lms/auth/service.py",
+        "/work/lms/core/errors.py"
+      ],
+      "files_written": [
+        "/work/lms/auth/account.py",
+        "/work/lms/auth/audit_events.py",
+        "/work/lms/auth/bootstrap.py",
+        "/work/lms/auth/deps.py",
+        "/work/lms/auth/errors.py",
+        "/work/lms/auth/login.py",
+        "/work/lms/auth/schemas.py",
+        "/work/lms/auth/service.py",
+        "/work/lms/auth/sessions.py",
+        "/work/lms/auth/tokens.py",
+        "/work/lms/auth/user_admin.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 30,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.34,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.19,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "085b93b2-b506-4e12-ab34-80ab709bb0ca"
+      },
+      "usd_raw": 0.2696884,
+      "usd_diff": 0.2696884,
+      "summary_raw": {
+        "input_tokens": 20,
+        "output_tokens": 10904,
+        "cache_write_tokens": 34240,
+        "cache_write_1h_tokens": 34240,
+        "cache_read_tokens": 236484,
+        "thinking_tokens": 1581,
+        "total_input_tokens": 270744,
+        "usd": 0.2696884,
+        "usd_recomputed": 0.2696884,
+        "duration_s": 66.578,
+        "api_duration_s": 65.518,
+        "num_turns": 30,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "085b93b2-b506-4e12-ab34-80ab709bb0ca",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 20,
+        "output_tokens": 10904,
+        "cache_write_tokens": 34240,
+        "cache_write_1h_tokens": 34240,
+        "cache_read_tokens": 236484,
+        "thinking_tokens": 1581,
+        "total_input_tokens": 270744,
+        "usd": 0.2696884,
+        "usd_recomputed": 0.2696884,
+        "duration_s": 66.578,
+        "api_duration_s": 65.518,
+        "num_turns": 30,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "085b93b2-b506-4e12-ab34-80ab709bb0ca",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 20,
+        "output_tokens": 10904,
+        "cache_write_tokens": 34240,
+        "cache_read_tokens": 236484,
+        "thinking_tokens": 1581
+      },
+      "tokens": {
+        "input_tokens": 20,
+        "output_tokens": 10904,
+        "cache_write_tokens": 34240,
+        "cache_read_tokens": 236484,
+        "thinking_tokens": 1581
+      }
+    },
+    {
+      "number": 24,
+      "kind": "iterative-m2-c2",
+      "account": "exp-1",
+      "started_at": "2026-11-29T19:11:07+03:00",
+      "wall_s": 22.4,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": "085b93b2-b506-4e12-ab34-80ab709bb0ca",
+      "session_id": "085b93b2-b506-4e12-ab34-80ab709bb0ca",
+      "prompt_sha256": "cbbc5298307e0386bf92699b488303dd36ef7569430bb28fc5619ea4384257e8",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Grep": 1,
+        "Write": 2,
+        "Edit": 12
+      },
+      "files_read": [],
+      "files_written": [
+        "/work/lms/auth/bootstrap.py",
+        "/work/lms/auth/deps.py",
+        "/work/lms/auth/roles.py",
+        "/work/lms/auth/schemas.py",
+        "/work/lms/auth/service.py",
+        "/work/lms/auth/user_admin.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 16,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.35,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.19,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "085b93b2-b506-4e12-ab34-80ab709bb0ca"
+      },
+      "usd_raw": 0.3355105,
+      "usd_diff": 0.065822,
+      "summary_raw": {
+        "input_tokens": 26,
+        "output_tokens": 14216,
+        "cache_write_tokens": 39419,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 356225,
+        "thinking_tokens": 1960,
+        "total_input_tokens": 395670,
+        "usd": 0.3355105,
+        "usd_recomputed": 0.3355105,
+        "duration_s": 20.226,
+        "api_duration_s": 84.989,
+        "num_turns": 16,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "085b93b2-b506-4e12-ab34-80ab709bb0ca",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 6,
+        "output_tokens": 3312,
+        "cache_write_tokens": 5179,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 119741,
+        "thinking_tokens": 379,
+        "total_input_tokens": 124926,
+        "usd": 0.065822,
+        "usd_recomputed": 0.065822,
+        "duration_s": 20.226,
+        "api_duration_s": 84.989,
+        "num_turns": 16,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "085b93b2-b506-4e12-ab34-80ab709bb0ca",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 26,
+        "output_tokens": 14216,
+        "cache_write_tokens": 39419,
+        "cache_read_tokens": 356225,
+        "thinking_tokens": 1960
+      },
+      "tokens": {
+        "input_tokens": 6,
+        "output_tokens": 3312,
+        "cache_write_tokens": 5179,
+        "cache_read_tokens": 119741,
+        "thinking_tokens": 379
+      }
+    },
+    {
+      "number": 25,
+      "kind": "iterative-m13-c1",
+      "account": "exp-1",
+      "started_at": "2026-11-29T19:17:51+03:00",
+      "wall_s": 95.9,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "bc137ade-af5d-4db0-a714-408c21d1b4df",
+      "prompt_sha256": "56f7d123161dfa2c6a7bbc2f61e188d350c6668d48befaad47794cdf7984af13",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 10,
+        "Glob": 1,
+        "Grep": 2,
+        "Write": 6,
+        "Edit": 8
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/dataexchange.py",
+        "/work/lms/audit/__init__.py",
+        "/work/lms/audit/dataset.py",
+        "/work/lms/audit/exchange_schemas.py",
+        "/work/lms/audit/exporter.py",
+        "/work/lms/audit/importer.py",
+        "/work/lms/audit/models.py",
+        "/work/lms/audit/schemas.py",
+        "/work/lms/audit/service.py"
+      ],
+      "files_written": [
+        "/work/lms/audit/__init__.py",
+        "/work/lms/audit/dataset.py",
+        "/work/lms/audit/export_csv.py",
+        "/work/lms/audit/export_records.py",
+        "/work/lms/audit/exporter.py",
+        "/work/lms/audit/import_validation.py",
+        "/work/lms/audit/importer.py",
+        "/work/lms/audit/models.py",
+        "/work/lms/audit/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 28,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.38,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.19,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "bc137ade-af5d-4db0-a714-408c21d1b4df"
+      },
+      "usd_raw": 0.3723944,
+      "usd_diff": 0.3723944,
+      "summary_raw": {
+        "input_tokens": 20,
+        "output_tokens": 16631,
+        "cache_write_tokens": 44224,
+        "cache_write_1h_tokens": 44224,
+        "cache_read_tokens": 291484,
+        "thinking_tokens": 2177,
+        "total_input_tokens": 335728,
+        "usd": 0.3723944,
+        "usd_recomputed": 0.3723944,
+        "duration_s": 93.617,
+        "api_duration_s": 92.452,
+        "num_turns": 28,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "bc137ade-af5d-4db0-a714-408c21d1b4df",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 20,
+        "output_tokens": 16631,
+        "cache_write_tokens": 44224,
+        "cache_write_1h_tokens": 44224,
+        "cache_read_tokens": 291484,
+        "thinking_tokens": 2177,
+        "total_input_tokens": 335728,
+        "usd": 0.3723944,
+        "usd_recomputed": 0.3723944,
+        "duration_s": 93.617,
+        "api_duration_s": 92.452,
+        "num_turns": 28,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "bc137ade-af5d-4db0-a714-408c21d1b4df",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 20,
+        "output_tokens": 16631,
+        "cache_write_tokens": 44224,
+        "cache_read_tokens": 291484,
+        "thinking_tokens": 2177
+      },
+      "tokens": {
+        "input_tokens": 20,
+        "output_tokens": 16631,
+        "cache_write_tokens": 44224,
+        "cache_read_tokens": 291484,
+        "thinking_tokens": 2177
+      }
+    },
+    {
+      "number": 26,
+      "kind": "iterative-m13-c2",
+      "account": "exp-1",
+      "started_at": "2026-11-29T19:21:45+03:00",
+      "wall_s": 70.3,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": "bc137ade-af5d-4db0-a714-408c21d1b4df",
+      "session_id": "bc137ade-af5d-4db0-a714-408c21d1b4df",
+      "prompt_sha256": "fd476d9b9d8b4062345b96d5d1b63dfa5d3a0c25af4d2a72a93c461d540e5d26",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Glob": 1,
+        "Read": 8,
+        "Write": 6,
+        "Edit": 5
+      },
+      "files_read": [
+        "/work/lms/audit/__init__.py",
+        "/work/lms/audit/dataset.py",
+        "/work/lms/audit/exchange_schemas.py",
+        "/work/lms/audit/exporter.py",
+        "/work/lms/audit/importer.py",
+        "/work/lms/audit/models.py",
+        "/work/lms/audit/schemas.py",
+        "/work/lms/audit/service.py"
+      ],
+      "files_written": [
+        "/work/lms/audit/__init__.py",
+        "/work/lms/audit/dataset.py",
+        "/work/lms/audit/export_csv.py",
+        "/work/lms/audit/export_records.py",
+        "/work/lms/audit/exporter.py",
+        "/work/lms/audit/import_validation.py",
+        "/work/lms/audit/importer.py",
+        "/work/lms/audit/models.py",
+        "/work/lms/audit/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 21,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.4,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.19,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "bc137ade-af5d-4db0-a714-408c21d1b4df"
+      },
+      "usd_raw": 0.6576211,
+      "usd_diff": 0.285227,
+      "summary_raw": {
+        "input_tokens": 30,
+        "output_tokens": 30303,
+        "cache_write_tokens": 73976,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 586271,
+        "thinking_tokens": 2408,
+        "total_input_tokens": 660277,
+        "usd": 0.6576211,
+        "usd_recomputed": 0.6576211,
+        "duration_s": 68.248,
+        "api_duration_s": 159.796,
+        "num_turns": 21,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "bc137ade-af5d-4db0-a714-408c21d1b4df",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 10,
+        "output_tokens": 13672,
+        "cache_write_tokens": 29752,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 294787,
+        "thinking_tokens": 231,
+        "total_input_tokens": 324549,
+        "usd": 0.285227,
+        "usd_recomputed": 0.285227,
+        "duration_s": 68.248,
+        "api_duration_s": 159.796,
+        "num_turns": 21,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "bc137ade-af5d-4db0-a714-408c21d1b4df",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 30,
+        "output_tokens": 30303,
+        "cache_write_tokens": 73976,
+        "cache_read_tokens": 586271,
+        "thinking_tokens": 2408
+      },
+      "tokens": {
+        "input_tokens": 10,
+        "output_tokens": 13672,
+        "cache_write_tokens": 29752,
+        "cache_read_tokens": 294787,
+        "thinking_tokens": 231
+      }
+    },
+    {
+      "number": 27,
+      "kind": "iterative-m1-c1",
+      "account": "exp-1",
+      "started_at": "2026-11-29T19:24:57+03:00",
+      "wall_s": 33.1,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "c5dee595-a04f-45a4-8dfe-3e8ceb920160",
+      "prompt_sha256": "ce3f52459c024435037f775efdd23a033c8ddca5aaa088dfb4cb31510ae6bbeb",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Glob": 1,
+        "Read": 14,
+        "Grep": 1,
+        "Write": 1,
+        "Edit": 5
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/__init__.py",
+        "/work/lms/core/__init__.py",
+        "/work/lms/core/calendar.py",
+        "/work/lms/core/clock.py",
+        "/work/lms/core/db.py",
+        "/work/lms/core/errors.py",
+        "/work/lms/core/holidays.py",
+        "/work/lms/core/money.py",
+        "/work/lms/core/pagination.py",
+        "/work/lms/core/schemas.py",
+        "/work/lms/core/settings.py",
+        "/work/lms/core/text.py",
+        "/work/lms/core/timeutil.py"
+      ],
+      "files_written": [
+        "/work/lms/core/clock.py",
+        "/work/lms/core/db.py",
+        "/work/lms/core/money.py",
+        "/work/lms/core/timeutil.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 23,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.42,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.19,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "c5dee595-a04f-45a4-8dfe-3e8ceb920160"
+      },
+      "usd_raw": 0.1856738,
+      "usd_diff": 0.1856738,
+      "summary_raw": {
+        "input_tokens": 14,
+        "output_tokens": 4772,
+        "cache_write_tokens": 30712,
+        "cache_write_1h_tokens": 30712,
+        "cache_read_tokens": 150778,
+        "thinking_tokens": 531,
+        "total_input_tokens": 181504,
+        "usd": 0.1856738,
+        "usd_recomputed": 0.1856738,
+        "duration_s": 31.012,
+        "api_duration_s": 30.02,
+        "num_turns": 23,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "c5dee595-a04f-45a4-8dfe-3e8ceb920160",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 14,
+        "output_tokens": 4772,
+        "cache_write_tokens": 30712,
+        "cache_write_1h_tokens": 30712,
+        "cache_read_tokens": 150778,
+        "thinking_tokens": 531,
+        "total_input_tokens": 181504,
+        "usd": 0.1856738,
+        "usd_recomputed": 0.1856738,
+        "duration_s": 31.012,
+        "api_duration_s": 30.02,
+        "num_turns": 23,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "c5dee595-a04f-45a4-8dfe-3e8ceb920160",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 14,
+        "output_tokens": 4772,
+        "cache_write_tokens": 30712,
+        "cache_read_tokens": 150778,
+        "thinking_tokens": 531
+      },
+      "tokens": {
+        "input_tokens": 14,
+        "output_tokens": 4772,
+        "cache_write_tokens": 30712,
+        "cache_read_tokens": 150778,
+        "thinking_tokens": 531
+      }
+    },
+    {
+      "number": 28,
+      "kind": "iterative-m1-c2",
+      "account": "exp-1",
+      "started_at": "2026-11-29T19:27:56+03:00",
+      "wall_s": 8.5,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": "c5dee595-a04f-45a4-8dfe-3e8ceb920160",
+      "session_id": "c5dee595-a04f-45a4-8dfe-3e8ceb920160",
+      "prompt_sha256": "3e40cd5ba163376c59eb0ea98db7cd4e26d61611e67177c16ad5dd6ce8b86a86",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Grep": 1
+      },
+      "files_read": [],
+      "files_written": [],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 2,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1795980600,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.42,
+              "resetsAt": 1795980600
+            },
+            "seven_day": {
+              "utilization": 0.19,
+              "resetsAt": 1796140800
+            }
+          }
+        },
+        "session_id": "c5dee595-a04f-45a4-8dfe-3e8ceb920160"
+      },
+      "usd_raw": 0.20931680000000003,
+      "usd_diff": 0.023643,
+      "summary_raw": {
+        "input_tokens": 18,
+        "output_tokens": 5323,
+        "cache_write_tokens": 33459,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 222148,
+        "thinking_tokens": 797,
+        "total_input_tokens": 255625,
+        "usd": 0.20931680000000003,
+        "usd_recomputed": 0.2093168,
+        "duration_s": 6.094,
+        "api_duration_s": 35.37,
+        "num_turns": 2,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "c5dee595-a04f-45a4-8dfe-3e8ceb920160",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 4,
+        "output_tokens": 551,
+        "cache_write_tokens": 2747,
+        "cache_write_1h_tokens": "",
+        "cache_read_tokens": 71370,
+        "thinking_tokens": 266,
+        "total_input_tokens": 74121,
+        "usd": 0.023643,
+        "usd_recomputed": 0.023643,
+        "duration_s": 6.094,
+        "api_duration_s": 35.37,
+        "num_turns": 2,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "c5dee595-a04f-45a4-8dfe-3e8ceb920160",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 18,
+        "output_tokens": 5323,
+        "cache_write_tokens": 33459,
+        "cache_read_tokens": 222148,
+        "thinking_tokens": 797
+      },
+      "tokens": {
+        "input_tokens": 4,
+        "output_tokens": 551,
+        "cache_write_tokens": 2747,
+        "cache_read_tokens": 71370,
+        "thinking_tokens": 266
+      }
+    }
+  ],
+  "rounds": [
+    {
+      "round": 1,
+      "module": 14,
+      "attempt": 1,
+      "call": 4,
+      "state_commit": "3ff38a38cb0a9357fcbefa0c2e9f82dbe6eb93eb",
+      "tag": "exp/iterative/pilot-im01/m14-a1",
+      "code_sha": "0b542f47902a595379e9d0e810ab09cccb080dcc",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": true,
+        "run_successful": true,
+        "reasons": [],
+        "accept_reasons": [],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.5234,
+            "delta": -0.2856,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.6099,
+            "delta": -0.0696,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.7882,
+            "delta": -0.0696,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 47.9591,
+            "delta": 2.0938,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 83,
+            "delta": 0.0,
+            "status": "same"
+          }
+        },
+        "wall_s": 263.6,
+        "folder": "modules\\m14\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 1869
+    },
+    {
+      "round": 2,
+      "module": 10,
+      "attempt": 1,
+      "call": 6,
+      "state_commit": "437017582d8213cfd62d7e0e0a413d0bd2b627f6",
+      "tag": "exp/iterative/pilot-im01/m10-a1",
+      "code_sha": "35d079de0038a83d598477ed8a1e6824470bc1cb",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": true,
+        "run_successful": true,
+        "reasons": [],
+        "accept_reasons": [],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.5198,
+            "delta": -0.2892,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.5863,
+            "delta": -0.0932,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.7584,
+            "delta": -0.0994,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 48.321,
+            "delta": 2.4557,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 82,
+            "delta": -1.0,
+            "status": "improved"
+          }
+        },
+        "wall_s": 79.9,
+        "folder": "modules\\m10\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 419
+    },
+    {
+      "round": 3,
+      "module": 7,
+      "attempt": 1,
+      "call": 10,
+      "state_commit": "b63b72d211d38b9c567b5af1a1274e1fa017a72c",
+      "tag": "exp/iterative/pilot-im01/m07-a1",
+      "code_sha": "27a00932ceb4dff0a0093854f3f73dd6241d9f8e",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": true,
+        "run_successful": true,
+        "reasons": [],
+        "accept_reasons": [],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.5178,
+            "delta": -0.2912,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.5793,
+            "delta": -0.1002,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.7506,
+            "delta": -0.1072,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 48.5668,
+            "delta": 2.7015,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 82,
+            "delta": -1.0,
+            "status": "improved"
+          }
+        },
+        "wall_s": 127.7,
+        "folder": "modules\\m07\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 291
+    },
+    {
+      "round": 4,
+      "module": 8,
+      "attempt": 1,
+      "call": 12,
+      "state_commit": "adf5d5eaadb9be31d5b71caf8a6ce5d9b83a9161",
+      "tag": "exp/iterative/pilot-im01/m08-a1",
+      "code_sha": "705a988e0139d951ba5d339ee97b8dbdf5e83963",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": true,
+        "run_successful": true,
+        "reasons": [],
+        "accept_reasons": [],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.5134,
+            "delta": -0.2956,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.5343,
+            "delta": -0.1452,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.6941,
+            "delta": -0.1637,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 48.8223,
+            "delta": 2.957,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 82,
+            "delta": -1.0,
+            "status": "improved"
+          }
+        },
+        "wall_s": 147.0,
+        "folder": "modules\\m08\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 279
+    },
+    {
+      "round": 5,
+      "module": 6,
+      "attempt": 1,
+      "call": 16,
+      "state_commit": "696eb55ffe094d3267508194842e7f6df332240b",
+      "tag": "exp/iterative/pilot-im01/m06-a1",
+      "code_sha": "c8f5a2fc2ee8e4fb8e3b461e5a31ee61b88f4591",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": true,
+        "run_successful": true,
+        "reasons": [],
+        "accept_reasons": [],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.5023,
+            "delta": -0.3067,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.4896,
+            "delta": -0.1899,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.6421,
+            "delta": -0.2157,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 49.9409,
+            "delta": 4.0756,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 82,
+            "delta": -1.0,
+            "status": "improved"
+          }
+        },
+        "wall_s": 196.8,
+        "folder": "modules\\m06\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 1091
+    },
+    {
+      "round": 6,
+      "module": 11,
+      "attempt": 1,
+      "call": 18,
+      "state_commit": "efbd3e69407e3bb4362f8ecb34090f02af01ab19",
+      "tag": "exp/iterative/pilot-im01/m11-a1",
+      "code_sha": "ec4fd7e083b9c8102fa01baff2bf51c1ea00d709",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": true,
+        "run_successful": true,
+        "reasons": [],
+        "accept_reasons": [],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.4991,
+            "delta": -0.3099,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.4762,
+            "delta": -0.2033,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.6192,
+            "delta": -0.2386,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 50.3265,
+            "delta": 4.4612,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 82,
+            "delta": -1.0,
+            "status": "improved"
+          }
+        },
+        "wall_s": 195.2,
+        "folder": "modules\\m11\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 365
+    },
+    {
+      "round": 7,
+      "module": 4,
+      "attempt": 1,
+      "call": 22,
+      "state_commit": "315b9e5666aa042cf1f215b0fcf125d1cd3a67ea",
+      "tag": "exp/iterative/pilot-im01/m04-a1",
+      "code_sha": "cee20b10bbf985ea02b1658f140a9d8c2abe31e1",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": true,
+        "run_successful": true,
+        "reasons": [],
+        "accept_reasons": [],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.2231,
+            "delta": -0.5859,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.4385,
+            "delta": -0.241,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.5673,
+            "delta": -0.2905,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 51.5775,
+            "delta": 5.7122,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 81,
+            "delta": -2.0,
+            "status": "improved"
+          }
+        },
+        "wall_s": 132.1,
+        "folder": "modules\\m04\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 1182
+    },
+    {
+      "round": 8,
+      "module": 2,
+      "attempt": 1,
+      "call": 24,
+      "state_commit": "c4b46f9e58f47dd6cd93e0978d43971c9db2b853",
+      "tag": "exp/iterative/pilot-im01/m02-a1",
+      "code_sha": "895be189855a3ec88c4a3411e2cbadd602b1ceeb",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": true,
+        "run_successful": true,
+        "reasons": [],
+        "accept_reasons": [],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.2203,
+            "delta": -0.5887,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.4211,
+            "delta": -0.2584,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.546,
+            "delta": -0.3118,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 52.2609,
+            "delta": 6.3956,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 80,
+            "delta": -3.0,
+            "status": "improved"
+          }
+        },
+        "wall_s": 152.1,
+        "folder": "modules\\m02\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 830
+    },
+    {
+      "round": 9,
+      "module": 1,
+      "attempt": 1,
+      "call": 28,
+      "state_commit": "51117cc0c5c4641f590dc38de88b2a45817ee052",
+      "tag": "exp/iterative/pilot-im01/m01-a1",
+      "code_sha": "ed1c4c3a949b71d6232d38ebaf9269ce9cc8d1c7",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": true,
+        "run_successful": true,
+        "reasons": [],
+        "accept_reasons": [],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.2199,
+            "delta": -0.5891,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.4113,
+            "delta": -0.2682,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.5285,
+            "delta": -0.3293,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 52.2346,
+            "delta": 6.3693,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 78,
+            "delta": -5.0,
+            "status": "improved"
+          }
+        },
+        "wall_s": 165.9,
+        "folder": "modules\\m01\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 197
+    }
+  ],
+  "final": {
+    "best": {
+      "status": "ok",
+      "problems": [],
+      "round_accepted": true,
+      "run_successful": true,
+      "reasons": [],
+      "accept_reasons": [],
+      "regressions": 0,
+      "regressions_by_set": {
+        "feedback": 0,
+        "heldout": 0
+      },
+      "regression_cases": [],
+      "api_changed": false,
+      "api_loads": true,
+      "api_change_kind": null,
+      "invalid_metrics": [],
+      "primary": {
+        "duplication_pct": {
+          "before": 0.809,
+          "after": 0.2199,
+          "delta": -0.5891,
+          "status": "improved"
+        },
+        "mean_cc": {
+          "before": 2.6795,
+          "after": 2.4113,
+          "delta": -0.2682,
+          "status": "improved"
+        },
+        "mean_cognitive": {
+          "before": 1.8578,
+          "after": 1.5285,
+          "delta": -0.3293,
+          "status": "improved"
+        },
+        "mi_weighted": {
+          "before": 45.8653,
+          "after": 52.2346,
+          "delta": 6.3693,
+          "status": "improved"
+        },
+        "smell_count": {
+          "before": 83,
+          "after": 78,
+          "delta": -5.0,
+          "status": "improved"
+        }
+      },
+      "wall_s": 274.5,
+      "folder": "final",
+      "round": 9
+    },
+    "last": {
+      "status": "ok",
+      "problems": [],
+      "round_accepted": true,
+      "run_successful": true,
+      "reasons": [],
+      "accept_reasons": [],
+      "regressions": 0,
+      "regressions_by_set": {
+        "feedback": 0,
+        "heldout": 0
+      },
+      "regression_cases": [],
+      "api_changed": false,
+      "api_loads": true,
+      "api_change_kind": null,
+      "invalid_metrics": [],
+      "primary": {
+        "duplication_pct": {
+          "before": 0.809,
+          "after": 0.2199,
+          "delta": -0.5891,
+          "status": "improved"
+        },
+        "mean_cc": {
+          "before": 2.6795,
+          "after": 2.4113,
+          "delta": -0.2682,
+          "status": "improved"
+        },
+        "mean_cognitive": {
+          "before": 1.8578,
+          "after": 1.5285,
+          "delta": -0.3293,
+          "status": "improved"
+        },
+        "mi_weighted": {
+          "before": 45.8653,
+          "after": 52.2346,
+          "delta": 6.3693,
+          "status": "improved"
+        },
+        "smell_count": {
+          "before": 83,
+          "after": 78,
+          "delta": -5.0,
+          "status": "improved"
+        }
+      },
+      "wall_s": 274.5,
+      "folder": "final",
+      "round": 9
+    }
+  },
+  "outside_lms_changes": [],
+  "events": [
+    {
+      "at": "2026-11-29T17:35:15+03:00",
+      "text": "module mode: 14 modules, order [9, 14, 10, 12, 7, 8, 3, 6, 11, 5, 4, 2, 13, 1]"
+    },
+    {
+      "at": "2026-11-29T17:35:16+03:00",
+      "text": "module 9 (Search), 1 of 14, attempt 1"
+    },
+    {
+      "at": "2026-11-29T17:35:17+03:00",
+      "text": "call 1 (iterative-m9-c1) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T17:35:52+03:00",
+      "text": "call 1 finished: ok, 35.4 s"
+    },
+    {
+      "at": "2026-11-29T17:35:53+03:00",
+      "text": "measurement modules/m09/a1/r1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T17:36:43+03:00",
+      "text": "measurement modules/m09/a1/r1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-11-29T17:36:43+03:00",
+      "text": "module 9 round 1 rejected: back to the module start"
+    },
+    {
+      "at": "2026-11-29T17:36:43+03:00",
+      "text": "call 2 (iterative-m9-c2) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T17:37:08+03:00",
+      "text": "call 2 finished: ok, 24.9 s"
+    },
+    {
+      "at": "2026-11-29T17:37:09+03:00",
+      "text": "measurement modules/m09/a1/r2 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T17:38:00+03:00",
+      "text": "measurement modules/m09/a1/r2: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-11-29T17:38:00+03:00",
+      "text": "module 9 round 2 rejected: back to the module start"
+    },
+    {
+      "at": "2026-11-29T17:38:00+03:00",
+      "text": "module 9: nothing changed"
+    },
+    {
+      "at": "2026-11-29T17:38:01+03:00",
+      "text": "module 14 (API layer), 2 of 14, attempt 1"
+    },
+    {
+      "at": "2026-11-29T17:38:01+03:00",
+      "text": "call 3 (iterative-m14-c1) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T17:41:07+03:00",
+      "text": "call 3 finished: ok, 186.1 s"
+    },
+    {
+      "at": "2026-11-29T17:41:09+03:00",
+      "text": "measurement modules/m14/a1/r1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T17:45:38+03:00",
+      "text": "measurement modules/m14/a1/r1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T17:45:38+03:00",
+      "text": "call 4 (iterative-m14-c2) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T17:46:03+03:00",
+      "text": "call 4 finished: ok, 24.4 s"
+    },
+    {
+      "at": "2026-11-29T17:46:05+03:00",
+      "text": "measurement modules/m14/a1/r2 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T17:50:39+03:00",
+      "text": "measurement modules/m14/a1/r2: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T17:50:40+03:00",
+      "text": "measurement modules/m14/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T17:55:04+03:00",
+      "text": "measurement modules/m14/a1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T17:55:04+03:00",
+      "text": "module 14 attempt 1: passed"
+    },
+    {
+      "at": "2026-11-29T17:55:04+03:00",
+      "text": "module 10 (Reports), 3 of 14, attempt 1"
+    },
+    {
+      "at": "2026-11-29T17:55:05+03:00",
+      "text": "call 5 (iterative-m10-c1) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T17:55:58+03:00",
+      "text": "call 5 finished: ok, 52.9 s"
+    },
+    {
+      "at": "2026-11-29T17:55:59+03:00",
+      "text": "measurement modules/m10/a1/r1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T17:57:18+03:00",
+      "text": "measurement modules/m10/a1/r1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T17:57:18+03:00",
+      "text": "call 6 (iterative-m10-c2) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T17:57:32+03:00",
+      "text": "call 6 finished: ok, 14.1 s"
+    },
+    {
+      "at": "2026-11-29T17:57:34+03:00",
+      "text": "measurement modules/m10/a1/r2 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T17:58:54+03:00",
+      "text": "measurement modules/m10/a1/r2: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T17:58:55+03:00",
+      "text": "measurement modules/m10/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:00:15+03:00",
+      "text": "measurement modules/m10/a1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:00:15+03:00",
+      "text": "module 10 attempt 1: passed"
+    },
+    {
+      "at": "2026-11-29T18:00:15+03:00",
+      "text": "module 12 (Purchasing), 4 of 14, attempt 1"
+    },
+    {
+      "at": "2026-11-29T18:00:16+03:00",
+      "text": "call 7 (iterative-m12-c1) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T18:01:14+03:00",
+      "text": "call 7 finished: ok, 58.2 s"
+    },
+    {
+      "at": "2026-11-29T18:01:15+03:00",
+      "text": "measurement modules/m12/a1/r1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:02:58+03:00",
+      "text": "measurement modules/m12/a1/r1: status ok, accepted False, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:02:58+03:00",
+      "text": "module 12 round 1 rejected: back to the module start"
+    },
+    {
+      "at": "2026-11-29T18:02:58+03:00",
+      "text": "call 8 (iterative-m12-c2) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T18:03:40+03:00",
+      "text": "call 8 finished: ok, 41.5 s"
+    },
+    {
+      "at": "2026-11-29T18:03:42+03:00",
+      "text": "measurement modules/m12/a1/r2 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:05:24+03:00",
+      "text": "measurement modules/m12/a1/r2: status ok, accepted False, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:05:24+03:00",
+      "text": "module 12 round 2 rejected: back to the module start"
+    },
+    {
+      "at": "2026-11-29T18:05:24+03:00",
+      "text": "module 12: nothing changed"
+    },
+    {
+      "at": "2026-11-29T18:05:24+03:00",
+      "text": "module 7 (Fines and payments), 5 of 14, attempt 1"
+    },
+    {
+      "at": "2026-11-29T18:05:25+03:00",
+      "text": "call 9 (iterative-m7-c1) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T18:06:13+03:00",
+      "text": "call 9 finished: ok, 48.0 s"
+    },
+    {
+      "at": "2026-11-29T18:06:14+03:00",
+      "text": "measurement modules/m07/a1/r1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:09:13+03:00",
+      "text": "measurement modules/m07/a1/r1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:09:13+03:00",
+      "text": "call 10 (iterative-m7-c2) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T18:09:24+03:00",
+      "text": "call 10 finished: ok, 10.9 s"
+    },
+    {
+      "at": "2026-11-29T18:09:26+03:00",
+      "text": "measurement modules/m07/a1/r2 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:11:59+03:00",
+      "text": "measurement modules/m07/a1/r2: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:12:00+03:00",
+      "text": "measurement modules/m07/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:14:08+03:00",
+      "text": "measurement modules/m07/a1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:14:08+03:00",
+      "text": "module 7 attempt 1: passed"
+    },
+    {
+      "at": "2026-11-29T18:14:08+03:00",
+      "text": "module 8 (Notifications), 6 of 14, attempt 1"
+    },
+    {
+      "at": "2026-11-29T18:14:08+03:00",
+      "text": "call 11 (iterative-m8-c1) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T18:14:50+03:00",
+      "text": "call 11 finished: ok, 41.6 s"
+    },
+    {
+      "at": "2026-11-29T18:14:51+03:00",
+      "text": "measurement modules/m08/a1/r1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:17:11+03:00",
+      "text": "measurement modules/m08/a1/r1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:17:11+03:00",
+      "text": "call 12 (iterative-m8-c2) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T18:17:19+03:00",
+      "text": "call 12 finished: ok, 7.2 s"
+    },
+    {
+      "at": "2026-11-29T18:17:19+03:00",
+      "text": "module 8 call 2 changed nothing in the module (not a round)"
+    },
+    {
+      "at": "2026-11-29T18:17:20+03:00",
+      "text": "measurement modules/m08/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:19:47+03:00",
+      "text": "measurement modules/m08/a1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:19:47+03:00",
+      "text": "module 8 attempt 1: passed"
+    },
+    {
+      "at": "2026-11-29T18:19:47+03:00",
+      "text": "module 3 (Members), 7 of 14, attempt 1"
+    },
+    {
+      "at": "2026-11-29T18:19:47+03:00",
+      "text": "call 13 (iterative-m3-c1) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T18:20:36+03:00",
+      "text": "call 13 finished: ok, 48.9 s"
+    },
+    {
+      "at": "2026-11-29T18:20:37+03:00",
+      "text": "measurement modules/m03/a1/r1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:22:53+03:00",
+      "text": "measurement modules/m03/a1/r1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:22:53+03:00",
+      "text": "module 3 round 1 rejected: back to the module start"
+    },
+    {
+      "at": "2026-11-29T18:22:53+03:00",
+      "text": "call 14 (iterative-m3-c2) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T18:23:25+03:00",
+      "text": "call 14 finished: ok, 32.1 s"
+    },
+    {
+      "at": "2026-11-29T18:23:26+03:00",
+      "text": "measurement modules/m03/a1/r2 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:25:45+03:00",
+      "text": "measurement modules/m03/a1/r2: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:25:45+03:00",
+      "text": "module 3 round 2 rejected: back to the module start"
+    },
+    {
+      "at": "2026-11-29T18:25:45+03:00",
+      "text": "module 3: nothing changed"
+    },
+    {
+      "at": "2026-11-29T18:25:46+03:00",
+      "text": "module 6 (Reservations), 8 of 14, attempt 1"
+    },
+    {
+      "at": "2026-11-29T18:25:46+03:00",
+      "text": "call 15 (iterative-m6-c1) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T18:27:13+03:00",
+      "text": "call 15 finished: ok, 86.7 s"
+    },
+    {
+      "at": "2026-11-29T18:27:14+03:00",
+      "text": "measurement modules/m06/a1/r1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:30:30+03:00",
+      "text": "measurement modules/m06/a1/r1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:30:30+03:00",
+      "text": "call 16 (iterative-m6-c2) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T18:30:46+03:00",
+      "text": "call 16 finished: ok, 16.4 s"
+    },
+    {
+      "at": "2026-11-29T18:30:48+03:00",
+      "text": "measurement modules/m06/a1/r2 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:34:07+03:00",
+      "text": "measurement modules/m06/a1/r2: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:34:08+03:00",
+      "text": "measurement modules/m06/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:37:25+03:00",
+      "text": "measurement modules/m06/a1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:37:25+03:00",
+      "text": "module 6 attempt 1: passed"
+    },
+    {
+      "at": "2026-11-29T18:37:26+03:00",
+      "text": "module 11 (Branches and transfers), 9 of 14, attempt 1"
+    },
+    {
+      "at": "2026-11-29T18:37:26+03:00",
+      "text": "call 17 (iterative-m11-c1) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T18:38:14+03:00",
+      "text": "call 17 finished: ok, 48.2 s"
+    },
+    {
+      "at": "2026-11-29T18:38:16+03:00",
+      "text": "measurement modules/m11/a1/r1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:41:33+03:00",
+      "text": "measurement modules/m11/a1/r1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:41:33+03:00",
+      "text": "call 18 (iterative-m11-c2) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T18:41:45+03:00",
+      "text": "call 18 finished: ok, 12.0 s"
+    },
+    {
+      "at": "2026-11-29T18:41:47+03:00",
+      "text": "measurement modules/m11/a1/r2 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:45:01+03:00",
+      "text": "measurement modules/m11/a1/r2: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:45:03+03:00",
+      "text": "measurement modules/m11/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:48:18+03:00",
+      "text": "measurement modules/m11/a1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:48:18+03:00",
+      "text": "module 11 attempt 1: passed"
+    },
+    {
+      "at": "2026-11-29T18:48:18+03:00",
+      "text": "module 5 (Loans and returns), 10 of 14, attempt 1"
+    },
+    {
+      "at": "2026-11-29T18:48:19+03:00",
+      "text": "call 19 (iterative-m5-c1) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T18:49:19+03:00",
+      "text": "call 19 finished: ok, 60.6 s"
+    },
+    {
+      "at": "2026-11-29T18:49:21+03:00",
+      "text": "measurement modules/m05/a1/r1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:53:04+03:00",
+      "text": "measurement modules/m05/a1/r1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:53:04+03:00",
+      "text": "module 5 round 1 rejected: back to the module start"
+    },
+    {
+      "at": "2026-11-29T18:53:04+03:00",
+      "text": "call 20 (iterative-m5-c2) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T18:53:50+03:00",
+      "text": "call 20 finished: ok, 45.4 s"
+    },
+    {
+      "at": "2026-11-29T18:53:51+03:00",
+      "text": "measurement modules/m05/a1/r2 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T18:57:34+03:00",
+      "text": "measurement modules/m05/a1/r2: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-11-29T18:57:34+03:00",
+      "text": "module 5 round 2 rejected: back to the module start"
+    },
+    {
+      "at": "2026-11-29T18:57:34+03:00",
+      "text": "module 5: nothing changed"
+    },
+    {
+      "at": "2026-11-29T18:57:35+03:00",
+      "text": "module 4 (Catalog), 11 of 14, attempt 1"
+    },
+    {
+      "at": "2026-11-29T18:57:35+03:00",
+      "text": "call 21 (iterative-m4-c1) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T18:59:11+03:00",
+      "text": "call 21 finished: ok, 95.9 s"
+    },
+    {
+      "at": "2026-11-29T18:59:12+03:00",
+      "text": "measurement modules/m04/a1/r1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T19:01:43+03:00",
+      "text": "measurement modules/m04/a1/r1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T19:01:43+03:00",
+      "text": "call 22 (iterative-m4-c2) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T19:02:34+03:00",
+      "text": "call 22 finished: ok, 50.5 s"
+    },
+    {
+      "at": "2026-11-29T19:02:35+03:00",
+      "text": "measurement modules/m04/a1/r2 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T19:04:48+03:00",
+      "text": "measurement modules/m04/a1/r2: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T19:04:49+03:00",
+      "text": "measurement modules/m04/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T19:07:01+03:00",
+      "text": "measurement modules/m04/a1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T19:07:01+03:00",
+      "text": "module 4 attempt 1: passed"
+    },
+    {
+      "at": "2026-11-29T19:07:01+03:00",
+      "text": "module 2 (Identity and access), 12 of 14, attempt 1"
+    },
+    {
+      "at": "2026-11-29T19:07:02+03:00",
+      "text": "call 23 (iterative-m2-c1) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T19:08:10+03:00",
+      "text": "call 23 finished: ok, 68.6 s"
+    },
+    {
+      "at": "2026-11-29T19:08:11+03:00",
+      "text": "measurement modules/m02/a1/r1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T19:10:45+03:00",
+      "text": "measurement modules/m02/a1/r1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T19:10:45+03:00",
+      "text": "call 24 (iterative-m2-c2) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T19:11:07+03:00",
+      "text": "call 24 finished: ok, 22.4 s"
+    },
+    {
+      "at": "2026-11-29T19:11:08+03:00",
+      "text": "measurement modules/m02/a1/r2 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T19:13:41+03:00",
+      "text": "measurement modules/m02/a1/r2: status ok, accepted False, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T19:13:41+03:00",
+      "text": "module 2 round 2 rejected: back to round 1"
+    },
+    {
+      "at": "2026-11-29T19:13:42+03:00",
+      "text": "measurement modules/m02/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T19:16:14+03:00",
+      "text": "measurement modules/m02/a1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T19:16:14+03:00",
+      "text": "module 2 attempt 1: passed"
+    },
+    {
+      "at": "2026-11-29T19:16:15+03:00",
+      "text": "module 13 (Audit log, import, export), 13 of 14, attempt 1"
+    },
+    {
+      "at": "2026-11-29T19:16:15+03:00",
+      "text": "call 25 (iterative-m13-c1) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T19:17:51+03:00",
+      "text": "call 25 finished: ok, 95.9 s"
+    },
+    {
+      "at": "2026-11-29T19:17:52+03:00",
+      "text": "measurement modules/m13/a1/r1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T19:20:34+03:00",
+      "text": "measurement modules/m13/a1/r1: status ok, accepted False, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T19:20:34+03:00",
+      "text": "module 13 round 1 rejected: back to the module start"
+    },
+    {
+      "at": "2026-11-29T19:20:34+03:00",
+      "text": "call 26 (iterative-m13-c2) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T19:21:45+03:00",
+      "text": "call 26 finished: ok, 70.3 s"
+    },
+    {
+      "at": "2026-11-29T19:21:46+03:00",
+      "text": "measurement modules/m13/a1/r2 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T19:24:23+03:00",
+      "text": "measurement modules/m13/a1/r2: status ok, accepted False, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T19:24:24+03:00",
+      "text": "module 13 round 2 rejected: back to the module start"
+    },
+    {
+      "at": "2026-11-29T19:24:24+03:00",
+      "text": "module 13: nothing changed"
+    },
+    {
+      "at": "2026-11-29T19:24:24+03:00",
+      "text": "module 1 (Core), 14 of 14, attempt 1"
+    },
+    {
+      "at": "2026-11-29T19:24:24+03:00",
+      "text": "call 27 (iterative-m1-c1) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T19:24:57+03:00",
+      "text": "call 27 finished: ok, 33.1 s"
+    },
+    {
+      "at": "2026-11-29T19:24:58+03:00",
+      "text": "measurement modules/m01/a1/r1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T19:27:48+03:00",
+      "text": "measurement modules/m01/a1/r1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T19:27:48+03:00",
+      "text": "call 28 (iterative-m1-c2) started; run lock released"
+    },
+    {
+      "at": "2026-11-29T19:27:56+03:00",
+      "text": "call 28 finished: ok, 8.5 s"
+    },
+    {
+      "at": "2026-11-29T19:27:56+03:00",
+      "text": "module 1 call 2 changed nothing in the module (not a round)"
+    },
+    {
+      "at": "2026-11-29T19:27:57+03:00",
+      "text": "measurement modules/m01/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-11-29T19:30:43+03:00",
+      "text": "measurement modules/m01/a1: status ok, accepted True, successful True, regressions 0"
+    },
+    {
+      "at": "2026-11-29T19:30:43+03:00",
+      "text": "module 1 attempt 1: passed"
+    },
+    {
+      "at": "2026-11-29T19:30:44+03:00",
+      "text": "measurement final (both) started"
+    },
+    {
+      "at": "2026-11-29T19:35:19+03:00",
+      "text": "measurement final: status ok, accepted True, successful True, regressions 0"
+    }
+  ],
+  "mode": "modules",
+  "order": [
+    9,
+    14,
+    10,
+    12,
+    7,
+    8,
+    3,
+    6,
+    11,
+    5,
+    4,
+    2,
+    13,
+    1
+  ],
+  "modules": [
+    {
+      "no": 9,
+      "name": "Search",
+      "paths": [
+        "lms/search/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "e2e",
+          "search"
+        ],
+        "source": "feedback",
+        "modules": [
+          9,
+          14
+        ],
+        "note": "",
+        "cases": 15
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            1,
+            2
+          ],
+          "outside_module_changes": 0,
+          "rounds": [
+            {
+              "round": 1,
+              "call": 1,
+              "tag": "exp/iterative/pilot-im01/m09-a1-r1",
+              "accepted": false,
+              "regressions": 0,
+              "reasons": [
+                "primary metrics not worse than the previous best: worse: smell_count"
+              ],
+              "folder": "modules\\m09\\a1\\r1",
+              "feedback_lines": 0
+            },
+            {
+              "round": 2,
+              "call": 2,
+              "tag": "exp/iterative/pilot-im01/m09-a1-r2",
+              "accepted": false,
+              "regressions": 0,
+              "reasons": [
+                "primary metrics not worse than the previous best: worse: smell_count"
+              ],
+              "folder": "modules\\m09\\a1\\r2",
+              "feedback_lines": 0
+            }
+          ],
+          "best_round": 0,
+          "changed": false
+        }
+      ],
+      "result": "no_change"
+    },
+    {
+      "no": 14,
+      "name": "API layer",
+      "paths": [
+        "lms/api/"
+      ],
+      "tests": {
+        "stems": null,
+        "source": "full",
+        "modules": [],
+        "note": "API layer: every HTTP test goes through it",
+        "cases": 282
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            3,
+            4
+          ],
+          "outside_module_changes": 0,
+          "rounds": [
+            {
+              "round": 1,
+              "call": 3,
+              "tag": "exp/iterative/pilot-im01/m14-a1-r1",
+              "accepted": true,
+              "regressions": 0,
+              "reasons": [],
+              "folder": "modules\\m14\\a1\\r1",
+              "feedback_lines": 0
+            },
+            {
+              "round": 2,
+              "call": 4,
+              "tag": "exp/iterative/pilot-im01/m14-a1-r2",
+              "accepted": true,
+              "regressions": 0,
+              "reasons": [],
+              "folder": "modules\\m14\\a1\\r2",
+              "feedback_lines": 0
+            }
+          ],
+          "best_round": 2,
+          "changed": true,
+          "round": 1,
+          "tag": "exp/iterative/pilot-im01/m14-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/iterative/pilot-im01/m14-a1"
+    },
+    {
+      "no": 10,
+      "name": "Reports",
+      "paths": [
+        "lms/reports/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "audit_io",
+          "e2e",
+          "reports"
+        ],
+        "source": "feedback",
+        "modules": [
+          10,
+          13,
+          14
+        ],
+        "note": "",
+        "cases": 28
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            5,
+            6
+          ],
+          "outside_module_changes": 0,
+          "rounds": [
+            {
+              "round": 1,
+              "call": 5,
+              "tag": "exp/iterative/pilot-im01/m10-a1-r1",
+              "accepted": true,
+              "regressions": 0,
+              "reasons": [],
+              "folder": "modules\\m10\\a1\\r1",
+              "feedback_lines": 0
+            },
+            {
+              "round": 2,
+              "call": 6,
+              "tag": "exp/iterative/pilot-im01/m10-a1-r2",
+              "accepted": true,
+              "regressions": 0,
+              "reasons": [],
+              "folder": "modules\\m10\\a1\\r2",
+              "feedback_lines": 0
+            }
+          ],
+          "best_round": 2,
+          "changed": true,
+          "round": 2,
+          "tag": "exp/iterative/pilot-im01/m10-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/iterative/pilot-im01/m10-a1"
+    },
+    {
+      "no": 12,
+      "name": "Purchasing",
+      "paths": [
+        "lms/purchasing/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "core",
+          "e2e",
+          "purchasing"
+        ],
+        "source": "feedback",
+        "modules": [
+          12,
+          1,
+          14
+        ],
+        "note": "",
+        "cases": 75
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            7,
+            8
+          ],
+          "outside_module_changes": 0,
+          "rounds": [
+            {
+              "round": 1,
+              "call": 7,
+              "tag": "exp/iterative/pilot-im01/m12-a1-r1",
+              "accepted": false,
+              "regressions": 0,
+              "reasons": [
+                "primary metrics not worse than the previous best: worse: smell_count"
+              ],
+              "folder": "modules\\m12\\a1\\r1",
+              "feedback_lines": 0
+            },
+            {
+              "round": 2,
+              "call": 8,
+              "tag": "exp/iterative/pilot-im01/m12-a1-r2",
+              "accepted": false,
+              "regressions": 0,
+              "reasons": [
+                "primary metrics not worse than the previous best: worse: smell_count"
+              ],
+              "folder": "modules\\m12\\a1\\r2",
+              "feedback_lines": 0
+            }
+          ],
+          "best_round": 0,
+          "changed": false
+        }
+      ],
+      "result": "no_change"
+    },
+    {
+      "no": 7,
+      "name": "Fines and payments",
+      "paths": [
+        "lms/fines/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "core",
+          "e2e",
+          "fees",
+          "loans",
+          "members",
+          "notifications",
+          "reports"
+        ],
+        "source": "feedback",
+        "modules": [
+          7,
+          1,
+          3,
+          5,
+          8,
+          10,
+          14
+        ],
+        "note": "",
+        "cases": 178
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            9,
+            10
+          ],
+          "outside_module_changes": 0,
+          "rounds": [
+            {
+              "round": 1,
+              "call": 9,
+              "tag": "exp/iterative/pilot-im01/m07-a1-r1",
+              "accepted": true,
+              "regressions": 0,
+              "reasons": [],
+              "folder": "modules\\m07\\a1\\r1",
+              "feedback_lines": 0
+            },
+            {
+              "round": 2,
+              "call": 10,
+              "tag": "exp/iterative/pilot-im01/m07-a1-r2",
+              "accepted": true,
+              "regressions": 0,
+              "reasons": [],
+              "folder": "modules\\m07\\a1\\r2",
+              "feedback_lines": 0
+            }
+          ],
+          "best_round": 2,
+          "changed": true,
+          "round": 3,
+          "tag": "exp/iterative/pilot-im01/m07-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/iterative/pilot-im01/m07-a1"
+    },
+    {
+      "no": 8,
+      "name": "Notifications",
+      "paths": [
+        "lms/notifications/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "core",
+          "e2e",
+          "fees",
+          "loans",
+          "members",
+          "notifications",
+          "reservations"
+        ],
+        "source": "feedback",
+        "modules": [
+          8,
+          1,
+          3,
+          5,
+          6,
+          7,
+          14
+        ],
+        "note": "",
+        "cases": 192
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            11,
+            12
+          ],
+          "outside_module_changes": 0,
+          "rounds": [
+            {
+              "round": 1,
+              "call": 11,
+              "tag": "exp/iterative/pilot-im01/m08-a1-r1",
+              "accepted": true,
+              "regressions": 0,
+              "reasons": [],
+              "folder": "modules\\m08\\a1\\r1",
+              "feedback_lines": 0
+            }
+          ],
+          "best_round": 1,
+          "changed": true,
+          "round": 4,
+          "tag": "exp/iterative/pilot-im01/m08-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/iterative/pilot-im01/m08-a1"
+    },
+    {
+      "no": 3,
+      "name": "Members",
+      "paths": [
+        "lms/members/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "audit_io",
+          "branches",
+          "core",
+          "e2e",
+          "loans",
+          "members",
+          "purchasing",
+          "reports",
+          "reservations"
+        ],
+        "source": "feedback",
+        "modules": [
+          3,
+          1,
+          5,
+          6,
+          10,
+          11,
+          12,
+          13,
+          14
+        ],
+        "note": "",
+        "cases": 187
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            13,
+            14
+          ],
+          "outside_module_changes": 0,
+          "rounds": [
+            {
+              "round": 1,
+              "call": 13,
+              "tag": "exp/iterative/pilot-im01/m03-a1-r1",
+              "accepted": false,
+              "regressions": 0,
+              "reasons": [
+                "primary metrics not worse than the previous best: worse: smell_count"
+              ],
+              "folder": "modules\\m03\\a1\\r1",
+              "feedback_lines": 0
+            },
+            {
+              "round": 2,
+              "call": 14,
+              "tag": "exp/iterative/pilot-im01/m03-a1-r2",
+              "accepted": false,
+              "regressions": 0,
+              "reasons": [
+                "primary metrics not worse than the previous best: worse: smell_count"
+              ],
+              "folder": "modules\\m03\\a1\\r2",
+              "feedback_lines": 0
+            }
+          ],
+          "best_round": 0,
+          "changed": false
+        }
+      ],
+      "result": "no_change"
+    },
+    {
+      "no": 6,
+      "name": "Reservations",
+      "paths": [
+        "lms/reservations/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "branches",
+          "catalog",
+          "core",
+          "e2e",
+          "loans",
+          "members",
+          "notifications",
+          "reports",
+          "reservations"
+        ],
+        "source": "feedback",
+        "modules": [
+          6,
+          1,
+          3,
+          4,
+          5,
+          8,
+          10,
+          11,
+          14
+        ],
+        "note": "",
+        "cases": 186
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            15,
+            16
+          ],
+          "outside_module_changes": 0,
+          "rounds": [
+            {
+              "round": 1,
+              "call": 15,
+              "tag": "exp/iterative/pilot-im01/m06-a1-r1",
+              "accepted": true,
+              "regressions": 0,
+              "reasons": [],
+              "folder": "modules\\m06\\a1\\r1",
+              "feedback_lines": 0
+            },
+            {
+              "round": 2,
+              "call": 16,
+              "tag": "exp/iterative/pilot-im01/m06-a1-r2",
+              "accepted": true,
+              "regressions": 0,
+              "reasons": [],
+              "folder": "modules\\m06\\a1\\r2",
+              "feedback_lines": 0
+            }
+          ],
+          "best_round": 2,
+          "changed": true,
+          "round": 5,
+          "tag": "exp/iterative/pilot-im01/m06-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/iterative/pilot-im01/m06-a1"
+    },
+    {
+      "no": 11,
+      "name": "Branches and transfers",
+      "paths": [
+        "lms/branches/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "audit_io",
+          "branches",
+          "catalog",
+          "core",
+          "e2e",
+          "loans",
+          "members",
+          "purchasing",
+          "reservations"
+        ],
+        "source": "feedback",
+        "modules": [
+          11,
+          1,
+          3,
+          4,
+          5,
+          6,
+          12,
+          13,
+          14
+        ],
+        "note": "",
+        "cases": 194
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            17,
+            18
+          ],
+          "outside_module_changes": 0,
+          "rounds": [
+            {
+              "round": 1,
+              "call": 17,
+              "tag": "exp/iterative/pilot-im01/m11-a1-r1",
+              "accepted": true,
+              "regressions": 0,
+              "reasons": [],
+              "folder": "modules\\m11\\a1\\r1",
+              "feedback_lines": 0
+            },
+            {
+              "round": 2,
+              "call": 18,
+              "tag": "exp/iterative/pilot-im01/m11-a1-r2",
+              "accepted": true,
+              "regressions": 0,
+              "reasons": [],
+              "folder": "modules\\m11\\a1\\r2",
+              "feedback_lines": 0
+            }
+          ],
+          "best_round": 2,
+          "changed": true,
+          "round": 6,
+          "tag": "exp/iterative/pilot-im01/m11-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/iterative/pilot-im01/m11-a1"
+    },
+    {
+      "no": 5,
+      "name": "Loans and returns",
+      "paths": [
+        "lms/loans/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "audit_io",
+          "core",
+          "e2e",
+          "fees",
+          "loans",
+          "members",
+          "notifications",
+          "reports",
+          "reservations",
+          "search"
+        ],
+        "source": "feedback",
+        "modules": [
+          5,
+          1,
+          3,
+          6,
+          7,
+          8,
+          9,
+          10,
+          13,
+          14
+        ],
+        "note": "",
+        "cases": 217
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            19,
+            20
+          ],
+          "outside_module_changes": 0,
+          "rounds": [
+            {
+              "round": 1,
+              "call": 19,
+              "tag": "exp/iterative/pilot-im01/m05-a1-r1",
+              "accepted": false,
+              "regressions": 0,
+              "reasons": [
+                "primary metrics not worse than the previous best: worse: smell_count"
+              ],
+              "folder": "modules\\m05\\a1\\r1",
+              "feedback_lines": 0
+            },
+            {
+              "round": 2,
+              "call": 20,
+              "tag": "exp/iterative/pilot-im01/m05-a1-r2",
+              "accepted": false,
+              "regressions": 0,
+              "reasons": [
+                "primary metrics not worse than the previous best: worse: smell_count"
+              ],
+              "folder": "modules\\m05\\a1\\r2",
+              "feedback_lines": 0
+            }
+          ],
+          "best_round": 0,
+          "changed": false
+        }
+      ],
+      "result": "no_change"
+    },
+    {
+      "no": 4,
+      "name": "Catalog",
+      "paths": [
+        "lms/catalog/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "audit_io",
+          "branches",
+          "catalog",
+          "core",
+          "e2e",
+          "loans",
+          "notifications",
+          "purchasing",
+          "reports",
+          "reservations",
+          "search"
+        ],
+        "source": "feedback",
+        "modules": [
+          4,
+          1,
+          5,
+          6,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14
+        ],
+        "note": "",
+        "cases": 212
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            21,
+            22
+          ],
+          "outside_module_changes": 0,
+          "rounds": [
+            {
+              "round": 1,
+              "call": 21,
+              "tag": "exp/iterative/pilot-im01/m04-a1-r1",
+              "accepted": true,
+              "regressions": 0,
+              "reasons": [],
+              "folder": "modules\\m04\\a1\\r1",
+              "feedback_lines": 0
+            },
+            {
+              "round": 2,
+              "call": 22,
+              "tag": "exp/iterative/pilot-im01/m04-a1-r2",
+              "accepted": true,
+              "regressions": 0,
+              "reasons": [],
+              "folder": "modules\\m04\\a1\\r2",
+              "feedback_lines": 0
+            }
+          ],
+          "best_round": 2,
+          "changed": true,
+          "round": 7,
+          "tag": "exp/iterative/pilot-im01/m04-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/iterative/pilot-im01/m04-a1"
+    },
+    {
+      "no": 2,
+      "name": "Identity and access",
+      "paths": [
+        "lms/auth/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "audit_io",
+          "auth",
+          "branches",
+          "catalog",
+          "core",
+          "e2e",
+          "fees",
+          "loans",
+          "members",
+          "notifications",
+          "purchasing",
+          "reservations"
+        ],
+        "source": "feedback",
+        "modules": [
+          2,
+          1,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          11,
+          12,
+          13,
+          14
+        ],
+        "note": "",
+        "cases": 271
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            23,
+            24
+          ],
+          "outside_module_changes": 0,
+          "rounds": [
+            {
+              "round": 1,
+              "call": 23,
+              "tag": "exp/iterative/pilot-im01/m02-a1-r1",
+              "accepted": true,
+              "regressions": 0,
+              "reasons": [],
+              "folder": "modules\\m02\\a1\\r1",
+              "feedback_lines": 0
+            },
+            {
+              "round": 2,
+              "call": 24,
+              "tag": "exp/iterative/pilot-im01/m02-a1-r2",
+              "accepted": false,
+              "regressions": 0,
+              "reasons": [
+                "primary metrics not worse than the previous best: worse: smell_count"
+              ],
+              "folder": "modules\\m02\\a1\\r2",
+              "feedback_lines": 0
+            }
+          ],
+          "best_round": 1,
+          "changed": true,
+          "round": 8,
+          "tag": "exp/iterative/pilot-im01/m02-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/iterative/pilot-im01/m02-a1"
+    },
+    {
+      "no": 13,
+      "name": "Audit log, import, export",
+      "paths": [
+        "lms/audit/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "audit_io",
+          "auth",
+          "branches",
+          "catalog",
+          "core",
+          "e2e",
+          "fees",
+          "loans",
+          "members",
+          "notifications",
+          "purchasing",
+          "reports",
+          "reservations"
+        ],
+        "source": "feedback",
+        "modules": [
+          13,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          10,
+          11,
+          12,
+          14
+        ],
+        "note": "",
+        "cases": 276
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            25,
+            26
+          ],
+          "outside_module_changes": 0,
+          "rounds": [
+            {
+              "round": 1,
+              "call": 25,
+              "tag": "exp/iterative/pilot-im01/m13-a1-r1",
+              "accepted": false,
+              "regressions": 0,
+              "reasons": [
+                "primary metrics not worse than the previous best: worse: smell_count"
+              ],
+              "folder": "modules\\m13\\a1\\r1",
+              "feedback_lines": 0
+            },
+            {
+              "round": 2,
+              "call": 26,
+              "tag": "exp/iterative/pilot-im01/m13-a1-r2",
+              "accepted": false,
+              "regressions": 0,
+              "reasons": [
+                "primary metrics not worse than the previous best: worse: smell_count"
+              ],
+              "folder": "modules\\m13\\a1\\r2",
+              "feedback_lines": 0
+            }
+          ],
+          "best_round": 0,
+          "changed": false
+        }
+      ],
+      "result": "no_change"
+    },
+    {
+      "no": 1,
+      "name": "Core",
+      "paths": [
+        "lms/__init__.py",
+        "lms/core/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "audit_io",
+          "auth",
+          "branches",
+          "catalog",
+          "core",
+          "e2e",
+          "fees",
+          "loans",
+          "members",
+          "notifications",
+          "purchasing",
+          "reports",
+          "reservations",
+          "search"
+        ],
+        "source": "feedback",
+        "modules": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14
+        ],
+        "note": "",
+        "cases": 282
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            27,
+            28
+          ],
+          "outside_module_changes": 0,
+          "rounds": [
+            {
+              "round": 1,
+              "call": 27,
+              "tag": "exp/iterative/pilot-im01/m01-a1-r1",
+              "accepted": true,
+              "regressions": 0,
+              "reasons": [],
+              "folder": "modules\\m01\\a1\\r1",
+              "feedback_lines": 0
+            }
+          ],
+          "best_round": 1,
+          "changed": true,
+          "round": 9,
+          "tag": "exp/iterative/pilot-im01/m01-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/iterative/pilot-im01/m01-a1"
+    }
+  ],
+  "max_attempts": 3,
+  "module_paths_from": "results/baseline/final/v0-ai-baseline/files.csv",
+  "module_results": {
+    "passed": 9,
+    "skipped": 0,
+    "no_change": 5
+  },
+  "stop_reason": "14 modules: 9 passed, 5 no_change",
+  "best_round": 9,
+  "best_tag": "exp/iterative/pilot-im01/final",
+  "best_facts": {
+    "status": "ok",
+    "problems": [],
+    "round_accepted": true,
+    "run_successful": true,
+    "reasons": [],
+    "accept_reasons": [],
+    "regressions": 0,
+    "regressions_by_set": {
+      "feedback": 0,
+      "heldout": 0
+    },
+    "regression_cases": [],
+    "api_changed": false,
+    "api_loads": true,
+    "api_change_kind": null,
+    "invalid_metrics": [],
+    "primary": {
+      "duplication_pct": {
+        "before": 0.809,
+        "after": 0.2199,
+        "delta": -0.5891,
+        "status": "improved"
+      },
+      "mean_cc": {
+        "before": 2.6795,
+        "after": 2.4113,
+        "delta": -0.2682,
+        "status": "improved"
+      },
+      "mean_cognitive": {
+        "before": 1.8578,
+        "after": 1.5285,
+        "delta": -0.3293,
+        "status": "improved"
+      },
+      "mi_weighted": {
+        "before": 45.8653,
+        "after": 52.2346,
+        "delta": 6.3693,
+        "status": "improved"
+      },
+      "smell_count": {
+        "before": 83,
+        "after": 78,
+        "delta": -5.0,
+        "status": "improved"
+      }
+    },
+    "wall_s": 274.5,
+    "folder": "final"
+  },
+  "final_tag": "exp/iterative/pilot-im01/final",
+  "outcome": "success",
+  "valid": true,
+  "reasons": []
+}

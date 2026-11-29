@@ -1,0 +1,26 @@
+{
+  "label": "pilot-im01-modules-m14-a1-r1",
+  "code_sha": "0cb686b73047c0298aee41ac436a062f876ac311",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 37.5
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 218.6
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 12.5
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}
