@@ -11,15 +11,22 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.auth.models import User
-from lms.core.calendar import working_days_between
 from lms.core.errors import Conflict, NotFound
-from lms.core.money import ZERO, format_amount, quantize
+from lms.core.money import ZERO, format_amount
 from lms.fines.models import Fee, Payment, PaymentAllocation
+from lms.fines.rules import (  # noqa: F401  (re-exported for other modules)
+    FEE_OPEN,
+    FEE_PAID,
+    FEE_WAIVED,
+    LATE_FEE_CAP,
+    LOST_PROCESSING_FEE,
+    late_days_between,
+    late_fee_amount,
+)
 from lms.loans.models import Loan
 from lms.notifications.service import notify_fee_created, notify_fee_waived, notify_payment_received
 
-LATE_FEE_CAP = Decimal("100.00")
-LOST_PROCESSING_FEE = Decimal("25.00")
+Allocation = tuple[int, Decimal]  # (fee_id, amount)
 
 
 def get_fee_or_404(db: Session, fee_id: int) -> Fee:
@@ -29,19 +36,7 @@ def get_fee_or_404(db: Session, fee_id: int) -> Fee:
     return fee
 
 
-# --- amounts --------------------------------------------------------------------
-
-
-def late_days_between(due_date: datetime.date, until: datetime.date, holidays: Container[datetime.date]) -> int:
-    """LIB-LOAN-10: working days between the due date and ``until``."""
-    return working_days_between(due_date, until, holidays)
-
-
-def late_fee_amount(late_days: int, daily_fee: Decimal) -> Decimal:
-    """LIB-FEE-02: ``min(late_days × daily_fee, 100.00)``, rounded once."""
-    if late_days <= 0:
-        return ZERO
-    return quantize(min(late_days * daily_fee, LATE_FEE_CAP))
+# --- balances -------------------------------------------------------------------
 
 
 def accrued_late_fee(loan: Loan, today: datetime.date, holidays: Container[datetime.date]) -> Decimal:
@@ -49,10 +44,13 @@ def accrued_late_fee(loan: Loan, today: datetime.date, holidays: Container[datet
     return late_fee_amount(late_days_between(loan.due_date, today, holidays), loan.daily_fee)
 
 
+def _open_fees_stmt(member_id: int) -> sa.Select[tuple[Fee]]:
+    return sa.select(Fee).where(Fee.member_id == member_id, Fee.status == FEE_OPEN)
+
+
 def outstanding_fees(db: Session, member_id: int) -> Decimal:
     """Sum of ``outstanding`` of the member's open fees."""
-    fees = db.scalars(sa.select(Fee).where(Fee.member_id == member_id, Fee.status == "open"))
-    return sum((f.outstanding for f in fees), ZERO)
+    return sum((fee.outstanding for fee in db.scalars(_open_fees_stmt(member_id))), ZERO)
 
 
 def accrued_late_fees(db: Session, member_id: int, today: datetime.date, holidays: Container[datetime.date]) -> Decimal:
@@ -83,7 +81,7 @@ def create_fee(
         kind=kind,
         amount=amount,
         paid_amount=ZERO,
-        status="open",
+        status=FEE_OPEN,
         created_on=now.date(),
     )
     db.add(fee)
@@ -101,75 +99,12 @@ def create_fee(
     return fee
 
 
-def record_payment(
-    db: Session,
-    now: datetime.datetime,
-    actor: User,
-    member_id: int,
-    amount: Decimal,
-    method: str,
-) -> tuple[Payment, list[tuple[int, Decimal]]]:
-    """LIB-FEE-05, LIB-FEE-06. ``amount`` is already known to be greater than zero."""
-    outstanding = outstanding_fees(db, member_id)
-    if amount > outstanding:
-        raise Conflict(
-            "The payment exceeds the outstanding fees",
-            code="PAYMENT_EXCEEDS_BALANCE",
-            details={"outstanding_fees": format_amount(outstanding)},
-        )
-    payment = Payment(member_id=member_id, amount=amount, method=method, received_by=actor.id, paid_at=now)
-    db.add(payment)
-    db.flush()
-
-    open_fees = db.scalars(
-        sa.select(Fee).where(Fee.member_id == member_id, Fee.status == "open").order_by(Fee.created_on, Fee.id)
-    )
-    remaining = amount
-    allocations: list[tuple[int, Decimal]] = []
-    for fee in open_fees:
-        if remaining <= ZERO:
-            break
-        share = min(remaining, fee.outstanding)
-        fee.paid_amount += share
-        if fee.paid_amount == fee.amount:
-            fee.status = "paid"
-        remaining -= share
-        allocations.append((fee.id, share))
-        db.add(PaymentAllocation(payment_id=payment.id, fee_id=fee.id, position=len(allocations), amount=share))
-    db.flush()
-    record(
-        db,
-        at=now,
-        event="payment_received",
-        actor_user_id=actor.id,
-        entity_type="payment",
-        entity_id=payment.id,
-        details={
-            "member_id": member_id,
-            "amount": format_amount(amount),
-            "method": method,
-            "allocations": [{"fee_id": f, "amount": format_amount(a)} for f, a in allocations],
-        },
-    )
-    notify_payment_received(db, now, member_id, amount)
-    return payment, allocations
-
-
-def payment_allocations(db: Session, payment_id: int) -> list[tuple[int, Decimal]]:
-    rows = db.execute(
-        sa.select(PaymentAllocation.fee_id, PaymentAllocation.amount)
-        .where(PaymentAllocation.payment_id == payment_id)
-        .order_by(PaymentAllocation.position)
-    )
-    return [(fee_id, amount) for fee_id, amount in rows]
-
-
 def waive_fee(db: Session, now: datetime.datetime, actor: User, fee: Fee, reason: str) -> Fee:
     """LIB-FEE-07: the outstanding part is waived; amounts already paid stay paid."""
-    if fee.status != "open":
+    if fee.status != FEE_OPEN:
         raise Conflict("The fee is not open", code="FEE_NOT_OPEN", details={"id": fee.id, "status": fee.status})
     waived_amount = fee.outstanding
-    fee.status = "waived"
+    fee.status = FEE_WAIVED
     fee.waived_by = actor.id
     fee.waived_at = now
     fee.waive_reason = reason
@@ -184,3 +119,73 @@ def waive_fee(db: Session, now: datetime.datetime, actor: User, fee: Fee, reason
     )
     notify_fee_waived(db, now, fee, waived_amount)
     return fee
+
+
+# --- payments -------------------------------------------------------------------
+
+
+def _allocate_to_open_fees(db: Session, payment: Payment, member_id: int, amount: Decimal) -> list[Allocation]:
+    """LIB-FEE-06: spread ``amount`` over the open fees, oldest first, and store the allocations."""
+    open_fees = db.scalars(_open_fees_stmt(member_id).order_by(Fee.created_on, Fee.id))
+    remaining = amount
+    allocations: list[Allocation] = []
+    for fee in open_fees:
+        if remaining <= ZERO:
+            break
+        share = min(remaining, fee.outstanding)
+        fee.paid_amount += share
+        if fee.paid_amount == fee.amount:
+            fee.status = FEE_PAID
+        remaining -= share
+        allocations.append((fee.id, share))
+        db.add(PaymentAllocation(payment_id=payment.id, fee_id=fee.id, position=len(allocations), amount=share))
+    return allocations
+
+
+def record_payment(
+    db: Session,
+    now: datetime.datetime,
+    actor: User,
+    member_id: int,
+    amount: Decimal,
+    method: str,
+) -> tuple[Payment, list[Allocation]]:
+    """LIB-FEE-05, LIB-FEE-06. ``amount`` is already known to be greater than zero."""
+    outstanding = outstanding_fees(db, member_id)
+    if amount > outstanding:
+        raise Conflict(
+            "The payment exceeds the outstanding fees",
+            code="PAYMENT_EXCEEDS_BALANCE",
+            details={"outstanding_fees": format_amount(outstanding)},
+        )
+    payment = Payment(member_id=member_id, amount=amount, method=method, received_by=actor.id, paid_at=now)
+    db.add(payment)
+    db.flush()
+
+    allocations = _allocate_to_open_fees(db, payment, member_id, amount)
+    db.flush()
+    record(
+        db,
+        at=now,
+        event="payment_received",
+        actor_user_id=actor.id,
+        entity_type="payment",
+        entity_id=payment.id,
+        details={
+            "member_id": member_id,
+            "amount": format_amount(amount),
+            "method": method,
+            "allocations": [{"fee_id": fee_id, "amount": format_amount(share)} for fee_id, share in allocations],
+        },
+    )
+    notify_payment_received(db, now, member_id, amount)
+    return payment, allocations
+
+
+def payment_allocations(db: Session, payment_id: int) -> list[Allocation]:
+    rows = db.execute(
+        sa.select(PaymentAllocation.fee_id, PaymentAllocation.amount)
+        .where(PaymentAllocation.payment_id == payment_id)
+        .order_by(PaymentAllocation.position)
+    )
+    return [(fee_id, amount) for fee_id, amount in rows]
