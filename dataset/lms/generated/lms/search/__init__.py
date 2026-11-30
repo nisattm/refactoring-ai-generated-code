@@ -1,1 +1,1 @@
-"""Module placeholder; implemented in a later step."""
+"""Module 9: catalog search (``lms.search.service`` and ``lms.search.schemas``)."""
