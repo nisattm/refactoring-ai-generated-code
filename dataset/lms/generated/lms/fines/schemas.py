@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
@@ -11,8 +12,7 @@ from lms.core.money import ZERO, Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime
 from lms.fines.models import Fee, Payment
-
-BLOCKING_DEBT = Decimal("50.00")
+from lms.fines.rules import BLOCKING_DEBT, is_blocking_debt  # noqa: F401  (BLOCKING_DEBT re-exported)
 
 FeeKind = Literal["late_fee", "damage_fee", "lost_book", "lost_processing"]
 FeeStatus = Literal["open", "paid", "waived"]
@@ -32,7 +32,7 @@ def balance_out(outstanding_fees: Decimal = ZERO, accrued_late_fees: Decimal = Z
         outstanding_fees=format_amount(outstanding_fees),
         accrued_late_fees=format_amount(accrued_late_fees),
         total_debt=format_amount(total),
-        blocked=total >= BLOCKING_DEBT,
+        blocked=is_blocking_debt(total),
     )
 
 
@@ -51,6 +51,10 @@ class FeeOut(BaseModel):
     outstanding: str
 
 
+def _format_optional_datetime(value: datetime.datetime | None) -> str | None:
+    return format_datetime(value) if value is not None else None
+
+
 def fee_out(fee: Fee) -> FeeOut:
     return FeeOut(
         id=fee.id,
@@ -62,7 +66,7 @@ def fee_out(fee: Fee) -> FeeOut:
         status=fee.status,
         created_on=fee.created_on.isoformat(),
         waived_by=fee.waived_by,
-        waived_at=format_datetime(fee.waived_at) if fee.waived_at is not None else None,
+        waived_at=_format_optional_datetime(fee.waived_at),
         waive_reason=fee.waive_reason,
         outstanding=format_amount(fee.outstanding),
     )
