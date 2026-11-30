@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 from typing import Literal
 
 from pydantic import BaseModel, StrictInt
@@ -38,6 +39,14 @@ class ExpiredOut(BaseModel):
     expired: int
 
 
+def _date_or_none(value: datetime.date | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def _datetime_or_none(value: datetime.datetime | None) -> str | None:
+    return format_datetime(value) if value is not None else None
+
+
 def reservation_out(reservation: Reservation, queue_position: int | None) -> ReservationOut:
     return ReservationOut(
         id=reservation.id,
@@ -47,9 +56,9 @@ def reservation_out(reservation: Reservation, queue_position: int | None) -> Res
         status=reservation.status,
         created_at=format_datetime(reservation.created_at),
         copy_id=reservation.copy_id,
-        ready_on=reservation.ready_on.isoformat() if reservation.ready_on is not None else None,
-        hold_until=reservation.hold_until.isoformat() if reservation.hold_until is not None else None,
-        closed_at=format_datetime(reservation.closed_at) if reservation.closed_at is not None else None,
+        ready_on=_date_or_none(reservation.ready_on),
+        hold_until=_date_or_none(reservation.hold_until),
+        closed_at=_datetime_or_none(reservation.closed_at),
         cancel_reason=reservation.cancel_reason,
         queue_position=queue_position,
     )

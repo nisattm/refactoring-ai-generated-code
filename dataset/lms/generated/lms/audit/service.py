@@ -1,4 +1,4 @@
-"""Recording audit entries (LIB-AUD-01, LIB-AUD-02)."""
+"""Recording audit entries and the audit list query (LIB-AUD-01 to LIB-AUD-03)."""
 
 from __future__ import annotations
 
