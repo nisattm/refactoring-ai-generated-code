@@ -5,12 +5,11 @@ from __future__ import annotations
 from typing import Annotated
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Path, Query, Request
+from fastapi import APIRouter, Query, Request
 
+from lms.api.common import PositiveId, ensure_own_or_staff, now_of, settings_of, today_of, where_equal
 from lms.auth.deps import AdminOnly, CurrentPrincipal, Principal, StaffOnly
-from lms.core.clock import local_now, today
 from lms.core.db import SessionDep
-from lms.core.errors import Forbidden
 from lms.core.pagination import Page, PageDep, paginate
 from lms.fines import service
 from lms.fines.models import Fee, Payment
@@ -30,14 +29,11 @@ from lms.members.service import get_member_or_404
 
 router = APIRouter(tags=["fines"])
 
-MemberId = Annotated[int, Path(ge=1)]
-FeeId = Annotated[int, Path(ge=1)]
+MemberId = FeeId = PositiveId
 
 
 def _own_or_staff(principal: Principal, member_id: int) -> None:
-    """LIB-AUTH-25: a member may only address their own fees and payments."""
-    if principal.user.role == "member" and principal.user.member_id != member_id:
-        raise Forbidden("Only your own fees and payments can be accessed")
+    ensure_own_or_staff(principal, member_id, "Only your own fees and payments can be accessed")
 
 
 def _fee_stmt(
@@ -45,15 +41,9 @@ def _fee_stmt(
 ) -> sa.Select[tuple[Fee]]:
     """LIB-FEE-08."""
     stmt = sa.select(Fee).order_by(Fee.created_on, Fee.id)
-    if member_id is not None:
-        stmt = stmt.where(Fee.member_id == member_id)
-    if status is not None:
-        stmt = stmt.where(Fee.status == status)
-    if kind is not None:
-        stmt = stmt.where(Fee.kind == kind)
-    if loan_id is not None:
-        stmt = stmt.where(Fee.loan_id == loan_id)
-    return stmt
+    return where_equal(
+        stmt, (Fee.member_id, member_id), (Fee.status, status), (Fee.kind, kind), (Fee.loan_id, loan_id)
+    )
 
 
 @router.get("/members/{member_id}/fees", response_model=Page[FeeOut])
@@ -86,20 +76,18 @@ def list_fees(
 
 @router.get("/members/{member_id}/balance", response_model=BalanceOut)
 def get_balance(member_id: MemberId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> BalanceOut:
-    settings = request.app.state.settings
     member = get_member_or_404(db, member_id)
     _own_or_staff(principal, member.id)
     return balance_out(
         service.outstanding_fees(db, member.id),
-        service.accrued_late_fees(db, member.id, today(settings.clock), settings.holidays),
+        service.accrued_late_fees(db, member.id, today_of(request), settings_of(request).holidays),
     )
 
 
 @router.post("/members/{member_id}/payments", response_model=PaymentOut, status_code=201)
 def record_payment(member_id: MemberId, body: PaymentIn, request: Request, db: SessionDep, staff: StaffOnly) -> PaymentOut:
-    now = local_now(request.app.state.settings.clock)
     member = get_member_or_404(db, member_id)
-    payment, allocations = service.record_payment(db, now, staff.user, member.id, body.amount, body.method)
+    payment, allocations = service.record_payment(db, now_of(request), staff.user, member.id, body.amount, body.method)
     return payment_out(payment, allocations)
 
 
@@ -115,6 +103,5 @@ def list_member_payments(
 
 @router.post("/fees/{fee_id}/waive", response_model=FeeOut)
 def waive_fee(fee_id: FeeId, body: WaiveIn, request: Request, db: SessionDep, admin: AdminOnly) -> FeeOut:
-    now = local_now(request.app.state.settings.clock)
     fee = service.get_fee_or_404(db, fee_id)
-    return fee_out(service.waive_fee(db, now, admin.user, fee, body.reason))
+    return fee_out(service.waive_fee(db, now_of(request), admin.user, fee, body.reason))
