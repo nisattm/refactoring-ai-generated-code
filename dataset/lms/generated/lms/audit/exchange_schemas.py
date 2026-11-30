@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 
+from lms.branches.schemas import _CODE_RE
 from lms.catalog.schemas import (
     MAX_PRICE,
     MIN_PRICE,
@@ -43,8 +44,6 @@ class BranchRecord(_Record):
     @field_validator("code")
     @classmethod
     def _code(cls, value: str) -> str:
-        from lms.branches.schemas import _CODE_RE
-
         value = value.upper()
         if not _CODE_RE.match(value):
             raise ValueError("code must be 2-10 characters from A-Z and 0-9")

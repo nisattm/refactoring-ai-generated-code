@@ -1,4 +1,4 @@
-"""Audit entry model (section 19.1). The query endpoint is added with module 13."""
+"""Audit entry model (section 19.1)."""
 
 from __future__ import annotations
 
