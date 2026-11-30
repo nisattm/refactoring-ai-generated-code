@@ -32,3 +32,7 @@ class Reservation(Base):
     @property
     def is_active(self) -> bool:
         return self.status in ACTIVE_STATUSES
+
+    def hold_has_lapsed(self, today: datetime.date) -> bool:
+        """LIB-RES-11: a ``ready`` reservation is stale once ``today`` is past ``hold_until``."""
+        return self.status == "ready" and self.hold_until is not None and today > self.hold_until

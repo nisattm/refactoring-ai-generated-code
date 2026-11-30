@@ -13,7 +13,7 @@ from lms.catalog.isbn import normalize_isbn
 from lms.catalog.models import Copy
 from lms.core.money import Money, format_amount
 from lms.core.schemas import RequestModel
-from lms.core.timeutil import format_datetime, parse_date
+from lms.core.timeutil import parse_date
 
 _LANGUAGE_RE = re.compile(r"^[a-z]{2}$")
 _CLASSIFICATION_RE = re.compile(r"^[0-9]{3}(\.[0-9]{1,6})?$")
@@ -23,10 +23,6 @@ MIN_PUBLICATION_YEAR = 1450
 MIN_PRICE = Decimal("0.01")
 MAX_PRICE = Decimal("100000.00")
 
-Name = Annotated[str, Field(min_length=1, max_length=200)]
-Subtitle = Annotated[str, Field(max_length=200)]
-ShelfLocation = Annotated[str, Field(max_length=50)]
-
 
 def _date(value: object) -> object:
     if isinstance(value, str):
@@ -34,38 +30,19 @@ def _date(value: object) -> object:
     raise ValueError("expected a date in the form YYYY-MM-DD")
 
 
+Name = Annotated[str, Field(min_length=1, max_length=200)]
+Subtitle = Annotated[str, Field(max_length=200)]
+ShelfLocation = Annotated[str, Field(max_length=50)]
+AuthorIds = Annotated[list[StrictInt], Field(min_length=1, max_length=10)]
+PublicationYear = Annotated[StrictInt, Field(ge=MIN_PUBLICATION_YEAR)]
 DateField = Annotated[datetime.date, BeforeValidator(_date)]
 
 
-def _isbn(value: str) -> str:
-    return normalize_isbn(value)
-
-
-def _unique_authors(value: list[int]) -> list[int]:
-    if len(set(value)) != len(value):
-        raise ValueError("author_ids must not contain duplicates")
+def check_barcode(value: str) -> str:
+    value = value.upper()
+    if not _BARCODE_RE.match(value):
+        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
     return value
-
-
-def _language(value: str) -> str:
-    if not _LANGUAGE_RE.match(value):
-        raise ValueError("language must be two lower-case letters")
-    return value
-
-
-def _classification(value: str) -> str:
-    if not _CLASSIFICATION_RE.match(value):
-        raise ValueError("classification must be three digits, optionally a dot and 1-6 digits")
-    return value
-
-
-def _price(value: Decimal) -> Decimal:
-    if not MIN_PRICE <= value <= MAX_PRICE:
-        raise ValueError("price must be between 0.01 and 100000.00")
-    return value
-
-
-AuthorIds = Annotated[list[StrictInt], Field(min_length=1, max_length=10)]
 
 
 # --- authors and publishers ---------------------------------------------------
@@ -93,25 +70,33 @@ class PublisherOut(BaseModel):
 
 
 class _BookChecks:
+    """Field rules shared by the book create and patch bodies (and the import schema)."""
+
     @field_validator("isbn", check_fields=False)
     @classmethod
     def _isbn(cls, value: str) -> str:
-        return _isbn(value)
+        return normalize_isbn(value)
 
     @field_validator("author_ids", check_fields=False)
     @classmethod
     def _authors(cls, value: list[int]) -> list[int]:
-        return _unique_authors(value)
+        if len(set(value)) != len(value):
+            raise ValueError("author_ids must not contain duplicates")
+        return value
 
     @field_validator("language", check_fields=False)
     @classmethod
     def _language(cls, value: str) -> str:
-        return _language(value)
+        if not _LANGUAGE_RE.match(value):
+            raise ValueError("language must be two lower-case letters")
+        return value
 
     @field_validator("classification", check_fields=False)
     @classmethod
     def _classification(cls, value: str) -> str:
-        return _classification(value)
+        if not _CLASSIFICATION_RE.match(value):
+            raise ValueError("classification must be three digits, optionally a dot and 1-6 digits")
+        return value
 
 
 class BookCreateIn(_BookChecks, RequestModel):
@@ -120,7 +105,7 @@ class BookCreateIn(_BookChecks, RequestModel):
     subtitle: Subtitle | None = None
     author_ids: AuthorIds
     publisher_id: StrictInt
-    publication_year: Annotated[StrictInt, Field(ge=MIN_PUBLICATION_YEAR)]
+    publication_year: PublicationYear
     language: str
     classification: str
 
@@ -133,7 +118,7 @@ class BookPatchIn(_BookChecks, RequestModel):
     subtitle: Subtitle | None = None
     author_ids: AuthorIds = None  # type: ignore[assignment]
     publisher_id: StrictInt = None  # type: ignore[assignment]
-    publication_year: Annotated[StrictInt, Field(ge=MIN_PUBLICATION_YEAR)] = None  # type: ignore[assignment]
+    publication_year: PublicationYear = None  # type: ignore[assignment]
     language: str = None  # type: ignore[assignment]
     classification: str = None  # type: ignore[assignment]
 
@@ -161,7 +146,16 @@ class BookOut(BaseModel):
 # --- copies -----------------------------------------------------------------------
 
 
-class CopyCreateIn(RequestModel):
+class _PriceCheck:
+    @field_validator("price", check_fields=False)
+    @classmethod
+    def _price(cls, value: Decimal) -> Decimal:
+        if not MIN_PRICE <= value <= MAX_PRICE:
+            raise ValueError("price must be between 0.01 and 100000.00")
+        return value
+
+
+class CopyCreateIn(_PriceCheck, RequestModel):
     barcode: str
     home_branch_id: StrictInt
     price: Money
@@ -173,34 +167,17 @@ class CopyCreateIn(RequestModel):
     def _barcode(cls, value: str) -> str:
         return check_barcode(value)
 
-    @field_validator("price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _price(value)
 
-
-class CopyPatchIn(RequestModel):
+class CopyPatchIn(_PriceCheck, RequestModel):
     """Any subset of the fields. Only ``shelf_location`` may be ``null``."""
 
     price: Money = None  # type: ignore[assignment]
     shelf_location: ShelfLocation | None = None
     home_branch_id: StrictInt = None  # type: ignore[assignment]
 
-    @field_validator("price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _price(value)
-
 
 class WithdrawIn(RequestModel):
     reason: Annotated[str, Field(min_length=5, max_length=500)]
-
-
-def check_barcode(value: str) -> str:
-    value = value.upper()
-    if not _BARCODE_RE.match(value):
-        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
-    return value
 
 
 class CopyOut(BaseModel):
@@ -229,5 +206,3 @@ def copy_out(copy: Copy) -> CopyOut:
         shelf_location=copy.shelf_location,
         withdrawn_reason=copy.withdrawn_reason,
     )
-
-
