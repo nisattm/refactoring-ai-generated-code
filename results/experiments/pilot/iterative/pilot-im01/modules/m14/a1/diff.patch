@@ -1,0 +1,1870 @@
+diff --git a/lms/api/app.py b/lms/api/app.py
+index f00d0a0..6fd5134 100644
+--- a/lms/api/app.py
++++ b/lms/api/app.py
+@@ -24,14 +24,34 @@ from lms.api import (
+     transfers,
+     users,
+ )
++from lms.api.common import today_of
+ from lms.api.errors import register_error_handlers
+ from lms.auth.bootstrap import ensure_bootstrap_admin
+-from lms.core.clock import today
+ from lms.core.db import create_schema, get_engine
+ from lms.core.settings import Settings
+ 
+ API_PREFIX = "/api/v1"
+ 
++# Registration order determines route matching order and the order of the OpenAPI document.
++_ROUTER_MODULES = (
++    calendar,
++    auth,
++    users,
++    branches,
++    members,
++    catalog,
++    loans,
++    reservations,
++    fines,
++    transfers,
++    notifications,
++    search,
++    reports,
++    purchasing,
++    audit,
++    dataexchange,
++)
++
+ 
+ class HealthOut(BaseModel):
+     status: str
+@@ -55,24 +75,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
+ 
+     @app.get("/health", response_model=HealthOut, tags=["health"])
+     def health(request: Request) -> HealthOut:
+-        return HealthOut(status="ok", today=today(request.app.state.settings.clock).isoformat())
++        return HealthOut(status="ok", today=today_of(request).isoformat())
+ 
+     api = APIRouter(prefix=API_PREFIX)
+-    api.include_router(calendar.router)
+-    api.include_router(auth.router)
+-    api.include_router(users.router)
+-    api.include_router(branches.router)
+-    api.include_router(members.router)
+-    api.include_router(catalog.router)
+-    api.include_router(loans.router)
+-    api.include_router(reservations.router)
+-    api.include_router(fines.router)
+-    api.include_router(transfers.router)
+-    api.include_router(notifications.router)
+-    api.include_router(search.router)
+-    api.include_router(reports.router)
+-    api.include_router(purchasing.router)
+-    api.include_router(audit.router)
+-    api.include_router(dataexchange.router)
++    for module in _ROUTER_MODULES:
++        api.include_router(module.router)
+     app.include_router(api)
+     return app
+diff --git a/lms/api/audit.py b/lms/api/audit.py
+index caa97c8..ea7de38 100644
+--- a/lms/api/audit.py
++++ b/lms/api/audit.py
+@@ -2,31 +2,20 @@
+ 
+ from __future__ import annotations
+ 
+-import datetime
+ from typing import Annotated
+ 
+ from fastapi import APIRouter, Query
+ 
++from lms.api.common import parse_date_param
+ from lms.audit.schemas import AuditEntryOut, audit_entry_out
+ from lms.audit.service import audit_list_stmt
+ from lms.auth.deps import AdminOnly
+ from lms.core.db import SessionDep
+-from lms.core.errors import ValidationFailed
+ from lms.core.pagination import Page, PageDep, paginate
+-from lms.core.timeutil import parse_date
+ 
+ router = APIRouter(tags=["audit"])
+ 
+ 
+-def _date(name: str, raw: str | None) -> datetime.date | None:
+-    if raw is None:
+-        return None
+-    try:
+-        return parse_date(raw.strip())
+-    except ValueError:
+-        raise ValidationFailed.single(name, "expected a valid date in the form YYYY-MM-DD") from None
+-
+-
+ @router.get("/audit-log", response_model=Page[AuditEntryOut])
+ def list_audit_log(
+     db: SessionDep,
+@@ -44,7 +33,7 @@ def list_audit_log(
+         actor_user_id=actor_user_id,
+         entity_type=entity_type,
+         entity_id=entity_id,
+-        date_from=_date("from", date_from),
+-        date_to=_date("to", date_to),
++        date_from=parse_date_param("from", date_from),
++        date_to=parse_date_param("to", date_to),
+     )
+     return paginate(db, stmt, page, audit_entry_out)
+diff --git a/lms/api/auth.py b/lms/api/auth.py
+index 2459a07..db4045c 100644
+--- a/lms/api/auth.py
++++ b/lms/api/auth.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ from fastapi import APIRouter, Request, Response
+ 
++from lms.api.common import now_of, settings_of
+ from lms.auth import service
+ from lms.auth.deps import CurrentPrincipal
+ from lms.auth.schemas import ChangePasswordIn, LoginIn, LoginOut, UserOut, user_out
+@@ -16,7 +17,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
+ 
+ @router.post("/login", response_model=LoginOut)
+ def login(body: LoginIn, request: Request, db: SessionDep) -> LoginOut:
+-    settings = request.app.state.settings
++    settings = settings_of(request)
+     token, auth_session, user = service.login(db, settings, local_now(settings.clock), body.email, body.password)
+     return LoginOut(
+         access_token=token,
+@@ -28,8 +29,7 @@ def login(body: LoginIn, request: Request, db: SessionDep) -> LoginOut:
+ 
+ @router.post("/logout", status_code=204)
+ def logout(request: Request, db: SessionDep, principal: CurrentPrincipal) -> Response:
+-    now = local_now(request.app.state.settings.clock)
+-    service.logout(db, now, principal.user, principal.session)
++    service.logout(db, now_of(request), principal.user, principal.session)
+     return Response(status_code=204)
+ 
+ 
+@@ -40,6 +40,7 @@ def me(principal: CurrentPrincipal) -> UserOut:
+ 
+ @router.post("/change-password", status_code=204)
+ def change_password(body: ChangePasswordIn, request: Request, db: SessionDep, principal: CurrentPrincipal) -> Response:
+-    now = local_now(request.app.state.settings.clock)
+-    service.change_password(db, now, principal.user, principal.session, body.current_password, body.new_password)
++    service.change_password(
++        db, now_of(request), principal.user, principal.session, body.current_password, body.new_password
++    )
+     return Response(status_code=204)
+diff --git a/lms/api/branches.py b/lms/api/branches.py
+index f85e402..64773da 100644
+--- a/lms/api/branches.py
++++ b/lms/api/branches.py
+@@ -5,25 +5,23 @@ from __future__ import annotations
+ from typing import Annotated
+ 
+ import sqlalchemy as sa
+-from fastapi import APIRouter, Path, Query, Request
++from fastapi import APIRouter, Query, Request
+ 
++from lms.api.common import PathId, changed_fields, now_of
+ from lms.auth.deps import AdminOnly, AnyUser
+ from lms.branches import service
+ from lms.branches.models import Branch
+ from lms.branches.schemas import BranchCreateIn, BranchOut, BranchPatchIn, branch_out
+-from lms.core.clock import local_now
+ from lms.core.db import SessionDep
+ from lms.core.pagination import Page, PageDep, paginate
+ 
+ router = APIRouter(prefix="/branches", tags=["branches"])
+ 
+-BranchId = Annotated[int, Path(ge=1)]
+-
+ 
+ @router.post("", response_model=BranchOut, status_code=201)
+ def create_branch(body: BranchCreateIn, request: Request, db: SessionDep, admin: AdminOnly) -> BranchOut:
+-    now = local_now(request.app.state.settings.clock)
+-    return branch_out(service.create_branch(db, now, admin.user, body.code, body.name, body.address))
++    branch = service.create_branch(db, now_of(request), admin.user, body.code, body.name, body.address)
++    return branch_out(branch)
+ 
+ 
+ @router.get("", response_model=Page[BranchOut])
+@@ -40,15 +38,12 @@ def list_branches(
+ 
+ 
+ @router.get("/{branch_id}", response_model=BranchOut)
+-def get_branch(branch_id: BranchId, db: SessionDep, _: AnyUser) -> BranchOut:
++def get_branch(branch_id: PathId, db: SessionDep, _: AnyUser) -> BranchOut:
+     return branch_out(service.get_branch_or_404(db, branch_id))
+ 
+ 
+ @router.patch("/{branch_id}", response_model=BranchOut)
+-def update_branch(
+-    branch_id: BranchId, body: BranchPatchIn, request: Request, db: SessionDep, admin: AdminOnly
+-) -> BranchOut:
+-    now = local_now(request.app.state.settings.clock)
++def update_branch(branch_id: PathId, body: BranchPatchIn, request: Request, db: SessionDep, admin: AdminOnly) -> BranchOut:
++    now = now_of(request)
+     branch = service.get_branch_or_404(db, branch_id)
+-    fields = {name: getattr(body, name) for name in body.model_fields_set}
+-    return branch_out(service.update_branch(db, now, admin.user, branch, fields))
++    return branch_out(service.update_branch(db, now, admin.user, branch, changed_fields(body)))
+diff --git a/lms/api/calendar.py b/lms/api/calendar.py
+index 84c9a24..e7fea5f 100644
+--- a/lms/api/calendar.py
++++ b/lms/api/calendar.py
+@@ -2,23 +2,19 @@
+ 
+ from __future__ import annotations
+ 
+-import datetime
+-import re
+ from typing import Annotated
+ 
+ from fastapi import APIRouter, Query, Request
+ from pydantic import BaseModel
+ 
++from lms.api.common import QueryParams, settings_of
+ from lms.core import calendar as cal
+ from lms.core.errors import ValidationFailed
+ from lms.core.holidays import holiday_name
+-from lms.core.settings import Settings
+-from lms.core.timeutil import parse_date
+ 
+ router = APIRouter(prefix="/calendar", tags=["calendar"])
+ 
+ MAX_SPAN_DAYS = 3660
+-_INT_RE = re.compile(r"^[+-]?\d+$")
+ 
+ 
+ class HolidayOut(BaseModel):
+@@ -45,73 +41,38 @@ class WorkingDaysOut(BaseModel):
+     working_days: int
+ 
+ 
+-class _Params:
+-    """Collects parse problems so that every invalid parameter is reported (LIB-CORE-06)."""
+-
+-    def __init__(self) -> None:
+-        self.problems: list[dict[str, str]] = []
+-
+-    def date(self, name: str, raw: str | None) -> datetime.date | None:
+-        if raw is None:
+-            self.problems.append({"field": name, "problem": "field required"})
+-            return None
+-        try:
+-            return parse_date(raw.strip())
+-        except ValueError:
+-            self.problems.append({"field": name, "problem": "expected a valid date in the form YYYY-MM-DD"})
+-            return None
+-
+-    def integer(self, name: str, raw: str | None, low: int, high: int) -> int | None:
+-        if raw is None:
+-            self.problems.append({"field": name, "problem": "field required"})
+-            return None
+-        text = raw.strip()
+-        if not _INT_RE.match(text) or not low <= int(text) <= high:
+-            self.problems.append({"field": name, "problem": f"expected an integer between {low} and {high}"})
+-            return None
+-        return int(text)
+-
+-    def check(self) -> None:
+-        if self.problems:
+-            raise ValidationFailed(self.problems)
+-
+-
+-def _settings(request: Request) -> Settings:
+-    return request.app.state.settings
+-
+-
+ def _overflow() -> ValidationFailed:
+     return ValidationFailed.single("date", "date is outside the supported range")
+ 
+ 
+ @router.get("/holidays", response_model=HolidaysOut)
+ def holidays(request: Request, year: Annotated[str | None, Query()] = None) -> HolidaysOut:
+-    p = _Params()
++    p = QueryParams()
+     value = p.integer("year", year, 1900, 2100)
+     p.check()
+     assert value is not None
+-    days = sorted(d for d in _settings(request).holidays if d.year == value)
++    days = sorted(d for d in settings_of(request).holidays if d.year == value)
+     return HolidaysOut(year=value, holidays=[HolidayOut(date=d.isoformat(), name=holiday_name(d)) for d in days])
+ 
+ 
+ @router.get("/days/{date}", response_model=DayOut)
+ def day_info(request: Request, date: str) -> DayOut:
+-    p = _Params()
++    p = QueryParams()
+     value = p.date("date", date)
+     p.check()
+     assert value is not None
+-    reason = cal.day_reason(value, _settings(request).holidays)
++    reason = cal.day_reason(value, settings_of(request).holidays)
+     return DayOut(date=value.isoformat(), working_day=reason is None, reason=reason)
+ 
+ 
+ @router.get("/next-working-day", response_model=DateOut)
+ def next_working_day(request: Request, date: Annotated[str | None, Query()] = None) -> DateOut:
+-    p = _Params()
++    p = QueryParams()
+     value = p.date("date", date)
+     p.check()
+     assert value is not None
+     try:
+-        result = cal.next_working_day(value, _settings(request).holidays)
++        result = cal.next_working_day(value, settings_of(request).holidays)
+     except OverflowError:
+         raise _overflow() from None
+     return DateOut(date=result.isoformat())
+@@ -123,13 +84,13 @@ def add_working_days(
+     date: Annotated[str | None, Query()] = None,
+     days: Annotated[str | None, Query()] = None,
+ ) -> DateOut:
+-    p = _Params()
++    p = QueryParams()
+     value = p.date("date", date)
+     count = p.integer("days", days, 1, 365)
+     p.check()
+     assert value is not None and count is not None
+     try:
+-        result = cal.add_working_days(value, count, _settings(request).holidays)
++        result = cal.add_working_days(value, count, settings_of(request).holidays)
+     except OverflowError:
+         raise _overflow() from None
+     return DateOut(date=result.isoformat())
+@@ -141,11 +102,11 @@ def working_days_between(
+     start: Annotated[str | None, Query()] = None,
+     end: Annotated[str | None, Query()] = None,
+ ) -> WorkingDaysOut:
+-    p = _Params()
++    p = QueryParams()
+     first = p.date("start", start)
+     last = p.date("end", end)
+     p.check()
+     assert first is not None and last is not None
+     if (last - first).days > MAX_SPAN_DAYS:
+         raise ValidationFailed.single("end", f"end must be at most {MAX_SPAN_DAYS} days after start")
+-    return WorkingDaysOut(working_days=cal.working_days_between(first, last, _settings(request).holidays))
++    return WorkingDaysOut(working_days=cal.working_days_between(first, last, settings_of(request).holidays))
+diff --git a/lms/api/catalog.py b/lms/api/catalog.py
+index d055b81..3e0c134 100644
+--- a/lms/api/catalog.py
++++ b/lms/api/catalog.py
+@@ -5,8 +5,9 @@ from __future__ import annotations
+ from typing import Annotated
+ 
+ import sqlalchemy as sa
+-from fastapi import APIRouter, Path, Query, Request, Response
++from fastapi import APIRouter, Query, Request, Response
+ 
++from lms.api.common import PathId, changed_fields, now_of, search_needle, settings_of
+ from lms.auth.deps import AnyUser, StaffOnly
+ from lms.catalog import service
+ from lms.catalog.isbn import normalize_isbn
+@@ -26,26 +27,23 @@ from lms.catalog.schemas import (
+     copy_out,
+ )
+ from lms.catalog.status import CopyStatus
+-from lms.core.clock import local_now, today
+ from lms.core.db import SessionDep
+ from lms.core.errors import ValidationFailed
+ from lms.core.pagination import Page, PageDep, paginate
+-from lms.core.text import normalize
+ 
+ router = APIRouter(tags=["catalog"])
+ 
+-AuthorId = Annotated[int, Path(ge=1)]
+-PublisherId = Annotated[int, Path(ge=1)]
+-BookId = Annotated[int, Path(ge=1)]
+-CopyId = Annotated[int, Path(ge=1)]
++
++def _author_out(author: Author) -> AuthorOut:
++    return AuthorOut(id=author.id, name=author.name)
+ 
+ 
+-def _now(request: Request):  # noqa: ANN202
+-    return local_now(request.app.state.settings.clock)
++def _publisher_out(publisher: Publisher) -> PublisherOut:
++    return PublisherOut(id=publisher.id, name=publisher.name)
+ 
+ 
+ def _name_search(stmt: sa.Select, model: type[Author] | type[Publisher], q: str | None) -> sa.Select:
+-    needle = normalize(q.strip()) if q is not None else ""
++    needle = search_needle(q)
+     if needle:
+         stmt = stmt.where(model.name_key.contains(needle, autoescape=True))
+     return stmt
+@@ -56,30 +54,27 @@ def _name_search(stmt: sa.Select, model: type[Author] | type[Publisher], q: str
+ 
+ @router.post("/authors", response_model=AuthorOut, status_code=201)
+ def create_author(body: NameIn, db: SessionDep, _: StaffOnly) -> AuthorOut:
+-    author = service.create_author(db, body.name)
+-    return AuthorOut(id=author.id, name=author.name)
++    return _author_out(service.create_author(db, body.name))
+ 
+ 
+ @router.get("/authors", response_model=Page[AuthorOut])
+ def list_authors(db: SessionDep, _: AnyUser, page: PageDep, q: Annotated[str | None, Query()] = None) -> Page[AuthorOut]:
+     stmt = _name_search(sa.select(Author).order_by(Author.name_key, Author.id), Author, q)
+-    return paginate(db, stmt, page, lambda a: AuthorOut(id=a.id, name=a.name))
++    return paginate(db, stmt, page, _author_out)
+ 
+ 
+ @router.get("/authors/{author_id}", response_model=AuthorOut)
+-def get_author(author_id: AuthorId, db: SessionDep, _: AnyUser) -> AuthorOut:
+-    author = service.get_author_or_404(db, author_id)
+-    return AuthorOut(id=author.id, name=author.name)
++def get_author(author_id: PathId, db: SessionDep, _: AnyUser) -> AuthorOut:
++    return _author_out(service.get_author_or_404(db, author_id))
+ 
+ 
+ @router.patch("/authors/{author_id}", response_model=AuthorOut)
+-def update_author(author_id: AuthorId, body: NamePatchIn, db: SessionDep, _: StaffOnly) -> AuthorOut:
+-    author = service.update_author(service.get_author_or_404(db, author_id), body.name)
+-    return AuthorOut(id=author.id, name=author.name)
++def update_author(author_id: PathId, body: NamePatchIn, db: SessionDep, _: StaffOnly) -> AuthorOut:
++    return _author_out(service.update_author(service.get_author_or_404(db, author_id), body.name))
+ 
+ 
+ @router.delete("/authors/{author_id}", status_code=204)
+-def delete_author(author_id: AuthorId, db: SessionDep, _: StaffOnly) -> Response:
++def delete_author(author_id: PathId, db: SessionDep, _: StaffOnly) -> Response:
+     service.delete_author(db, service.get_author_or_404(db, author_id))
+     return Response(status_code=204)
+ 
+@@ -89,8 +84,7 @@ def delete_author(author_id: AuthorId, db: SessionDep, _: StaffOnly) -> Response
+ 
+ @router.post("/publishers", response_model=PublisherOut, status_code=201)
+ def create_publisher(body: NameIn, db: SessionDep, _: StaffOnly) -> PublisherOut:
+-    publisher = service.create_publisher(db, body.name)
+-    return PublisherOut(id=publisher.id, name=publisher.name)
++    return _publisher_out(service.create_publisher(db, body.name))
+ 
+ 
+ @router.get("/publishers", response_model=Page[PublisherOut])
+@@ -98,23 +92,21 @@ def list_publishers(
+     db: SessionDep, _: AnyUser, page: PageDep, q: Annotated[str | None, Query()] = None
+ ) -> Page[PublisherOut]:
+     stmt = _name_search(sa.select(Publisher).order_by(Publisher.name_key, Publisher.id), Publisher, q)
+-    return paginate(db, stmt, page, lambda p: PublisherOut(id=p.id, name=p.name))
++    return paginate(db, stmt, page, _publisher_out)
+ 
+ 
+ @router.get("/publishers/{publisher_id}", response_model=PublisherOut)
+-def get_publisher(publisher_id: PublisherId, db: SessionDep, _: AnyUser) -> PublisherOut:
+-    publisher = service.get_publisher_or_404(db, publisher_id)
+-    return PublisherOut(id=publisher.id, name=publisher.name)
++def get_publisher(publisher_id: PathId, db: SessionDep, _: AnyUser) -> PublisherOut:
++    return _publisher_out(service.get_publisher_or_404(db, publisher_id))
+ 
+ 
+ @router.patch("/publishers/{publisher_id}", response_model=PublisherOut)
+-def update_publisher(publisher_id: PublisherId, body: NamePatchIn, db: SessionDep, _: StaffOnly) -> PublisherOut:
+-    publisher = service.update_publisher(db, service.get_publisher_or_404(db, publisher_id), body.name)
+-    return PublisherOut(id=publisher.id, name=publisher.name)
++def update_publisher(publisher_id: PathId, body: NamePatchIn, db: SessionDep, _: StaffOnly) -> PublisherOut:
++    return _publisher_out(service.update_publisher(db, service.get_publisher_or_404(db, publisher_id), body.name))
+ 
+ 
+ @router.delete("/publishers/{publisher_id}", status_code=204)
+-def delete_publisher(publisher_id: PublisherId, db: SessionDep, _: StaffOnly) -> Response:
++def delete_publisher(publisher_id: PathId, db: SessionDep, _: StaffOnly) -> Response:
+     service.delete_publisher(db, service.get_publisher_or_404(db, publisher_id))
+     return Response(status_code=204)
+ 
+@@ -124,7 +116,7 @@ def delete_publisher(publisher_id: PublisherId, db: SessionDep, _: StaffOnly) ->
+ 
+ @router.post("/books", response_model=BookOut, status_code=201)
+ def create_book(body: BookCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> BookOut:
+-    now = _now(request)
++    now = now_of(request)
+     service.check_publication_year(body.publication_year, now.date())
+     book = service.create_book(db, now, staff.user, **body.model_dump())
+     return service.book_out(db, book)
+@@ -159,14 +151,14 @@ def list_books(
+ 
+ 
+ @router.get("/books/{book_id}", response_model=BookOut)
+-def get_book(book_id: BookId, db: SessionDep, _: AnyUser) -> BookOut:
++def get_book(book_id: PathId, db: SessionDep, _: AnyUser) -> BookOut:
+     return service.book_out(db, service.get_book_or_404(db, book_id))
+ 
+ 
+ @router.patch("/books/{book_id}", response_model=BookOut)
+-def update_book(book_id: BookId, body: BookPatchIn, request: Request, db: SessionDep, staff: StaffOnly) -> BookOut:
+-    now = _now(request)
+-    fields = {name: getattr(body, name) for name in body.model_fields_set}
++def update_book(book_id: PathId, body: BookPatchIn, request: Request, db: SessionDep, staff: StaffOnly) -> BookOut:
++    now = now_of(request)
++    fields = changed_fields(body)
+     if "publication_year" in fields:
+         service.check_publication_year(fields["publication_year"], now.date())
+     book = service.get_book_or_404(db, book_id)
+@@ -174,8 +166,8 @@ def update_book(book_id: BookId, body: BookPatchIn, request: Request, db: Sessio
+ 
+ 
+ @router.delete("/books/{book_id}", status_code=204)
+-def delete_book(book_id: BookId, request: Request, db: SessionDep, staff: StaffOnly) -> Response:
+-    service.delete_book(db, _now(request), staff.user, service.get_book_or_404(db, book_id))
++def delete_book(book_id: PathId, request: Request, db: SessionDep, staff: StaffOnly) -> Response:
++    service.delete_book(db, now_of(request), staff.user, service.get_book_or_404(db, book_id))
+     return Response(status_code=204)
+ 
+ 
+@@ -183,8 +175,8 @@ def delete_book(book_id: BookId, request: Request, db: SessionDep, staff: StaffO
+ 
+ 
+ @router.post("/books/{book_id}/copies", response_model=CopyOut, status_code=201)
+-def add_copy(book_id: BookId, body: CopyCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> CopyOut:
+-    now = _now(request)
++def add_copy(book_id: PathId, body: CopyCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> CopyOut:
++    now = now_of(request)
+     acquired_on = body.acquired_on if body.acquired_on is not None else now.date()
+     service.check_acquired_on(acquired_on, now.date())
+     book = service.get_book_or_404(db, book_id)
+@@ -198,14 +190,14 @@ def add_copy(book_id: BookId, body: CopyCreateIn, request: Request, db: SessionD
+         price=body.price,
+         acquired_on=acquired_on,
+         shelf_location=body.shelf_location,
+-        holidays=request.app.state.settings.holidays,
++        holidays=settings_of(request).holidays,
+     )
+     return copy_out(copy)
+ 
+ 
+ @router.get("/books/{book_id}/copies", response_model=Page[CopyOut])
+ def list_copies(
+-    book_id: BookId,
++    book_id: PathId,
+     db: SessionDep,
+     _: AnyUser,
+     page: PageDep,
+@@ -227,24 +219,24 @@ def get_copy_by_barcode(barcode: str, db: SessionDep, _: AnyUser) -> CopyOut:
+ 
+ 
+ @router.get("/copies/{copy_id}", response_model=CopyOut)
+-def get_copy(copy_id: CopyId, db: SessionDep, _: AnyUser) -> CopyOut:
++def get_copy(copy_id: PathId, db: SessionDep, _: AnyUser) -> CopyOut:
+     return copy_out(service.get_copy_or_404(db, copy_id))
+ 
+ 
+ @router.patch("/copies/{copy_id}", response_model=CopyOut)
+-def update_copy(copy_id: CopyId, body: CopyPatchIn, request: Request, db: SessionDep, staff: StaffOnly) -> CopyOut:
+-    fields = {name: getattr(body, name) for name in body.model_fields_set}
++def update_copy(copy_id: PathId, body: CopyPatchIn, request: Request, db: SessionDep, staff: StaffOnly) -> CopyOut:
++    fields = changed_fields(body)
+     copy = service.get_copy_or_404(db, copy_id)
+-    return copy_out(service.update_copy(db, _now(request), staff.user, copy, fields))
++    return copy_out(service.update_copy(db, now_of(request), staff.user, copy, fields))
+ 
+ 
+ @router.post("/copies/{copy_id}/withdraw", response_model=CopyOut)
+-def withdraw_copy(copy_id: CopyId, body: WithdrawIn, request: Request, db: SessionDep, staff: StaffOnly) -> CopyOut:
++def withdraw_copy(copy_id: PathId, body: WithdrawIn, request: Request, db: SessionDep, staff: StaffOnly) -> CopyOut:
+     copy = service.get_copy_or_404(db, copy_id)
+-    return copy_out(service.withdraw_copy(db, _now(request), staff.user, copy, body.reason))
++    return copy_out(service.withdraw_copy(db, now_of(request), staff.user, copy, body.reason))
+ 
+ 
+ @router.post("/copies/{copy_id}/repair", response_model=CopyOut)
+-def repair_copy(copy_id: CopyId, request: Request, db: SessionDep, staff: StaffOnly) -> CopyOut:
++def repair_copy(copy_id: PathId, request: Request, db: SessionDep, staff: StaffOnly) -> CopyOut:
+     copy = service.get_copy_or_404(db, copy_id)
+-    return copy_out(service.repair_copy(db, _now(request), staff.user, copy, request.app.state.settings.holidays))
++    return copy_out(service.repair_copy(db, now_of(request), staff.user, copy, settings_of(request).holidays))
+diff --git a/lms/api/common.py b/lms/api/common.py
+new file mode 100644
+index 0000000..b9deef0
+--- /dev/null
++++ b/lms/api/common.py
+@@ -0,0 +1,112 @@
++"""Helpers shared by the routers: request context, path ids, ownership checks and query-parameter parsing."""
++
++from __future__ import annotations
++
++import datetime
++import re
++from typing import Annotated, Any
++
++from fastapi import Path, Request
++from pydantic import BaseModel
++
++from lms.auth.deps import Principal
++from lms.core.clock import local_now, today
++from lms.core.errors import Forbidden, ValidationFailed
++from lms.core.settings import Settings
++from lms.core.text import normalize
++from lms.core.timeutil import parse_date
++
++PathId = Annotated[int, Path(ge=1)]
++
++CSV_TYPE = "text/csv; charset=utf-8"
++
++DATE_PROBLEM = "expected a valid date in the form YYYY-MM-DD"
++REQUIRED_PROBLEM = "field required"
++
++_INT_RE = re.compile(r"^[+-]?\d+$")
++
++
++# --- request context ----------------------------------------------------------------
++
++
++def settings_of(request: Request) -> Settings:
++    return request.app.state.settings
++
++
++def now_of(request: Request) -> datetime.datetime:
++    """Current local date-time from the application's clock (LIB-COM-02)."""
++    return local_now(settings_of(request).clock)
++
++
++def today_of(request: Request) -> datetime.date:
++    """Current local date from the application's clock (LIB-COM-02)."""
++    return today(settings_of(request).clock)
++
++
++# --- request bodies -----------------------------------------------------------------
++
++
++def changed_fields(body: BaseModel) -> dict[str, Any]:
++    """The fields a PATCH body actually contains, including explicit nulls."""
++    return {name: getattr(body, name) for name in body.model_fields_set}
++
++
++# --- ownership ----------------------------------------------------------------------
++
++
++def ensure_own_or_staff(principal: Principal, member_id: int, what: str) -> None:
++    """LIB-AUTH-25: a member may only address their own ``what``; staff may address any."""
++    if principal.user.role == "member" and principal.user.member_id != member_id:
++        raise Forbidden(f"Only your own {what} can be accessed")
++
++
++# --- query parameters ---------------------------------------------------------------
++
++
++def parse_date_param(name: str, raw: str | None) -> datetime.date | None:
++    """An optional date query parameter; an unparsable value is a validation error."""
++    if raw is None:
++        return None
++    try:
++        return parse_date(raw.strip())
++    except ValueError:
++        raise ValidationFailed.single(name, DATE_PROBLEM) from None
++
++
++def search_needle(q: str | None) -> str:
++    """The normalized form of a ``q`` filter (LIB-COM-30); empty when no filter applies."""
++    return normalize(q.strip()) if q is not None else ""
++
++
++class QueryParams:
++    """Parses required query parameters and reports every invalid one at once (LIB-CORE-06)."""
++
++    def __init__(self) -> None:
++        self.problems: list[dict[str, str]] = []
++
++    def _problem(self, name: str, problem: str) -> None:
++        self.problems.append({"field": name, "problem": problem})
++
++    def date(self, name: str, raw: str | None) -> datetime.date | None:
++        if raw is None:
++            self._problem(name, REQUIRED_PROBLEM)
++            return None
++        try:
++            return parse_date(raw.strip())
++        except ValueError:
++            self._problem(name, DATE_PROBLEM)
++            return None
++
++    def integer(self, name: str, raw: str | None, low: int, high: int) -> int | None:
++        if raw is None:
++            self._problem(name, REQUIRED_PROBLEM)
++            return None
++        text = raw.strip()
++        if not _INT_RE.match(text) or not low <= int(text) <= high:
++            self._problem(name, f"expected an integer between {low} and {high}")
++            return None
++        return int(text)
++
++    def check(self) -> None:
++        if self.problems:
++            raise ValidationFailed(self.problems)
+diff --git a/lms/api/dataexchange.py b/lms/api/dataexchange.py
+index c913c85..757daac 100644
+--- a/lms/api/dataexchange.py
++++ b/lms/api/dataexchange.py
+@@ -7,17 +7,15 @@ from typing import Annotated, Any
+ from fastapi import APIRouter, Body, Path, Request, Response
+ from pydantic import BaseModel
+ 
++from lms.api.common import CSV_TYPE, now_of, settings_of
+ from lms.audit import exporter
+ from lms.audit.importer import import_data
+ from lms.auth.deps import AdminOnly
+-from lms.core.clock import local_now
+ from lms.core.db import SessionDep
+ from lms.core.errors import NotFound
+ 
+ router = APIRouter(tags=["import-export"])
+ 
+-CSV_TYPE = "text/csv; charset=utf-8"
+-
+ 
+ class ImportedOut(BaseModel):
+     imported: dict[str, int]
+@@ -27,16 +25,13 @@ class ImportedOut(BaseModel):
+ def import_dataset(
+     request: Request, db: SessionDep, admin: AdminOnly, data: Annotated[Any, Body()]
+ ) -> ImportedOut:
+-    settings = request.app.state.settings
+-    now = local_now(settings.clock)
+-    return ImportedOut(imported=import_data(db, now, admin.user.id, settings.holidays, data))
++    return ImportedOut(imported=import_data(db, now_of(request), admin.user.id, settings_of(request).holidays, data))
+ 
+ 
+ @router.get("/export")
+ def export_all(request: Request, db: SessionDep, admin: AdminOnly) -> dict[str, Any]:
+-    now = local_now(request.app.state.settings.clock)
+     document = exporter.build_document(db)
+-    exporter.record_export(db, now, admin.user.id, "all")
++    exporter.record_export(db, now_of(request), admin.user.id, "all")
+     return document
+ 
+ 
+@@ -46,7 +41,6 @@ def export_csv(
+ ) -> Response:
+     if entity not in exporter.CSV_ENTITIES:
+         raise NotFound(f"Unknown entity {entity}", details={"resource": "entity", "entity": entity})
+-    now = local_now(request.app.state.settings.clock)
+     text = exporter.build_csv(db, entity)
+-    exporter.record_export(db, now, admin.user.id, entity)
++    exporter.record_export(db, now_of(request), admin.user.id, entity)
+     return Response(content=text.encode("utf-8"), media_type=CSV_TYPE)
+diff --git a/lms/api/fines.py b/lms/api/fines.py
+index 817a6d4..4d4c7df 100644
+--- a/lms/api/fines.py
++++ b/lms/api/fines.py
+@@ -5,12 +5,11 @@ from __future__ import annotations
+ from typing import Annotated
+ 
+ import sqlalchemy as sa
+-from fastapi import APIRouter, Path, Query, Request
++from fastapi import APIRouter, Query, Request
+ 
+-from lms.auth.deps import AdminOnly, CurrentPrincipal, Principal, StaffOnly
+-from lms.core.clock import local_now, today
++from lms.api.common import PathId, ensure_own_or_staff, now_of, settings_of, today_of
++from lms.auth.deps import AdminOnly, CurrentPrincipal, StaffOnly
+ from lms.core.db import SessionDep
+-from lms.core.errors import Forbidden
+ from lms.core.pagination import Page, PageDep, paginate
+ from lms.fines import service
+ from lms.fines.models import Fee, Payment
+@@ -30,14 +29,7 @@ from lms.members.service import get_member_or_404
+ 
+ router = APIRouter(tags=["fines"])
+ 
+-MemberId = Annotated[int, Path(ge=1)]
+-FeeId = Annotated[int, Path(ge=1)]
+-
+-
+-def _own_or_staff(principal: Principal, member_id: int) -> None:
+-    """LIB-AUTH-25: a member may only address their own fees and payments."""
+-    if principal.user.role == "member" and principal.user.member_id != member_id:
+-        raise Forbidden("Only your own fees and payments can be accessed")
++_WHAT = "fees and payments"
+ 
+ 
+ def _fee_stmt(
+@@ -58,7 +50,7 @@ def _fee_stmt(
+ 
+ @router.get("/members/{member_id}/fees", response_model=Page[FeeOut])
+ def list_member_fees(
+-    member_id: MemberId,
++    member_id: PathId,
+     db: SessionDep,
+     principal: CurrentPrincipal,
+     page: PageDep,
+@@ -67,7 +59,7 @@ def list_member_fees(
+     loan_id: Annotated[int | None, Query()] = None,
+ ) -> Page[FeeOut]:
+     member = get_member_or_404(db, member_id)
+-    _own_or_staff(principal, member.id)
++    ensure_own_or_staff(principal, member.id, _WHAT)
+     return paginate(db, _fee_stmt(status, kind, loan_id, member.id), page, fee_out)
+ 
+ 
+@@ -85,19 +77,18 @@ def list_fees(
+ 
+ 
+ @router.get("/members/{member_id}/balance", response_model=BalanceOut)
+-def get_balance(member_id: MemberId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> BalanceOut:
+-    settings = request.app.state.settings
++def get_balance(member_id: PathId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> BalanceOut:
+     member = get_member_or_404(db, member_id)
+-    _own_or_staff(principal, member.id)
++    ensure_own_or_staff(principal, member.id, _WHAT)
+     return balance_out(
+         service.outstanding_fees(db, member.id),
+-        service.accrued_late_fees(db, member.id, today(settings.clock), settings.holidays),
++        service.accrued_late_fees(db, member.id, today_of(request), settings_of(request).holidays),
+     )
+ 
+ 
+ @router.post("/members/{member_id}/payments", response_model=PaymentOut, status_code=201)
+-def record_payment(member_id: MemberId, body: PaymentIn, request: Request, db: SessionDep, staff: StaffOnly) -> PaymentOut:
+-    now = local_now(request.app.state.settings.clock)
++def record_payment(member_id: PathId, body: PaymentIn, request: Request, db: SessionDep, staff: StaffOnly) -> PaymentOut:
++    now = now_of(request)
+     member = get_member_or_404(db, member_id)
+     payment, allocations = service.record_payment(db, now, staff.user, member.id, body.amount, body.method)
+     return payment_out(payment, allocations)
+@@ -105,16 +96,16 @@ def record_payment(member_id: MemberId, body: PaymentIn, request: Request, db: S
+ 
+ @router.get("/members/{member_id}/payments", response_model=Page[PaymentOut])
+ def list_member_payments(
+-    member_id: MemberId, db: SessionDep, principal: CurrentPrincipal, page: PageDep
++    member_id: PathId, db: SessionDep, principal: CurrentPrincipal, page: PageDep
+ ) -> Page[PaymentOut]:
+     member = get_member_or_404(db, member_id)
+-    _own_or_staff(principal, member.id)
++    ensure_own_or_staff(principal, member.id, _WHAT)
+     stmt = sa.select(Payment).where(Payment.member_id == member.id).order_by(Payment.paid_at, Payment.id)
+     return paginate(db, stmt, page, lambda p: payment_out(p, service.payment_allocations(db, p.id)))
+ 
+ 
+ @router.post("/fees/{fee_id}/waive", response_model=FeeOut)
+-def waive_fee(fee_id: FeeId, body: WaiveIn, request: Request, db: SessionDep, admin: AdminOnly) -> FeeOut:
+-    now = local_now(request.app.state.settings.clock)
++def waive_fee(fee_id: PathId, body: WaiveIn, request: Request, db: SessionDep, admin: AdminOnly) -> FeeOut:
++    now = now_of(request)
+     fee = service.get_fee_or_404(db, fee_id)
+     return fee_out(service.waive_fee(db, now, admin.user, fee, body.reason))
+diff --git a/lms/api/loans.py b/lms/api/loans.py
+index 24892a9..c020ee0 100644
+--- a/lms/api/loans.py
++++ b/lms/api/loans.py
+@@ -2,51 +2,61 @@
+ 
+ from __future__ import annotations
+ 
+-import datetime
+ from typing import Annotated
+ 
+-from fastapi import APIRouter, Path, Query, Request
++from fastapi import APIRouter, Query, Request
++from sqlalchemy.orm import Session
+ 
+-from lms.auth.deps import CurrentPrincipal, Principal, StaffOnly
+-from lms.core.clock import local_now, today
++from lms.api.common import PathId, ensure_own_or_staff, now_of, parse_date_param, settings_of, today_of
++from lms.auth.deps import CurrentPrincipal, StaffOnly
+ from lms.core.db import SessionDep
+-from lms.core.errors import Forbidden, ValidationFailed
+-from lms.core.pagination import Page, PageDep, paginate
+-from lms.core.timeutil import parse_date
++from lms.core.pagination import Page, PageDep, PageParams, paginate
+ from lms.loans import service
+ from lms.loans.schemas import LoanCreateIn, LoanOut, LoanStatus, ReturnIn, loan_out
+ from lms.members.service import get_member_or_404
+ 
+ router = APIRouter(tags=["loans"])
+ 
+-LoanId = Annotated[int, Path(ge=1)]
+-MemberId = Annotated[int, Path(ge=1)]
++_WHAT = "loans"
+ 
+ 
+-def _own_or_staff(principal: Principal, member_id: int) -> None:
+-    """LIB-AUTH-25: a member may only address their own loans."""
+-    if principal.user.role == "member" and principal.user.member_id != member_id:
+-        raise Forbidden("Only your own loans can be accessed")
+-
+-
+-def _due_before(raw: str | None) -> datetime.date | None:
+-    if raw is None:
+-        return None
+-    try:
+-        return parse_date(raw.strip())
+-    except ValueError:
+-        raise ValidationFailed.single("due_before", "expected a valid date in the form YYYY-MM-DD") from None
++def _loan_page(
++    request: Request,
++    db: Session,
++    page: PageParams,
++    *,
++    member_id: int | None,
++    copy_id: int | None,
++    book_id: int | None,
++    branch_id: int | None,
++    status: LoanStatus | None,
++    overdue: bool | None,
++    due_before: str | None,
++) -> Page[LoanOut]:
++    day = today_of(request)
++    holidays = settings_of(request).holidays
++    stmt = service.loan_list_stmt(
++        day,
++        member_id=member_id,
++        copy_id=copy_id,
++        book_id=book_id,
++        branch_id=branch_id,
++        status=status,
++        overdue=overdue,
++        due_before=parse_date_param("due_before", due_before),
++    )
++    return paginate(db, stmt, page, lambda loan: loan_out(loan, day, holidays))
+ 
+ 
+ @router.post("/loans", response_model=LoanOut, status_code=201)
+ def lend(body: LoanCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> LoanOut:
+     body.check()
+-    settings = request.app.state.settings
+-    now = local_now(settings.clock)
++    holidays = settings_of(request).holidays
++    now = now_of(request)
+     loan = service.lend(
+-        db, now, staff.user, settings.holidays, member_id=body.member_id, copy_id=body.copy_id, barcode=body.barcode
++        db, now, staff.user, holidays, member_id=body.member_id, copy_id=body.copy_id, barcode=body.barcode
+     )
+-    return loan_out(loan, now.date(), settings.holidays)
++    return loan_out(loan, now.date(), holidays)
+ 
+ 
+ @router.get("/loans", response_model=Page[LoanOut])
+@@ -63,32 +73,30 @@ def list_loans(
+     overdue: Annotated[bool | None, Query()] = None,
+     due_before: Annotated[str | None, Query()] = None,
+ ) -> Page[LoanOut]:
+-    settings = request.app.state.settings
+-    day = today(settings.clock)
+-    stmt = service.loan_list_stmt(
+-        day,
++    return _loan_page(
++        request,
++        db,
++        page,
+         member_id=member_id,
+         copy_id=copy_id,
+         book_id=book_id,
+         branch_id=branch_id,
+         status=status,
+         overdue=overdue,
+-        due_before=_due_before(due_before),
++        due_before=due_before,
+     )
+-    return paginate(db, stmt, page, lambda loan: loan_out(loan, day, settings.holidays))
+ 
+ 
+ @router.get("/loans/{loan_id}", response_model=LoanOut)
+-def get_loan(loan_id: LoanId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> LoanOut:
+-    settings = request.app.state.settings
++def get_loan(loan_id: PathId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> LoanOut:
+     loan = service.get_loan_or_404(db, loan_id)
+-    _own_or_staff(principal, loan.member_id)
+-    return loan_out(loan, today(settings.clock), settings.holidays)
++    ensure_own_or_staff(principal, loan.member_id, _WHAT)
++    return loan_out(loan, today_of(request), settings_of(request).holidays)
+ 
+ 
+ @router.get("/members/{member_id}/loans", response_model=Page[LoanOut])
+ def list_member_loans(
+-    member_id: MemberId,
++    member_id: PathId,
+     request: Request,
+     db: SessionDep,
+     principal: CurrentPrincipal,
+@@ -100,48 +108,47 @@ def list_member_loans(
+     overdue: Annotated[bool | None, Query()] = None,
+     due_before: Annotated[str | None, Query()] = None,
+ ) -> Page[LoanOut]:
+-    settings = request.app.state.settings
+-    day = today(settings.clock)
+     member = get_member_or_404(db, member_id)
+-    _own_or_staff(principal, member.id)
+-    stmt = service.loan_list_stmt(
+-        day,
++    ensure_own_or_staff(principal, member.id, _WHAT)
++    return _loan_page(
++        request,
++        db,
++        page,
+         member_id=member.id,
+         copy_id=copy_id,
+         book_id=book_id,
+         branch_id=branch_id,
+         status=status,
+         overdue=overdue,
+-        due_before=_due_before(due_before),
++        due_before=due_before,
+     )
+-    return paginate(db, stmt, page, lambda loan: loan_out(loan, day, settings.holidays))
+ 
+ 
+ @router.post("/loans/{loan_id}/renew", response_model=LoanOut)
+-def renew_loan(loan_id: LoanId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> LoanOut:
+-    settings = request.app.state.settings
+-    now = local_now(settings.clock)
++def renew_loan(loan_id: PathId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> LoanOut:
++    holidays = settings_of(request).holidays
++    now = now_of(request)
+     loan = service.get_loan_or_404(db, loan_id)
+-    _own_or_staff(principal, loan.member_id)
+-    return loan_out(service.renew(db, now, principal.user, settings.holidays, loan), now.date(), settings.holidays)
++    ensure_own_or_staff(principal, loan.member_id, _WHAT)
++    return loan_out(service.renew(db, now, principal.user, holidays, loan), now.date(), holidays)
+ 
+ 
+ @router.post("/loans/{loan_id}/return", response_model=LoanOut)
+-def return_loan(loan_id: LoanId, body: ReturnIn, request: Request, db: SessionDep, staff: StaffOnly) -> LoanOut:
++def return_loan(loan_id: PathId, body: ReturnIn, request: Request, db: SessionDep, staff: StaffOnly) -> LoanOut:
+     body.check()
+-    settings = request.app.state.settings
+-    now = local_now(settings.clock)
++    holidays = settings_of(request).holidays
++    now = now_of(request)
+     loan = service.get_loan_or_404(db, loan_id)
+     service.return_loan(
+-        db, now, staff.user, settings.holidays, loan,
++        db, now, staff.user, holidays, loan,
+         branch_id=body.branch_id, condition=body.condition, damage_fee=body.damage_fee,
+     )
+-    return loan_out(loan, now.date(), settings.holidays)
++    return loan_out(loan, now.date(), holidays)
+ 
+ 
+ @router.post("/loans/{loan_id}/report-lost", response_model=LoanOut)
+-def report_lost(loan_id: LoanId, request: Request, db: SessionDep, staff: StaffOnly) -> LoanOut:
+-    settings = request.app.state.settings
+-    now = local_now(settings.clock)
+-    loan = service.report_lost(db, now, staff.user, settings.holidays, service.get_loan_or_404(db, loan_id))
+-    return loan_out(loan, now.date(), settings.holidays)
++def report_lost(loan_id: PathId, request: Request, db: SessionDep, staff: StaffOnly) -> LoanOut:
++    holidays = settings_of(request).holidays
++    now = now_of(request)
++    loan = service.report_lost(db, now, staff.user, holidays, service.get_loan_or_404(db, loan_id))
++    return loan_out(loan, now.date(), holidays)
+diff --git a/lms/api/members.py b/lms/api/members.py
+index 80e5f15..ed05588 100644
+--- a/lms/api/members.py
++++ b/lms/api/members.py
+@@ -5,12 +5,12 @@ from __future__ import annotations
+ from typing import Annotated
+ 
+ import sqlalchemy as sa
+-from fastapi import APIRouter, Path, Query, Request
++from fastapi import APIRouter, Query, Request
+ 
+-from lms.auth.deps import CurrentPrincipal, Principal, StaffOnly
+-from lms.core.clock import local_now, today
++from lms.api.common import PathId, changed_fields, ensure_own_or_staff, now_of, search_needle, settings_of, today_of
++from lms.auth.deps import CurrentPrincipal, StaffOnly
+ from lms.core.db import SessionDep
+-from lms.core.errors import Forbidden, NotFound
++from lms.core.errors import NotFound
+ from lms.core.pagination import Page, PageDep, paginate, paginate_sequence
+ from lms.core.text import normalize
+ from lms.fines.schemas import balance_out
+@@ -29,22 +29,12 @@ from lms.members.schemas import (
+ 
+ router = APIRouter(prefix="/members", tags=["members"])
+ 
+-MemberId = Annotated[int, Path(ge=1)]
+-
+-
+-def _today(request: Request):  # noqa: ANN202
+-    return today(request.app.state.settings.clock)
+-
+-
+-def _own_or_staff(principal: Principal, member: Member) -> None:
+-    """LIB-AUTH-25: a member may only address their own record."""
+-    if principal.user.role == "member" and principal.user.member_id != member.id:
+-        raise Forbidden("Only your own member record can be accessed")
++_WHAT = "member record"
+ 
+ 
+ @router.post("", response_model=MemberOut, status_code=201)
+ def register_member(body: MemberCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> MemberOut:
+-    now = local_now(request.app.state.settings.clock)
++    now = now_of(request)
+     member = service.register_member(db, now, staff.user, **body.model_dump())
+     return member_out(member, now.date())
+ 
+@@ -61,7 +51,7 @@ def list_members(
+     home_branch_id: Annotated[int | None, Query()] = None,
+     membership_valid: Annotated[bool | None, Query()] = None,
+ ) -> Page[MemberOut]:
+-    day = _today(request)
++    day = today_of(request)
+     stmt = sa.select(Member).order_by(Member.id)
+     if membership_type is not None:
+         stmt = stmt.where(Member.membership_type == membership_type)
+@@ -72,7 +62,7 @@ def list_members(
+     if membership_valid is not None:
+         valid = sa.and_(Member.status == "active", Member.valid_until >= day)
+         stmt = stmt.where(valid if membership_valid else sa.not_(valid))
+-    needle = normalize(q.strip()) if q is not None else ""
++    needle = search_needle(q)
+     if not needle:
+         return paginate(db, stmt, page, lambda m: member_out(m, day))
+     # Case-insensitive matching follows LIB-COM-30, which SQLite cannot do for Turkish letters.
+@@ -94,54 +84,53 @@ def get_own_member(request: Request, db: SessionDep, principal: CurrentPrincipal
+     member = db.get(Member, member_id) if member_id is not None else None
+     if member is None:
+         raise NotFound("The authenticated user has no member record", details={"resource": "member"})
+-    return member_out(member, _today(request))
++    return member_out(member, today_of(request))
+ 
+ 
+ @router.get("/{member_id}", response_model=MemberOut)
+-def get_member(member_id: MemberId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> MemberOut:
++def get_member(member_id: PathId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> MemberOut:
+     member = service.get_member_or_404(db, member_id)
+-    _own_or_staff(principal, member)
+-    return member_out(member, _today(request))
++    ensure_own_or_staff(principal, member.id, _WHAT)
++    return member_out(member, today_of(request))
+ 
+ 
+ @router.patch("/{member_id}", response_model=MemberOut)
+ def update_member(
+-    member_id: MemberId, body: MemberPatchIn, request: Request, db: SessionDep, staff: StaffOnly
++    member_id: PathId, body: MemberPatchIn, request: Request, db: SessionDep, staff: StaffOnly
+ ) -> MemberOut:
+-    now = local_now(request.app.state.settings.clock)
++    now = now_of(request)
+     member = service.get_member_or_404(db, member_id)
+-    fields = {name: getattr(body, name) for name in body.model_fields_set}
+-    return member_out(service.update_member(db, now, staff.user, member, fields), now.date())
++    return member_out(service.update_member(db, now, staff.user, member, changed_fields(body)), now.date())
+ 
+ 
+ @router.post("/{member_id}/renew-membership", response_model=MemberOut)
+-def renew_membership(member_id: MemberId, request: Request, db: SessionDep, staff: StaffOnly) -> MemberOut:
+-    now = local_now(request.app.state.settings.clock)
++def renew_membership(member_id: PathId, request: Request, db: SessionDep, staff: StaffOnly) -> MemberOut:
++    now = now_of(request)
+     member = service.get_member_or_404(db, member_id)
+     return member_out(service.renew_membership(db, now, staff.user, member), now.date())
+ 
+ 
+ @router.post("/{member_id}/deactivate", response_model=MemberOut)
+-def deactivate_member(member_id: MemberId, request: Request, db: SessionDep, staff: StaffOnly) -> MemberOut:
+-    settings = request.app.state.settings
+-    now = local_now(settings.clock)
++def deactivate_member(member_id: PathId, request: Request, db: SessionDep, staff: StaffOnly) -> MemberOut:
++    now = now_of(request)
+     member = service.get_member_or_404(db, member_id)
+-    return member_out(service.deactivate_member(db, now, staff.user, settings.holidays, member), now.date())
++    deactivated = service.deactivate_member(db, now, staff.user, settings_of(request).holidays, member)
++    return member_out(deactivated, now.date())
+ 
+ 
+ @router.post("/{member_id}/activate", response_model=MemberOut)
+-def activate_member(member_id: MemberId, request: Request, db: SessionDep, staff: StaffOnly) -> MemberOut:
+-    now = local_now(request.app.state.settings.clock)
++def activate_member(member_id: PathId, request: Request, db: SessionDep, staff: StaffOnly) -> MemberOut:
++    now = now_of(request)
+     member = service.get_member_or_404(db, member_id)
+     return member_out(service.activate_member(db, now, staff.user, member), now.date())
+ 
+ 
+ @router.get("/{member_id}/summary", response_model=MemberSummaryOut)
+-def member_summary(member_id: MemberId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> MemberSummaryOut:
+-    day = _today(request)
++def member_summary(member_id: PathId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> MemberSummaryOut:
++    day = today_of(request)
+     member = service.get_member_or_404(db, member_id)
+-    _own_or_staff(principal, member)
+-    activity = service.member_activity(db, member, day, request.app.state.settings.holidays)
++    ensure_own_or_staff(principal, member.id, _WHAT)
++    activity = service.member_activity(db, member, day, settings_of(request).holidays)
+     reasons = service.borrowing_blockers(member, activity, day)
+     return MemberSummaryOut(
+         member=member_out(member, day),
+diff --git a/lms/api/notifications.py b/lms/api/notifications.py
+index 92a0447..1a57500 100644
+--- a/lms/api/notifications.py
++++ b/lms/api/notifications.py
+@@ -4,12 +4,11 @@ from __future__ import annotations
+ 
+ from typing import Annotated
+ 
+-from fastapi import APIRouter, Depends, Path, Query, Request
++from fastapi import APIRouter, Depends, Query, Request
+ 
++from lms.api.common import PathId, ensure_own_or_staff, now_of, settings_of
+ from lms.auth.deps import CurrentPrincipal, Principal, StaffOnly, require_roles
+-from lms.core.clock import local_now
+ from lms.core.db import SessionDep
+-from lms.core.errors import Forbidden
+ from lms.core.pagination import Page, PageDep, paginate
+ from lms.members.service import get_member_or_404
+ from lms.notifications import service
+@@ -24,21 +23,14 @@ from lms.notifications.schemas import (
+ 
+ router = APIRouter(tags=["notifications"])
+ 
+-MemberId = Annotated[int, Path(ge=1)]
+-NotificationId = Annotated[int, Path(ge=1)]
+-
+ MemberOnly = Annotated[Principal, Depends(require_roles("member"))]
+ 
+-
+-def _own_or_staff(principal: Principal, member_id: int) -> None:
+-    """LIB-AUTH-25: a member may only address their own notifications."""
+-    if principal.user.role == "member" and principal.user.member_id != member_id:
+-        raise Forbidden("Only your own notifications can be accessed")
++_WHAT = "notifications"
+ 
+ 
+ @router.get("/members/{member_id}/notifications", response_model=Page[NotificationOut])
+ def list_member_notifications(
+-    member_id: MemberId,
++    member_id: PathId,
+     db: SessionDep,
+     principal: CurrentPrincipal,
+     page: PageDep,
+@@ -46,23 +38,23 @@ def list_member_notifications(
+     type: Annotated[NotificationType | None, Query()] = None,
+ ) -> Page[NotificationOut]:
+     member = get_member_or_404(db, member_id)
+-    _own_or_staff(principal, member.id)
++    ensure_own_or_staff(principal, member.id, _WHAT)
+     stmt = service.notification_list_stmt(member_id=member.id, unread=unread, type_=type)
+     return paginate(db, stmt, page, notification_out)
+ 
+ 
+ @router.get("/members/{member_id}/notifications/unread-count", response_model=UnreadCountOut)
+-def unread_count(member_id: MemberId, db: SessionDep, principal: CurrentPrincipal) -> UnreadCountOut:
++def unread_count(member_id: PathId, db: SessionDep, principal: CurrentPrincipal) -> UnreadCountOut:
+     member = get_member_or_404(db, member_id)
+-    _own_or_staff(principal, member.id)
++    ensure_own_or_staff(principal, member.id, _WHAT)
+     return UnreadCountOut(unread=service.unread_count(db, member.id))
+ 
+ 
+ @router.post("/members/{member_id}/notifications/read-all", response_model=ReadAllOut)
+-def read_all(member_id: MemberId, request: Request, db: SessionDep, principal: MemberOnly) -> ReadAllOut:
+-    now = local_now(request.app.state.settings.clock)
++def read_all(member_id: PathId, request: Request, db: SessionDep, principal: MemberOnly) -> ReadAllOut:
++    now = now_of(request)
+     member = get_member_or_404(db, member_id)
+-    _own_or_staff(principal, member.id)
++    ensure_own_or_staff(principal, member.id, _WHAT)
+     return ReadAllOut(updated=service.mark_all_read(db, now, member.id))
+ 
+ 
+@@ -81,17 +73,15 @@ def list_notifications(
+ 
+ @router.post("/notifications/run-reminders", response_model=RemindersOut)
+ def run_reminders(request: Request, db: SessionDep, staff: StaffOnly) -> RemindersOut:
+-    settings = request.app.state.settings
+-    now = local_now(settings.clock)
+-    due, overdue = service.run_reminders(db, now, staff.user, settings.holidays)
++    due, overdue = service.run_reminders(db, now_of(request), staff.user, settings_of(request).holidays)
+     return RemindersOut(due_reminders=due, overdue_notices=overdue)
+ 
+ 
+ @router.post("/notifications/{notification_id}/read", response_model=NotificationOut)
+ def read_notification(
+-    notification_id: NotificationId, request: Request, db: SessionDep, principal: MemberOnly
++    notification_id: PathId, request: Request, db: SessionDep, principal: MemberOnly
+ ) -> NotificationOut:
+-    now = local_now(request.app.state.settings.clock)
++    now = now_of(request)
+     notification = service.get_notification_or_404(db, notification_id)
+-    _own_or_staff(principal, notification.member_id)
++    ensure_own_or_staff(principal, notification.member_id, _WHAT)
+     return notification_out(service.mark_read(now, notification))
+diff --git a/lms/api/purchasing.py b/lms/api/purchasing.py
+index 55cf02f..dee7438 100644
+--- a/lms/api/purchasing.py
++++ b/lms/api/purchasing.py
+@@ -4,13 +4,15 @@ from __future__ import annotations
+ 
+ from typing import Annotated, Literal
+ 
+-from fastapi import APIRouter, Path, Query, Request
++from fastapi import APIRouter, Query, Request
++from sqlalchemy.orm import Session
+ 
++from lms.api.common import PathId, changed_fields, now_of, settings_of
+ from lms.auth.deps import StaffOnly
+-from lms.core.clock import local_now
+ from lms.core.db import SessionDep
+ from lms.core.pagination import Page, PageDep, paginate
+ from lms.purchasing import service
++from lms.purchasing.models import PurchaseOrder
+ from lms.purchasing.schemas import (
+     OrderCreateIn,
+     OrderOut,
+@@ -25,13 +27,10 @@ from lms.purchasing.schemas import (
+ 
+ router = APIRouter(tags=["purchasing"])
+ 
+-SupplierId = Annotated[int, Path(ge=1)]
+-OrderId = Annotated[int, Path(ge=1)]
+-
+ OrderStatus = Literal["draft", "ordered", "partially_received", "received", "cancelled"]
+ 
+ 
+-def _order(db, order) -> OrderOut:  # noqa: ANN001
++def _order(db: Session, order: PurchaseOrder) -> OrderOut:
+     return order_out(order, service.order_lines(db, order.id))
+ 
+ 
+@@ -40,10 +39,10 @@ def _order(db, order) -> OrderOut:  # noqa: ANN001
+ 
+ @router.post("/suppliers", response_model=SupplierOut, status_code=201)
+ def create_supplier(body: SupplierCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> SupplierOut:
+-    now = local_now(request.app.state.settings.clock)
+-    return supplier_out(
+-        service.create_supplier(db, now, staff.user, name=body.name, email=body.email, phone=body.phone)
++    supplier = service.create_supplier(
++        db, now_of(request), staff.user, name=body.name, email=body.email, phone=body.phone
+     )
++    return supplier_out(supplier)
+ 
+ 
+ @router.get("/suppliers", response_model=Page[SupplierOut])
+@@ -58,18 +57,17 @@ def list_suppliers(
+ 
+ 
+ @router.get("/suppliers/{supplier_id}", response_model=SupplierOut)
+-def get_supplier(supplier_id: SupplierId, db: SessionDep, _: StaffOnly) -> SupplierOut:
++def get_supplier(supplier_id: PathId, db: SessionDep, _: StaffOnly) -> SupplierOut:
+     return supplier_out(service.get_supplier_or_404(db, supplier_id))
+ 
+ 
+ @router.patch("/suppliers/{supplier_id}", response_model=SupplierOut)
+ def update_supplier(
+-    supplier_id: SupplierId, body: SupplierPatchIn, request: Request, db: SessionDep, staff: StaffOnly
++    supplier_id: PathId, body: SupplierPatchIn, request: Request, db: SessionDep, staff: StaffOnly
+ ) -> SupplierOut:
+-    now = local_now(request.app.state.settings.clock)
++    now = now_of(request)
+     supplier = service.get_supplier_or_404(db, supplier_id)
+-    fields = {name: getattr(body, name) for name in body.model_fields_set}
+-    return supplier_out(service.update_supplier(db, now, staff.user, supplier, fields))
++    return supplier_out(service.update_supplier(db, now, staff.user, supplier, changed_fields(body)))
+ 
+ 
+ # --- purchase orders ----------------------------------------------------------------
+@@ -77,9 +75,8 @@ def update_supplier(
+ 
+ @router.post("/purchase-orders", response_model=OrderOut, status_code=201)
+ def create_order(body: OrderCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> OrderOut:
+-    now = local_now(request.app.state.settings.clock)
+     order = service.create_order(
+-        db, now, staff.user, supplier_id=body.supplier_id, branch_id=body.branch_id, lines=body.lines
++        db, now_of(request), staff.user, supplier_id=body.supplier_id, branch_id=body.branch_id, lines=body.lines
+     )
+     return _order(db, order)
+ 
+@@ -98,35 +95,32 @@ def list_orders(
+ 
+ 
+ @router.get("/purchase-orders/{order_id}", response_model=OrderOut)
+-def get_order(order_id: OrderId, db: SessionDep, _: StaffOnly) -> OrderOut:
++def get_order(order_id: PathId, db: SessionDep, _: StaffOnly) -> OrderOut:
+     return _order(db, service.get_order_or_404(db, order_id))
+ 
+ 
+ @router.patch("/purchase-orders/{order_id}", response_model=OrderOut)
+-def update_order(order_id: OrderId, body: OrderPatchIn, request: Request, db: SessionDep, staff: StaffOnly) -> OrderOut:
+-    now = local_now(request.app.state.settings.clock)
++def update_order(order_id: PathId, body: OrderPatchIn, request: Request, db: SessionDep, staff: StaffOnly) -> OrderOut:
++    now = now_of(request)
+     order = service.get_order_or_404(db, order_id)
+-    fields = {name: getattr(body, name) for name in body.model_fields_set}
+-    return _order(db, service.update_order(db, now, staff.user, order, fields))
++    return _order(db, service.update_order(db, now, staff.user, order, changed_fields(body)))
+ 
+ 
+ @router.post("/purchase-orders/{order_id}/submit", response_model=OrderOut)
+-def submit_order(order_id: OrderId, request: Request, db: SessionDep, staff: StaffOnly) -> OrderOut:
+-    now = local_now(request.app.state.settings.clock)
++def submit_order(order_id: PathId, request: Request, db: SessionDep, staff: StaffOnly) -> OrderOut:
++    now = now_of(request)
+     return _order(db, service.submit_order(db, now, staff.user, service.get_order_or_404(db, order_id)))
+ 
+ 
+ @router.post("/purchase-orders/{order_id}/cancel", response_model=OrderOut)
+-def cancel_order(order_id: OrderId, request: Request, db: SessionDep, staff: StaffOnly) -> OrderOut:
+-    now = local_now(request.app.state.settings.clock)
++def cancel_order(order_id: PathId, request: Request, db: SessionDep, staff: StaffOnly) -> OrderOut:
++    now = now_of(request)
+     return _order(db, service.cancel_order(db, now, staff.user, service.get_order_or_404(db, order_id)))
+ 
+ 
+ @router.post("/purchase-orders/{order_id}/receive", response_model=OrderOut)
+-def receive_order(
+-    order_id: OrderId, body: ReceiveIn, request: Request, db: SessionDep, staff: StaffOnly
+-) -> OrderOut:
+-    settings = request.app.state.settings
+-    now = local_now(settings.clock)
++def receive_order(order_id: PathId, body: ReceiveIn, request: Request, db: SessionDep, staff: StaffOnly) -> OrderOut:
++    now = now_of(request)
+     order = service.get_order_or_404(db, order_id)
+-    return _order(db, service.receive_order(db, now, staff.user, settings.holidays, order, body.lines))
++    received = service.receive_order(db, now, staff.user, settings_of(request).holidays, order, body.lines)
++    return _order(db, received)
+diff --git a/lms/api/reports.py b/lms/api/reports.py
+index 37ce132..499887b 100644
+--- a/lms/api/reports.py
++++ b/lms/api/reports.py
+@@ -2,18 +2,16 @@
+ 
+ from __future__ import annotations
+ 
+-import datetime
+ from typing import Annotated, Literal
+ 
+ from fastapi import APIRouter, Query, Request, Response
+ 
++from lms.api.common import CSV_TYPE, QueryParams, settings_of, today_of
+ from lms.auth.deps import StaffOnly
+-from lms.core.clock import today as clock_today
+ from lms.core.db import SessionDep
+ from lms.core.errors import ValidationFailed
+ from lms.core.money import format_amount
+ from lms.core.pagination import PageDep
+-from lms.core.timeutil import parse_date
+ from lms.reports import service
+ from lms.reports.schemas import (
+     InventoryOut,
+@@ -26,7 +24,6 @@ from lms.reports.schemas import (
+ router = APIRouter(prefix="/reports", tags=["reports"])
+ 
+ MAX_SPAN_DAYS = 365
+-CSV_TYPE = "text/csv; charset=utf-8"
+ MOST_BORROWED_COLUMNS = ("rank", "book_id", "title", "isbn", "loan_count")
+ OVERDUE_COLUMNS = tuple(OverdueItemOut.model_fields)
+ 
+@@ -38,17 +35,6 @@ def _csv_response(columns: tuple[str, ...], items: list) -> Response:
+     return Response(content=text.encode("utf-8"), media_type=CSV_TYPE)
+ 
+ 
+-def _required_date(name: str, raw: str | None, problems: list[dict[str, str]]) -> datetime.date | None:
+-    if raw is None:
+-        problems.append({"field": name, "problem": "field required"})
+-        return None
+-    try:
+-        return parse_date(raw.strip())
+-    except ValueError:
+-        problems.append({"field": name, "problem": "expected a valid date in the form YYYY-MM-DD"})
+-        return None
+-
+-
+ @router.get("/most-borrowed", response_model=MostBorrowedOut, response_model_by_alias=True)
+ def most_borrowed(
+     db: SessionDep,
+@@ -59,11 +45,10 @@ def most_borrowed(
+     limit: Annotated[int, Query(ge=1, le=100)] = 10,
+     format: Annotated[Format, Query()] = "json",
+ ):
+-    problems: list[dict[str, str]] = []
+-    start = _required_date("from", first, problems)
+-    end = _required_date("to", to, problems)
+-    if problems:
+-        raise ValidationFailed(problems)
++    params = QueryParams()
++    start = params.date("from", first)
++    end = params.date("to", to)
++    params.check()
+     assert start is not None and end is not None
+     if start > end:
+         raise ValidationFailed.single("from", "from must not be after to")
+@@ -84,12 +69,12 @@ def overdue(
+     branch_id: Annotated[int | None, Query()] = None,
+     format: Annotated[Format, Query()] = "json",
+ ):
+-    settings = request.app.state.settings
+-    day = clock_today(settings.clock)
++    day = today_of(request)
++    holidays = settings_of(request).holidays
+     if format == "csv":
+-        return _csv_response(OVERDUE_COLUMNS, service.overdue_items(db, day, settings.holidays, branch_id, None))
+-    total, total_accrued = service.overdue_total(db, day, settings.holidays, branch_id)
+-    items = service.overdue_items(db, day, settings.holidays, branch_id, page)
++        return _csv_response(OVERDUE_COLUMNS, service.overdue_items(db, day, holidays, branch_id, None))
++    total, total_accrued = service.overdue_total(db, day, holidays, branch_id)
++    items = service.overdue_items(db, day, holidays, branch_id, page)
+     return OverduePage(
+         items=items,
+         page=page.page,
+@@ -108,7 +93,7 @@ def monthly_summary(
+     month: Annotated[int, Query(ge=1, le=12)],
+     branch_id: Annotated[int | None, Query()] = None,
+ ) -> MonthlySummaryOut:
+-    day = clock_today(request.app.state.settings.clock)
++    day = today_of(request)
+     if (year, month) > (day.year, day.month):
+         raise ValidationFailed.single("month", "the month must not be after the current month")
+     return service.monthly_summary(db, year, month, branch_id)
+diff --git a/lms/api/reservations.py b/lms/api/reservations.py
+index 29e5a9b..7b5421f 100644
+--- a/lms/api/reservations.py
++++ b/lms/api/reservations.py
+@@ -2,18 +2,20 @@
+ 
+ from __future__ import annotations
+ 
+-from typing import Annotated
++from collections.abc import Iterable
++from typing import Annotated, Any
+ 
+ import sqlalchemy as sa
+-from fastapi import APIRouter, Path, Query, Request
++from fastapi import APIRouter, Query, Request
+ from sqlalchemy.orm import Session
+ 
+-from lms.auth.deps import CurrentPrincipal, Principal, StaffOnly
++from lms.api.common import PathId, ensure_own_or_staff, now_of, settings_of
++from lms.auth.deps import CurrentPrincipal, StaffOnly
++from lms.auth.models import User
+ from lms.catalog.models import Book
+-from lms.core.clock import local_now
+ from lms.core.db import SessionDep
+ from lms.core.errors import Forbidden, NotFound, ValidationFailed
+-from lms.core.pagination import Page, PageDep, paginate
++from lms.core.pagination import Page, PageDep, PageParams, paginate
+ from lms.members.service import get_member_or_404
+ from lms.reservations import service
+ from lms.reservations.models import ACTIVE_STATUSES, Reservation
+@@ -27,43 +29,45 @@ from lms.reservations.schemas import (
+ 
+ router = APIRouter(tags=["reservations"])
+ 
+-ReservationId = Annotated[int, Path(ge=1)]
+-MemberId = Annotated[int, Path(ge=1)]
+-BookId = Annotated[int, Path(ge=1)]
++_WHAT = "reservations"
+ 
+ 
+-def _own_or_staff(principal: Principal, member_id: int) -> None:
+-    """LIB-AUTH-25: a member may only address their own reservations."""
+-    if principal.user.role == "member" and principal.user.member_id != member_id:
+-        raise Forbidden("Only your own reservations can be accessed")
++def _filtered(stmt: sa.Select[tuple[Reservation]], filters: Iterable[tuple[Any, Any]]) -> sa.Select[tuple[Reservation]]:
++    """Restrict ``stmt`` by every (column, value) pair whose value was given."""
++    for column, value in filters:
++        if value is not None:
++            stmt = stmt.where(column == value)
++    return stmt
+ 
+ 
+-def _page_out(db: Session, stmt: sa.Select[tuple[Reservation]], page) -> Page[ReservationOut]:  # noqa: ANN001
++def _page_out(db: Session, stmt: sa.Select[tuple[Reservation]], page: PageParams) -> Page[ReservationOut]:
+     return paginate(db, stmt, page, lambda r: reservation_out(r, service.queue_position(db, r)))
+ 
+ 
++def _resolve_member_id(user: User, body_member_id: int | None) -> int:
++    """Members reserve for themselves; staff name the member (LIB-RES-01)."""
++    if user.role == "member":
++        if body_member_id is not None:
++            raise ValidationFailed.single("member_id", "a member reserves for themselves and must not send member_id")
++        if user.member_id is None:
++            raise Forbidden("The user has no member record")
++        return user.member_id
++    if body_member_id is None:
++        raise ValidationFailed.single("member_id", "member_id is required")
++    return body_member_id
++
++
+ @router.post("/reservations", response_model=ReservationOut, status_code=201)
+ def create_reservation(
+     body: ReservationCreateIn, request: Request, db: SessionDep, principal: CurrentPrincipal
+ ) -> ReservationOut:
+     user = principal.user
+-    if user.role == "member":
+-        if body.member_id is not None:
+-            raise ValidationFailed.single("member_id", "a member reserves for themselves and must not send member_id")
+-        if user.member_id is None:
+-            raise Forbidden("The user has no member record")
+-        member_id = user.member_id
+-    else:
+-        if body.member_id is None:
+-            raise ValidationFailed.single("member_id", "member_id is required")
+-        member_id = body.member_id
+-    settings = request.app.state.settings
+-    now = local_now(settings.clock)
++    member_id = _resolve_member_id(user, body.member_id)
+     reservation = service.create_reservation(
+         db,
+-        now,
++        now_of(request),
+         user,
+-        settings.holidays,
++        settings_of(request).holidays,
+         member_id=member_id,
+         book_id=body.book_id,
+         pickup_branch_id=body.pickup_branch_id,
+@@ -81,35 +85,33 @@ def list_reservations(
+     pickup_branch_id: Annotated[int | None, Query()] = None,
+     status: Annotated[ReservationStatus | None, Query()] = None,
+ ) -> Page[ReservationOut]:
+-    stmt = sa.select(Reservation).order_by(Reservation.id)
+-    for column, value in (
+-        (Reservation.member_id, member_id),
+-        (Reservation.book_id, book_id),
+-        (Reservation.pickup_branch_id, pickup_branch_id),
+-        (Reservation.status, status),
+-    ):
+-        if value is not None:
+-            stmt = stmt.where(column == value)
++    stmt = _filtered(
++        sa.select(Reservation).order_by(Reservation.id),
++        (
++            (Reservation.member_id, member_id),
++            (Reservation.book_id, book_id),
++            (Reservation.pickup_branch_id, pickup_branch_id),
++            (Reservation.status, status),
++        ),
++    )
+     return _page_out(db, stmt, page)
+ 
+ 
+ @router.post("/reservations/process-expired", response_model=ExpiredOut)
+ def process_expired(request: Request, db: SessionDep, staff: StaffOnly) -> ExpiredOut:
+-    settings = request.app.state.settings
+-    now = local_now(settings.clock)
+-    return ExpiredOut(expired=service.process_expired(db, now, staff.user, settings.holidays))
++    return ExpiredOut(expired=service.process_expired(db, now_of(request), staff.user, settings_of(request).holidays))
+ 
+ 
+ @router.get("/reservations/{reservation_id}", response_model=ReservationOut)
+-def get_reservation(reservation_id: ReservationId, db: SessionDep, principal: CurrentPrincipal) -> ReservationOut:
++def get_reservation(reservation_id: PathId, db: SessionDep, principal: CurrentPrincipal) -> ReservationOut:
+     reservation = service.get_reservation_or_404(db, reservation_id)
+-    _own_or_staff(principal, reservation.member_id)
++    ensure_own_or_staff(principal, reservation.member_id, _WHAT)
+     return reservation_out(reservation, service.queue_position(db, reservation))
+ 
+ 
+ @router.get("/members/{member_id}/reservations", response_model=Page[ReservationOut])
+ def list_member_reservations(
+-    member_id: MemberId,
++    member_id: PathId,
+     db: SessionDep,
+     principal: CurrentPrincipal,
+     page: PageDep,
+@@ -118,20 +120,20 @@ def list_member_reservations(
+     status: Annotated[ReservationStatus | None, Query()] = None,
+ ) -> Page[ReservationOut]:
+     member = get_member_or_404(db, member_id)
+-    _own_or_staff(principal, member.id)
+-    stmt = sa.select(Reservation).where(Reservation.member_id == member.id).order_by(Reservation.id)
+-    for column, value in (
+-        (Reservation.book_id, book_id),
+-        (Reservation.pickup_branch_id, pickup_branch_id),
+-        (Reservation.status, status),
+-    ):
+-        if value is not None:
+-            stmt = stmt.where(column == value)
++    ensure_own_or_staff(principal, member.id, _WHAT)
++    stmt = _filtered(
++        sa.select(Reservation).where(Reservation.member_id == member.id).order_by(Reservation.id),
++        (
++            (Reservation.book_id, book_id),
++            (Reservation.pickup_branch_id, pickup_branch_id),
++            (Reservation.status, status),
++        ),
++    )
+     return _page_out(db, stmt, page)
+ 
+ 
+ @router.get("/books/{book_id}/reservations", response_model=Page[ReservationOut])
+-def list_book_reservations(book_id: BookId, db: SessionDep, _: StaffOnly, page: PageDep) -> Page[ReservationOut]:
++def list_book_reservations(book_id: PathId, db: SessionDep, _: StaffOnly, page: PageDep) -> Page[ReservationOut]:
+     if db.get(Book, book_id) is None:
+         raise NotFound(f"Book {book_id} does not exist", details={"resource": "book", "id": book_id})
+     stmt = (
+@@ -144,12 +146,11 @@ def list_book_reservations(book_id: BookId, db: SessionDep, _: StaffOnly, page:
+ 
+ @router.post("/reservations/{reservation_id}/cancel", response_model=ReservationOut)
+ def cancel_reservation(
+-    reservation_id: ReservationId, request: Request, db: SessionDep, principal: CurrentPrincipal
++    reservation_id: PathId, request: Request, db: SessionDep, principal: CurrentPrincipal
+ ) -> ReservationOut:
+-    settings = request.app.state.settings
+-    now = local_now(settings.clock)
++    now = now_of(request)
+     reservation = service.get_reservation_or_404(db, reservation_id)
+-    _own_or_staff(principal, reservation.member_id)
++    ensure_own_or_staff(principal, reservation.member_id, _WHAT)
+     reason = "member_request" if principal.user.role == "member" else "staff_request"
+-    service.cancel_reservation(db, now, principal.user, settings.holidays, reservation, reason)
++    service.cancel_reservation(db, now, principal.user, settings_of(request).holidays, reservation, reason)
+     return reservation_out(reservation, service.queue_position(db, reservation))
+diff --git a/lms/api/search.py b/lms/api/search.py
+index 229bc5a..87f4147 100644
+--- a/lms/api/search.py
++++ b/lms/api/search.py
+@@ -18,6 +18,10 @@ router = APIRouter(prefix="/search", tags=["search"])
+ MAX_Q_LENGTH = 200
+ 
+ 
++def _strip(value: str | None) -> str | None:
++    return value.strip() if value is not None else None
++
++
+ @router.get("/books", response_model=Page[SearchItemOut])
+ def search_books(
+     db: SessionDep,
+@@ -34,7 +38,7 @@ def search_books(
+     available_only: Annotated[bool, Query()] = False,
+     sort: Annotated[service.SortKey, Query()] = "relevance",
+ ) -> Page[SearchItemOut]:
+-    q = q.strip() if q is not None else None
++    q = _strip(q)
+     if q is not None and len(q) > MAX_Q_LENGTH:
+         raise ValidationFailed.single("q", f"q must be at most {MAX_Q_LENGTH} characters")
+     if year_from is not None and year_to is not None and year_from > year_to:
+@@ -43,12 +47,12 @@ def search_books(
+         db,
+         page,
+         q=q,
+-        author=author.strip() if author is not None else None,
+-        publisher=publisher.strip() if publisher is not None else None,
+-        language=language.strip() if language is not None else None,
++        author=_strip(author),
++        publisher=_strip(publisher),
++        language=_strip(language),
+         year_from=year_from,
+         year_to=year_to,
+-        classification_prefix=classification_prefix.strip() if classification_prefix is not None else None,
++        classification_prefix=_strip(classification_prefix),
+         branch_id=branch_id,
+         available_only=available_only,
+         sort=sort,
+diff --git a/lms/api/transfers.py b/lms/api/transfers.py
+index 7cc147f..73519f5 100644
+--- a/lms/api/transfers.py
++++ b/lms/api/transfers.py
+@@ -4,35 +4,30 @@ from __future__ import annotations
+ 
+ from typing import Annotated, Literal
+ 
+-from fastapi import APIRouter, Path, Query, Request
++from fastapi import APIRouter, Query, Request
+ 
++from lms.api.common import PathId, now_of, settings_of
+ from lms.auth.deps import StaffOnly
+ from lms.branches import transfers as service
+ from lms.branches.schemas import ReceivedOut, TransferCreateIn, TransferOut, transfer_out
+-from lms.core.clock import local_now
+ from lms.core.db import SessionDep
+ from lms.core.pagination import Page, PageDep, paginate
+ 
+ router = APIRouter(prefix="/transfers", tags=["transfers"])
+ 
+-TransferId = Annotated[int, Path(ge=1)]
+-
+ 
+ @router.post("", response_model=TransferOut, status_code=201)
+ def create_transfer(body: TransferCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> TransferOut:
+-    settings = request.app.state.settings
+-    now = local_now(settings.clock)
+     transfer = service.relocate(
+-        db, now, staff.user, settings.holidays, copy_id=body.copy_id, to_branch_id=body.to_branch_id
++        db, now_of(request), staff.user, settings_of(request).holidays,
++        copy_id=body.copy_id, to_branch_id=body.to_branch_id,
+     )
+     return transfer_out(transfer)
+ 
+ 
+ @router.post("/process-arrivals", response_model=ReceivedOut)
+ def process_arrivals(request: Request, db: SessionDep, staff: StaffOnly) -> ReceivedOut:
+-    settings = request.app.state.settings
+-    now = local_now(settings.clock)
+-    return ReceivedOut(received=service.process_arrivals(db, now, staff.user, settings.holidays))
++    return ReceivedOut(received=service.process_arrivals(db, now_of(request), staff.user, settings_of(request).holidays))
+ 
+ 
+ @router.get("", response_model=Page[TransferOut])
+@@ -53,5 +48,5 @@ def list_transfers(
+ 
+ 
+ @router.get("/{transfer_id}", response_model=TransferOut)
+-def get_transfer(transfer_id: TransferId, db: SessionDep, _: StaffOnly) -> TransferOut:
++def get_transfer(transfer_id: PathId, db: SessionDep, _: StaffOnly) -> TransferOut:
+     return transfer_out(service.get_transfer_or_404(db, transfer_id))
+diff --git a/lms/api/users.py b/lms/api/users.py
+index 0c54dd5..66d29d1 100644
+--- a/lms/api/users.py
++++ b/lms/api/users.py
+@@ -5,13 +5,13 @@ from __future__ import annotations
+ from typing import Annotated
+ 
+ import sqlalchemy as sa
+-from fastapi import APIRouter, Path, Query, Request, Response
++from fastapi import APIRouter, Query, Request, Response
+ 
++from lms.api.common import PathId, changed_fields, now_of, search_needle
+ from lms.auth import service
+ from lms.auth.deps import AdminOnly, CurrentPrincipal
+ from lms.auth.models import User
+ from lms.auth.schemas import ResetPasswordIn, Role, UserCreateIn, UserOut, UserPatchIn, user_out
+-from lms.core.clock import local_now
+ from lms.core.db import SessionDep
+ from lms.core.errors import Forbidden
+ from lms.core.pagination import Page, PageDep, paginate, paginate_sequence
+@@ -19,13 +19,10 @@ from lms.core.text import normalize
+ 
+ router = APIRouter(prefix="/users", tags=["users"])
+ 
+-UserId = Annotated[int, Path(ge=1)]
+-
+ 
+ @router.post("", response_model=UserOut, status_code=201)
+ def create_user(body: UserCreateIn, request: Request, db: SessionDep, admin: AdminOnly) -> UserOut:
+-    now = local_now(request.app.state.settings.clock)
+-    user = service.create_user(db, now, admin.user, body.email, body.full_name, body.role, body.password)
++    user = service.create_user(db, now_of(request), admin.user, body.email, body.full_name, body.role, body.password)
+     return user_out(user)
+ 
+ 
+@@ -43,7 +40,7 @@ def list_users(
+         stmt = stmt.where(User.role == role)
+     if is_active is not None:
+         stmt = stmt.where(User.is_active == is_active)
+-    needle = normalize(q.strip()) if q is not None else ""
++    needle = search_needle(q)
+     if not needle:
+         return paginate(db, stmt, page, user_out)
+     # Case-insensitive matching follows LIB-COM-30, which SQLite cannot do for Turkish letters.
+@@ -56,7 +53,7 @@ def list_users(
+ 
+ 
+ @router.get("/{user_id}", response_model=UserOut)
+-def get_user(user_id: UserId, db: SessionDep, principal: CurrentPrincipal) -> UserOut:
++def get_user(user_id: PathId, db: SessionDep, principal: CurrentPrincipal) -> UserOut:
+     # For non-admins the ownership check comes before the existence check (LIB-AUTH-19).
+     if principal.user.role != "admin" and user_id != principal.user.id:
+         raise Forbidden("Only your own user record can be read")
+@@ -64,16 +61,15 @@ def get_user(user_id: UserId, db: SessionDep, principal: CurrentPrincipal) -> Us
+ 
+ 
+ @router.patch("/{user_id}", response_model=UserOut)
+-def update_user(user_id: UserId, body: UserPatchIn, request: Request, db: SessionDep, admin: AdminOnly) -> UserOut:
+-    now = local_now(request.app.state.settings.clock)
++def update_user(user_id: PathId, body: UserPatchIn, request: Request, db: SessionDep, admin: AdminOnly) -> UserOut:
++    now = now_of(request)
+     user = service.get_user_or_404(db, user_id)
+-    fields = {name: getattr(body, name) for name in body.model_fields_set}
+-    return user_out(service.update_user(db, now, admin.user, user, fields))
++    return user_out(service.update_user(db, now, admin.user, user, changed_fields(body)))
+ 
+ 
+ @router.post("/{user_id}/reset-password", status_code=204)
+-def reset_password(user_id: UserId, body: ResetPasswordIn, request: Request, db: SessionDep, admin: AdminOnly) -> Response:
+-    now = local_now(request.app.state.settings.clock)
++def reset_password(user_id: PathId, body: ResetPasswordIn, request: Request, db: SessionDep, admin: AdminOnly) -> Response:
++    now = now_of(request)
+     user = service.get_user_or_404(db, user_id)
+     service.reset_password(db, now, admin.user, user, body.new_password)
+     return Response(status_code=204)

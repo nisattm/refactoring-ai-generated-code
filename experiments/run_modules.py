@@ -80,10 +80,14 @@ class SingleHooks(Hooks):
 class IterativeHooks(Hooks):
     """Iterative in module mode (K10, K11): one new session per module attempt and the rules of W4/W5 inside it:
     at most 4 calls and 3 rounds that change the module; after every such round the module's feedback tests (the
-    stopper's scope) and the acceptance rule against the best version of this attempt (the module's start, or the
-    best round so far); a rejected round goes back to that version and the next prompt gets the fixed sentence and
-    the W2 feedback; stop when 3 rounds changed code, after 4 calls, or when a later call wrote REFACTORING_DONE and
-    left no regression. The module ends on its best version; the stopper then checks it like any other module."""
+    stopper's scope). A round is accepted by the stopper's rule (``stopper_verdict``: tests, API, measurable metrics),
+    not by the metrics: decision of 30 November after pilot-im01, where 11 rounds were rejected only because S03 rose,
+    and Single and Multi-Agent have no metric gate inside a module. The Week 5 rule is still computed and recorded
+    (``metric_rule``), it decides nothing; the success rule (D17-D21) is applied once, at the end, as for the other
+    approaches. A rejected round goes back to the last accepted version (the module's start, or the last accepted
+    round) and the next prompt gets the fixed sentence and the W2 feedback; stop when 3 rounds changed code, after 4
+    calls, or when a later call wrote REFACTORING_DONE and left no regression. The module ends on its last accepted
+    version; the stopper then checks it like any other module."""
 
     def module_call(self, run, module):
         paths, prefix = module["paths"], f"modules/m{module['no']:02d}/a{module['attempt']}"
@@ -118,15 +122,18 @@ class IterativeHooks(Hooks):
                 if facts["status"] == "invalid":
                     return {"status": "error", "invalid": facts["problems"] or ["measurement invalid"], "calls": calls,
                             "detail": {"rounds": rounds}}
-                accepted, regression = facts["round_accepted"] is True, bool(facts["regressions"])
+                verdict = stopper_verdict(facts)
+                accepted, regression = not verdict, bool(facts["regressions"])
                 repeats = [folder / f"repeat{i}" / "tests.csv" for i in (1, 2) if (folder / f"repeat{i}" / "tests.csv").is_file()]
                 tests_csv = folder / "tests" / "tests.csv"
                 feedback = run.toolkit.format_feedback(Path(module["tests_before"]), tests_csv, repeats,
                                                        folder / "tests") if tests_csv.is_file() else ""
                 (folder / "feedback.txt").write_text(feedback, encoding="utf-8")
                 rounds.append({"round": n, "call": call["number"], "tag": tag, "accepted": accepted,
-                               "regressions": facts["regressions"],
-                               "reasons": facts["accept_reasons"], "folder": facts["folder"],
+                               "regressions": facts["regressions"], "reasons": verdict,
+                               "metric_rule": {"accepted": facts["round_accepted"],   # recorded only (30 November)
+                                               "reasons": facts["accept_reasons"]},
+                               "folder": facts["folder"],
                                "feedback_lines": len(feedback.splitlines())})
                 if accepted:
                     best_commit, best_round, best_analysis = commit, n, folder / "analysis"

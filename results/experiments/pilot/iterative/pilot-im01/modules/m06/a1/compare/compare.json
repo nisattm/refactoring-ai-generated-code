@@ -1,0 +1,344 @@
+{
+  "after": {
+    "analyzer_sha": "ab39f5516a6aa766201ea2fcb27a151cc47f1a81",
+    "code_content_hash": "f570cb8c8673b1bb7dfea6422d6f6179cda8245eaef077b98060d84258759386",
+    "code_sha": "c8f5a2fc2ee8e4fb8e3b461e5a31ee61b88f4591",
+    "image_id": "sha256:952feefa2878bab27b68d5531ad6bb1a4d4c594907951ebeacff8e397507541b",
+    "label": "pilot-im01-modules-m06-a1",
+    "schema_version": "1.0",
+    "tool_versions": {
+      "code-quality-analyzer": "0.2.3",
+      "complexipy": "8.3.0",
+      "jscpd": "jscpd 5.4.2",
+      "pylint": "4.1.3",
+      "python": "3.14.10",
+      "radon": "6.0.1",
+      "ruff": "0.17.3",
+      "vulture": "2.16"
+    }
+  },
+  "before": {
+    "analyzer_sha": "6e5ba22995dd857755c921080835d3bbf3a0a70c",
+    "code_content_hash": "ef1c8f40ecd5b27bb1480ea1f6f4cad16e77dbaf18206c724f726b7b3369a3d1",
+    "code_sha": "ce03f5420a2da697772c0441607f35a94d75c8f8",
+    "image_id": "sha256:213b052362ead0d70857b04c1380229671a50053a53a18a4ccf56028cd267128",
+    "label": "pilot-ce03f54-v2",
+    "schema_version": "1.0",
+    "tool_versions": {
+      "code-quality-analyzer": "0.2.3",
+      "complexipy": "8.3.0",
+      "jscpd": "jscpd 5.4.2",
+      "pylint": "4.1.3",
+      "python": "3.14.10",
+      "radon": "6.0.1",
+      "ruff": "0.17.3",
+      "vulture": "2.16"
+    }
+  },
+  "change_size": {
+    "files_added": 11,
+    "files_changed": 29,
+    "files_removed": 0,
+    "lines_added": 1481,
+    "lines_removed": 1123
+  },
+  "compare_version": "1.0",
+  "invalid": [],
+  "inventory": {
+    "added": [
+      "class QueryParams",
+      "class _Period",
+      "function QueryParams.__init__",
+      "function QueryParams._problem",
+      "function QueryParams.check",
+      "function QueryParams.date",
+      "function QueryParams.integer",
+      "function _Period.__init__",
+      "function _Period.at_in",
+      "function _Period.date_in",
+      "function _allocate_to_open_fees",
+      "function _amounts",
+      "function _assign_available_copies",
+      "function _author_out",
+      "function _date_text",
+      "function _datetime_text",
+      "function _ensure_reservable",
+      "function _filtered",
+      "function _find_references",
+      "function _has_available_copy_at",
+      "function _has_lendable_copy",
+      "function _has_open_loan_of_book",
+      "function _inventory_sort_key",
+      "function _kind_label",
+      "function _loan_page",
+      "function _member_counts",
+      "function _notifies_member",
+      "function _open_fees_stmt",
+      "function _open_loans",
+      "function _overdue_item",
+      "function _publisher_out",
+      "function _reservation_counts",
+      "function _resolve_member_id",
+      "function _return_to_home_branch",
+      "function _send_loan_reminders",
+      "function _send_to_pickup_branch",
+      "function _strip",
+      "function _tl",
+      "function active_reservation_for_book",
+      "function changed_fields",
+      "function due_reminder_message",
+      "function emit",
+      "function ensure_own_or_staff",
+      "function expire",
+      "function fee_created_message",
+      "function fee_waived_message",
+      "function first_waiting",
+      "function held_copy",
+      "function is_stale",
+      "function loan_message",
+      "function member_has_active_reservation",
+      "function membership_renewed_message",
+      "function now_of",
+      "function overdue_notice_message",
+      "function parse_date_param",
+      "function payment_received_message",
+      "function queue_order",
+      "function ready_reservation_for_copy",
+      "function reservation_message",
+      "function search_needle",
+      "function settings_of",
+      "function today_of"
+    ],
+    "added_by_id": 85,
+    "added_by_name": 62,
+    "removed": [
+      "class _Params",
+      "function _Params.__init__",
+      "function _Params.check",
+      "function _Params.date",
+      "function _Params.integer",
+      "function _bounds",
+      "function _due_before",
+      "function _emit",
+      "function _expire",
+      "function _first_waiting",
+      "function _held_copy",
+      "function _is_stale",
+      "function _now",
+      "function _own_or_staff",
+      "function _queue_order",
+      "function _required_date",
+      "function _settings",
+      "function _today",
+      "function monthly_summary.<locals>.at_in_month",
+      "function monthly_summary.<locals>.in_month"
+    ],
+    "removed_by_id": 47,
+    "removed_by_name": 20,
+    "removed_share_pct": 3.8835,
+    "units_after": 557,
+    "units_before": 515
+  },
+  "openapi": {
+    "after_hash": "c2ea3e0693e351b8deacb53179390b056892c2a084920cf12d1791f79df7739d",
+    "before_hash": "c2ea3e0693e351b8deacb53179390b056892c2a084920cf12d1791f79df7739d",
+    "changed": false,
+    "checked": true,
+    "error": null
+  },
+  "previous_best": null,
+  "primary": {
+    "duplication_pct": {
+      "after": 0.5023,
+      "before": 0.809,
+      "delta": -0.3067,
+      "direction": "lower",
+      "status": "improved",
+      "threshold": 0.05
+    },
+    "mean_cc": {
+      "after": 2.4896,
+      "before": 2.6795,
+      "delta": -0.1899,
+      "direction": "lower",
+      "status": "improved",
+      "threshold": 0.01
+    },
+    "mean_cognitive": {
+      "after": 1.6421,
+      "before": 1.8578,
+      "delta": -0.2157,
+      "direction": "lower",
+      "status": "improved",
+      "threshold": 0.01
+    },
+    "mi_weighted": {
+      "after": 49.9409,
+      "before": 45.8653,
+      "delta": 4.0756,
+      "direction": "higher",
+      "status": "improved",
+      "threshold": 0.1
+    },
+    "smell_count": {
+      "after": 82,
+      "before": 83,
+      "delta": -1.0,
+      "direction": "lower",
+      "status": "improved",
+      "threshold": 1.0
+    }
+  },
+  "primary_vs_previous_best": null,
+  "round_accepted": {
+    "criteria": [
+      {
+        "detail": "all primary metrics measured",
+        "name": "valid",
+        "ok": true
+      },
+      {
+        "detail": "no regression",
+        "name": "tests",
+        "ok": true
+      },
+      {
+        "detail": "none worse",
+        "name": "primary metrics not worse than the previous best",
+        "ok": true
+      },
+      {
+        "detail": "OpenAPI schema unchanged",
+        "name": "openapi",
+        "ok": true
+      }
+    ],
+    "reasons": [],
+    "value": true
+  },
+  "run_successful": {
+    "criteria": [
+      {
+        "detail": "all primary metrics measured",
+        "name": "valid",
+        "ok": true
+      },
+      {
+        "detail": "no regression",
+        "name": "tests",
+        "ok": true
+      },
+      {
+        "detail": "none worse",
+        "name": "no primary metric worse",
+        "ok": true
+      },
+      {
+        "detail": "improved: mean_cc, mean_cognitive, mi_weighted, duplication_pct, smell_count",
+        "name": "at least one primary metric improved",
+        "ok": true
+      },
+      {
+        "detail": "OpenAPI schema unchanged",
+        "name": "openapi",
+        "ok": true
+      }
+    ],
+    "reasons": [],
+    "value": true
+  },
+  "sloc": {
+    "after": 6644,
+    "before": 6449,
+    "drop_pct": -3.0237,
+    "warning": false,
+    "warning_above_pct": 15.0
+  },
+  "smell_counts": {
+    "S01": {
+      "after": 11,
+      "before": 15
+    },
+    "S02": {
+      "after": 0,
+      "before": 0
+    },
+    "S03": {
+      "after": 42,
+      "before": 39
+    },
+    "S07": {
+      "after": 3,
+      "before": 3
+    },
+    "S09": {
+      "after": 1,
+      "before": 1
+    },
+    "S10": {
+      "after": 0,
+      "before": 0
+    },
+    "S11": {
+      "after": 8,
+      "before": 8
+    },
+    "S18": {
+      "after": 1,
+      "before": 1
+    },
+    "S19": {
+      "after": 0,
+      "before": 0
+    },
+    "S20": {
+      "after": 0,
+      "before": 0
+    },
+    "S21": {
+      "after": 0,
+      "before": 0
+    },
+    "S22": {
+      "after": 0,
+      "before": 0
+    },
+    "S23": {
+      "after": 16,
+      "before": 16
+    }
+  },
+  "status": "ok",
+  "tests": {
+    "excluded_flaky": [],
+    "lost_cases": [],
+    "new_passing": [],
+    "recovered_in_repeat": [],
+    "regression_count": 0,
+    "regressions": [],
+    "regressions_by_module": {},
+    "regressions_by_type": {},
+    "regressions_confirmed": 0,
+    "regressions_unconfirmed": 0,
+    "repetitions_given": 0,
+    "sets": {
+      "feedback": {
+        "after_passed": 186,
+        "baseline_failing": 0,
+        "baseline_failing_still": 0,
+        "before_passed": 186,
+        "lost": 0,
+        "new_cases": 0,
+        "new_passing": 0,
+        "regressions": 0
+      }
+    },
+    "sets_compared": [
+      "feedback"
+    ],
+    "sets_not_run": []
+  },
+  "warnings": [
+    "Docker image IDs differ between before and after"
+  ]
+}

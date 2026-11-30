@@ -437,6 +437,24 @@ def test_iterative_rejected_round_goes_back_and_gets_the_feedback(tmp_path, monk
     assert "modules-m05-a1-r2" in toolkit.scopes[1]["label"]
 
 
+def test_iterative_round_with_a_worse_metric_is_kept_when_tests_and_api_hold(tmp_path, monkeypatch):
+    # 30 November (pilot-im01): a round is accepted by the stopper's rule, not by the metrics; the Week 5 rule is
+    # still recorded as metric_rule
+    smellier = {"lms/loans/service.py": "def fee(days):\n    return 2 * days\n",
+                "lms/loans/quality.json": quality(mean_cc=2.5, smell_count=110)}
+    calls = [{"write": smellier}, DONE, {"write": BETTER_CORE}, DONE]
+    project, _, code, rec = start(tmp_path, monkeypatch, calls, approach="iterative", run_id="i3")
+    loans = rec["modules"][0]
+    (r1,) = loans["attempts"][0]["rounds"]
+    assert r1["accepted"] is True and r1["reasons"] == [] and loans["result"] == "passed" and code == 0
+    assert r1["metric_rule"] == {"accepted": False, "reasons": ["fake: rejected"]}     # smell count 100 -> 110
+    second = support.fake_args(tmp_path, 2)
+    assert second[second.index("-p") + 1].startswith(common.ACCEPTED_TEXT)
+    kept = support.run_git(project["repo"], "show", "exp/iterative/i3/m05-a1:dataset/lms/generated/lms/loans/service.py")
+    assert "2 * days" in kept                                              # the module kept the round's change
+    assert rec["outcome"] != "success"            # the success rule at the end still sees the worse smell count
+
+
 def test_iterative_module_prompts_are_neutral():
     import test_prompts
     for name in ("iterative-module-round-1.md", "iterative-module-round-n.md", "single-module.md"):

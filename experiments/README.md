@@ -129,9 +129,11 @@ Every module's test subset is copied from the run's protected copy of the tests 
 `test_command` (Multi-Agent: the same feedback command; write `tests_dir` as `tests` and `tests_before` into its
 config, `feedback_tests.py` reads `tests_before`) and `state_dir`. Single: one call per attempt
 (`prompts/single-module.md`). Iterative (K10): one new session per attempt with the rules of W4/W5 inside it (at most
-4 calls and 3 rounds that change the module; every round measured with the module's feedback tests against the best
-version of the attempt, a rejected round reverted with the W2 feedback; `prompts/iterative-module-round-1.md`,
-`-round-n.md`; tags `m<no>-a<k>-r<n>`); the module ends on its best version and the stopper checks it.
+4 calls and 3 rounds that change the module; every round measured with the module's feedback tests and accepted by
+the stopper's rule (tests, API, measurable metrics), not by the metrics (decision of 30 November after pilot-im01;
+the Week 5 rule is recorded as `metric_rule` and decides nothing); a rejected round reverted to the last accepted
+version with the W2 feedback; `prompts/iterative-module-round-1.md`, `-round-n.md`; tags `m<no>-a<k>-r<n>`); the
+module ends on its last accepted version and the stopper checks it.
 Multi-Agent provides `MODULE_HOOKS` in `run_multiagent.py`.
 
 ## Dashboard
