@@ -243,6 +243,73 @@ def test_crashed_run_is_resumed_with_the_same_attempt_number(tmp_path, monkeypat
     assert "resumed by hand" not in json.dumps(rec["events"])
 
 
+def crash_then_resume(tmp_path, monkeypatch, approach, run_id, calls, crash_at, project=None, hooks=lambda: None):
+    """The crash_at-th measurement crashes; then ``--resume-run``. Returns the project, the final run.json and the
+    tags the run left in the repo."""
+    project = project or make_modules_project(tmp_path)
+    support.scenario(monkeypatch, tmp_path, calls)
+    try:
+        run_modules.main(["--approach", approach, *support.argv(project, run_id)], CrashingToolkit(crash_at), hooks())
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("the measurement did not crash")
+    out = tmp_path / "out" / approach / run_id
+    assert json.loads((out / "run.json").read_text())["status"] == "running"
+    code = run_modules.main(["--approach", approach, *support.argv(project, run_id, "--resume-run")],
+                            ScopedToolkit(), hooks())
+    rec = json.loads((out / "run.json").read_text())
+    assert code == 0 and rec["outcome"] == "success", rec.get("reasons")
+    tags = support.run_git(project["repo"], "tag", "--list", f"exp/{approach}/{run_id}/*").split()
+    return project, rec, sorted(tags)
+
+
+def test_iterative_crash_after_a_measured_round_removes_the_round_tags_of_that_attempt_only(tmp_path, monkeypatch):
+    # Fatima's finding: the round tag "m01-a1-r1" is set before its measurement too, and tag_code refuses an existing tag
+    calls = [{"write": BETTER_LOANS}, DONE, {"write": BETTER_CORE}, DONE,          # Loans; Core: round 1, stopper crashes
+             {"write": BETTER_CORE}, DONE]                                         # Core again, attempt 1
+    _, rec, tags = crash_then_resume(tmp_path, monkeypatch, "iterative", "i9", calls, crash_at=4)
+    crash = rec["resumed_after_crash"][0]
+    assert crash["module"] == 1 and crash["attempt"] == 1 and crash["discarded_calls"] == [3, 4]
+    assert sorted(crash["tags_removed"]) == ["exp/iterative/i9/m01-a1", "exp/iterative/i9/m01-a1-r1"]
+    assert tags == ["exp/iterative/i9/final", "exp/iterative/i9/m01-a1", "exp/iterative/i9/m01-a1-r1",
+                    "exp/iterative/i9/m05-a1", "exp/iterative/i9/m05-a1-r1"]    # set again; Loans' tags were left alone
+    assert [m["result"] for m in rec["modules"]] == ["passed", "passed"]
+    assert rec["modules"][1]["attempts"][0]["rounds"][0]["tag"] == "exp/iterative/i9/m01-a1-r1"
+
+
+def test_iterative_crash_in_the_second_round_removes_both_round_tags(tmp_path, monkeypatch):
+    # two rounds changed code (r1, r2) when the measurement of r2 crashed: no attempt tag exists yet
+    more = {"write": {"lms/loans/service.py": "def fee(days):\n    return days + days\n",
+                      "lms/loans/quality.json": quality(mean_cc=2.0)}}
+    calls = [{"write": BETTER_LOANS}, more, {"write": BETTER_LOANS}, DONE, {"write": BETTER_CORE}, DONE]
+    _, rec, tags = crash_then_resume(tmp_path, monkeypatch, "iterative", "i8", calls, crash_at=2)
+    assert sorted(rec["resumed_after_crash"][0]["tags_removed"]) == ["exp/iterative/i8/m05-a1-r1",
+                                                                      "exp/iterative/i8/m05-a1-r2"]
+    assert "exp/iterative/i8/m05-a1-r1" in tags and "exp/iterative/i8/m05-a1-r2" not in tags
+
+
+def test_the_attempt_number_prefix_does_not_catch_the_tags_of_another_attempt(tmp_path, monkeypatch):
+    # "m05-a1-r*" must not match "m05-a10-r1" (nor "m15-a1-r1"): only the unfinished attempt's tags are removed
+    project = make_modules_project(tmp_path)
+    for name in ("m05-a10-r1", "m05-a10", "m15-a1-r1", "m05-a1x"):
+        support.run_git(project["repo"], "tag", f"exp/iterative/i7/{name}")
+    calls = [{"write": BETTER_LOANS}, DONE, {"write": BETTER_LOANS}, DONE, {"write": BETTER_CORE}, DONE]
+    _, rec, tags = crash_then_resume(tmp_path, monkeypatch, "iterative", "i7", calls, crash_at=2, project=project)
+    assert sorted(rec["resumed_after_crash"][0]["tags_removed"]) == ["exp/iterative/i7/m05-a1",
+                                                                      "exp/iterative/i7/m05-a1-r1"]
+    for name in ("m05-a10-r1", "m05-a10", "m15-a1-r1", "m05-a1x"):
+        assert f"exp/iterative/i7/{name}" in tags
+
+
+def test_single_crash_in_the_second_module_keeps_the_tag_of_the_first(tmp_path, monkeypatch):
+    calls = [{"write": BETTER_LOANS}, {"write": BETTER_CORE}, {"write": BETTER_CORE}]
+    _, rec, tags = crash_then_resume(tmp_path, monkeypatch, "single", "s9", calls, crash_at=2)
+    crash = rec["resumed_after_crash"][0]
+    assert crash["module"] == 1 and crash["discarded_calls"] == [2] and crash["tags_removed"] == ["exp/single/s9/m01-a1"]
+    assert tags == ["exp/single/s9/final", "exp/single/s9/m01-a1", "exp/single/s9/m05-a1"]    # no round tags to remove
+
+
 def test_resume_refuses_a_run_whose_engine_is_still_alive_and_leaves_run_json_alone(tmp_path, monkeypatch, capsys):
     project, out = crashed_run(tmp_path, monkeypatch)
     before = (out / "run.json").read_text()

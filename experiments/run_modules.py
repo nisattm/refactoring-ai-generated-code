@@ -448,8 +448,9 @@ def crash_facts(run: Run, record: dict, state: dict) -> dict:
 
 def drop_unfinished_attempt(run: Run) -> dict:
     """The attempt a crash cut off runs again under the same number, so what it left is removed: its entry and round
-    in run.json (when the crash came after they were saved), its tag (set before the measurement starts, and
-    ``tag_code`` refuses an existing one) and its measurement folder. The tags of finished attempts stay."""
+    in run.json (when the crash came after they were saved), its tags (set before the measurement starts, and
+    ``tag_code`` refuses an existing one: the attempt's own tag and, in Iterative, the tags of its rounds) and its
+    measurement folder. The tags of finished attempts and of other modules stay."""
     no, attempt = run.state["current"], run.state["attempt"]
     dropped = {"tags_removed": [], "folders_removed": []}
     if no is None:
@@ -459,9 +460,10 @@ def drop_unfinished_attempt(run: Run) -> dict:
             entry["attempts"] = [a for a in entry["attempts"] if a["attempt"] != attempt]
     run.record["rounds"] = [r for r in run.record["rounds"] if (r.get("module"), r.get("attempt")) != (no, attempt)]
     tag = f"exp/{run.approach}/{run.args.run_id}/m{no:02d}-a{attempt}"
-    if common.git(["tag", "-l", tag], run.repo):
-        common.git(["tag", "-d", tag], run.repo)
-        dropped["tags_removed"].append(tag)
+    # the attempt's own tag and its round tags ("-r1", "-r2" ...); "m14-a1-r*" does not match "m14-a10-r1"
+    for name in common.git(["tag", "-l", tag, f"{tag}-r*"], run.repo).split():
+        common.git(["tag", "-d", name], run.repo)
+        dropped["tags_removed"].append(name)
     folder = run.out / "modules" / f"m{no:02d}" / f"a{attempt}"
     if folder.exists():
         shutil.rmtree(folder)
