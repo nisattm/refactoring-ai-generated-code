@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+from collections.abc import Iterable
 from typing import Any
 
 import sqlalchemy as sa
@@ -10,8 +11,8 @@ from sqlalchemy.orm import Session
 
 from lms.audit.exchange_schemas import FORMAT_VERSION
 from lms.audit.service import record
-from lms.catalog.models import Author, Book, BookAuthor, Copy, Publisher
 from lms.branches.models import Branch
+from lms.catalog.models import Author, Book, BookAuthor, Copy, Publisher
 from lms.core.money import format_amount
 from lms.loans.models import Loan
 from lms.members.models import Member
@@ -59,14 +60,19 @@ def _publishers(db: Session) -> list[dict[str, Any]]:
     return [{"id": p.id, "name": p.name} for p in db.scalars(sa.select(Publisher).order_by(Publisher.id))]
 
 
+def _group_by_book(rows: Iterable[tuple[int, Any]]) -> dict[int, list[Any]]:
+    grouped: dict[int, list[Any]] = {}
+    for book_id, value in rows:
+        grouped.setdefault(book_id, []).append(value)
+    return grouped
+
+
 def _author_ids(db: Session) -> dict[int, list[int]]:
-    result: dict[int, list[int]] = {}
-    rows = db.execute(
-        sa.select(BookAuthor.book_id, BookAuthor.author_id).order_by(BookAuthor.book_id, BookAuthor.position)
+    return _group_by_book(
+        db.execute(
+            sa.select(BookAuthor.book_id, BookAuthor.author_id).order_by(BookAuthor.book_id, BookAuthor.position)
+        )
     )
-    for book_id, author_id in rows:
-        result.setdefault(book_id, []).append(author_id)
-    return result
 
 
 def _books(db: Session) -> list[dict[str, Any]]:
@@ -155,14 +161,13 @@ def build_document(db: Session) -> dict[str, Any]:
 
 
 def _csv_books(db: Session) -> list[dict[str, Any]]:
-    names: dict[int, list[str]] = {}
-    rows = db.execute(
-        sa.select(BookAuthor.book_id, Author.name)
-        .join(Author, Author.id == BookAuthor.author_id)
-        .order_by(BookAuthor.book_id, BookAuthor.position)
+    names = _group_by_book(
+        db.execute(
+            sa.select(BookAuthor.book_id, Author.name)
+            .join(Author, Author.id == BookAuthor.author_id)
+            .order_by(BookAuthor.book_id, BookAuthor.position)
+        )
     )
-    for book_id, name in rows:
-        names.setdefault(book_id, []).append(name)
     publishers = {p.id: p.name for p in db.scalars(sa.select(Publisher))}
     return [
         {**row, "authors": "; ".join(names.get(row["id"], [])), "publisher": publishers[row["publisher_id"]]}

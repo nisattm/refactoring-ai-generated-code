@@ -6,6 +6,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Query
 
+from lms.api.common import strip_or_none
 from lms.auth.deps import AnyUser
 from lms.core.db import SessionDep
 from lms.core.errors import ValidationFailed
@@ -34,7 +35,7 @@ def search_books(
     available_only: Annotated[bool, Query()] = False,
     sort: Annotated[service.SortKey, Query()] = "relevance",
 ) -> Page[SearchItemOut]:
-    q = q.strip() if q is not None else None
+    q = strip_or_none(q)
     if q is not None and len(q) > MAX_Q_LENGTH:
         raise ValidationFailed.single("q", f"q must be at most {MAX_Q_LENGTH} characters")
     if year_from is not None and year_to is not None and year_from > year_to:
@@ -43,12 +44,12 @@ def search_books(
         db,
         page,
         q=q,
-        author=author.strip() if author is not None else None,
-        publisher=publisher.strip() if publisher is not None else None,
-        language=language.strip() if language is not None else None,
+        author=strip_or_none(author),
+        publisher=strip_or_none(publisher),
+        language=strip_or_none(language),
         year_from=year_from,
         year_to=year_to,
-        classification_prefix=classification_prefix.strip() if classification_prefix is not None else None,
+        classification_prefix=strip_or_none(classification_prefix),
         branch_id=branch_id,
         available_only=available_only,
         sort=sort,
