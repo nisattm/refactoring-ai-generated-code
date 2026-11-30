@@ -24,13 +24,33 @@ from lms.api import (
     transfers,
     users,
 )
+from lms.api.common import today_of
 from lms.api.errors import register_error_handlers
 from lms.auth.bootstrap import ensure_bootstrap_admin
-from lms.core.clock import today
 from lms.core.db import create_schema, get_engine
 from lms.core.settings import Settings
 
 API_PREFIX = "/api/v1"
+
+# Registration order determines route matching order (e.g. "/members/me" before "/members/{member_id}").
+_ROUTER_MODULES = (
+    calendar,
+    auth,
+    users,
+    branches,
+    members,
+    catalog,
+    loans,
+    reservations,
+    fines,
+    transfers,
+    notifications,
+    search,
+    reports,
+    purchasing,
+    audit,
+    dataexchange,
+)
 
 
 class HealthOut(BaseModel):
@@ -55,24 +75,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/health", response_model=HealthOut, tags=["health"])
     def health(request: Request) -> HealthOut:
-        return HealthOut(status="ok", today=today(request.app.state.settings.clock).isoformat())
+        return HealthOut(status="ok", today=today_of(request).isoformat())
 
     api = APIRouter(prefix=API_PREFIX)
-    api.include_router(calendar.router)
-    api.include_router(auth.router)
-    api.include_router(users.router)
-    api.include_router(branches.router)
-    api.include_router(members.router)
-    api.include_router(catalog.router)
-    api.include_router(loans.router)
-    api.include_router(reservations.router)
-    api.include_router(fines.router)
-    api.include_router(transfers.router)
-    api.include_router(notifications.router)
-    api.include_router(search.router)
-    api.include_router(reports.router)
-    api.include_router(purchasing.router)
-    api.include_router(audit.router)
-    api.include_router(dataexchange.router)
+    for module in _ROUTER_MODULES:
+        api.include_router(module.router)
     app.include_router(api)
     return app
