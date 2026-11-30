@@ -1,4 +1,9 @@
-"""Module 1: Core. Calendar, clock, money, errors, pagination and database plumbing."""
+"""Module 1: Core. Calendar, clock, money, errors, pagination and database plumbing.
+
+This package re-exports the calendar, clock, holiday and settings API. The other parts
+(``db``, ``errors``, ``money``, ``pagination``, ``schemas``, ``text``, ``timeutil``) are imported
+from their own submodules.
+"""
 
 from lms.core.calendar import (
     add_working_days,
