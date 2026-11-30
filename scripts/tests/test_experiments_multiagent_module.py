@@ -26,7 +26,8 @@ sys.path.insert(0, str(REPO / "experiments"))
 import run_modules  # noqa: E402
 import run_multiagent as ma  # noqa: E402
 import test_prompts  # noqa: E402  (the sentences and the forbidden words of every prompt)
-from test_experiments_modules import BETTER_CORE, BETTER_LOANS, ScopedToolkit, make_modules_project  # noqa: E402
+from test_experiments_modules import (BETTER_CORE, BETTER_LOANS, ScopedToolkit, crash_then_resume,  # noqa: E402
+                                      make_modules_project)
 
 PROMPTS = REPO / "experiments" / "prompts" / "multiagent-module"
 FAKE_FEEDBACK = FIXTURES / "fake_module_feedback_tests.py"
@@ -294,6 +295,19 @@ def test_a_limit_cut_in_a_module_starts_it_again(tmp_path, monkeypatch):
     assert [c["kind"] for c in rec["calls"]].count("analyzer-prep") == 1             # the findings are kept
     folder = tmp_path / "work-m1" / "modules" / "m05"
     assert (folder / "a1-cut1" / "runs.txt").is_file() and (folder / "a1" / "runs.txt").read_text() == "1"
+
+
+def test_a_crash_in_the_second_module_is_resumed_and_keeps_the_tag_of_the_first(tmp_path, monkeypatch):
+    # no round tags in Multi-Agent: the attempt's own tag is removed, the finished module's tag and the Analyzer stay
+    calls = [ANALYZER, module_steps(BETTER_LOANS), module_steps(BETTER_CORE), module_steps(BETTER_CORE)]
+    _, rec, tags = crash_then_resume(tmp_path, monkeypatch, "multiagent", "m7", calls, crash_at=2,
+                                     project=make_project(tmp_path), hooks=lambda: ma.MultiAgentModuleHooks(FAKE_FEEDBACK))
+    crash = rec["resumed_after_crash"][0]
+    assert crash["module"] == 1 and crash["attempt"] == 1 and crash["discarded_calls"] == [3]
+    assert crash["tags_removed"] == ["exp/multiagent/m7/m01-a1"]
+    assert tags == ["exp/multiagent/m7/final", "exp/multiagent/m7/m01-a1", "exp/multiagent/m7/m05-a1"]
+    assert [c["kind"] for c in rec["calls"]].count("analyzer-prep") == 1             # the findings are kept
+    assert [m["result"] for m in rec["modules"]] == ["passed", "passed"]
 
 
 def test_a_limit_cut_in_the_analyzer_stops_and_resume_calls_it_again(tmp_path, monkeypatch):

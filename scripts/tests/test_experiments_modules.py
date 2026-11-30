@@ -188,6 +188,163 @@ def test_usage_limit_cut_stops_and_resume_starts_the_module_again(tmp_path, monk
     assert [m["result"] for m in rec["modules"]] == ["passed", "passed"]
 
 
+class CrashingToolkit(ScopedToolkit):
+    """The n-th measurement fails as the pilot's did: run.json could not be replaced (an error that is not an
+    EngineError, so the run is left as ``running``)."""
+
+    def __init__(self, crash_at):
+        super().__init__()
+        self.crash_at, self.calls_seen = crash_at, 0
+
+    def measure(self, run, tree, out, label, code_sha, test_set, previous_best, **scope):
+        self.calls_seen += 1
+        if self.calls_seen == self.crash_at:
+            raise PermissionError(13, "Access is denied")
+        return super().measure(run, tree, out, label, code_sha, test_set, previous_best, **scope)
+
+
+BROKEN_LOANS = {"lms/loans/service.py": "def fee(days):\n    return 0\n",
+                "lms/loans/quality.json": quality(fail={"feedback": ["T-A-02-a"]})}
+
+
+def crashed_run(tmp_path, monkeypatch):
+    """Loans: attempt 1 fails, the measurement of attempt 2 crashes; a run.json.tmp is left behind."""
+    project = make_modules_project(tmp_path)
+    calls = [{"write": BROKEN_LOANS}, {"write": BETTER_LOANS}, {"write": BETTER_LOANS}, {"write": BETTER_CORE}]
+    support.scenario(monkeypatch, tmp_path, calls)
+    argv = ["--approach", "single", *support.argv(project, "m1")]
+    try:
+        run_modules.main(argv, CrashingToolkit(crash_at=2))
+    except PermissionError:
+        pass
+    out = tmp_path / "out" / "single" / "m1"
+    (out / "run.json.tmp").write_text("{", encoding="utf-8")
+    return project, out
+
+
+def test_crashed_run_is_resumed_with_the_same_attempt_number(tmp_path, monkeypatch):
+    project, out = crashed_run(tmp_path, monkeypatch)
+    before = json.loads((out / "run.json").read_text())
+    assert before["status"] == "running" and before["modules"][0]["attempts"][0]["passed"] is False
+    code = run_modules.main(["--approach", "single", *support.argv(project, "m1", "--resume-run")], ScopedToolkit())
+    rec = json.loads((out / "run.json").read_text())
+    assert code == 0 and rec["outcome"] == "success" and not (out / "run.json.tmp").exists()
+    crash = rec["resumed_after_crash"][0]
+    assert crash["module"] == 5 and crash["attempt"] == 2 and crash["discarded_calls"] == [2]
+    assert crash["window_pct"] == 5.0 and crash["tmp_removed"] == ["run.json.tmp"] and "not measured" in crash["note"]
+    assert crash["tags_removed"] == ["exp/single/m1/m05-a2"]               # set before the measurement, set again now
+    tags = support.run_git(project["repo"], "tag", "--list", "exp/single/m1/*").split()
+    assert sorted(tags) == ["exp/single/m1/final", "exp/single/m1/m01-a1", "exp/single/m1/m05-a1", "exp/single/m1/m05-a2"]
+    assert crash["last_recorded_at"] and rec["resumes"] == [{**rec["resumes"][0], "after": "crash"}]
+    assert any(e["text"].startswith("resumed_after_crash") for e in rec["events"])
+    loans = rec["modules"][0]
+    assert [a["attempt"] for a in loans["attempts"]] == [1, 2] and loans["result"] == "passed"
+    assert [a["passed"] for a in loans["attempts"]] == [False, True]        # the lost attempt did not count as failed
+    assert "resumed by hand" not in json.dumps(rec["events"])
+
+
+def crash_then_resume(tmp_path, monkeypatch, approach, run_id, calls, crash_at, project=None, hooks=lambda: None):
+    """The crash_at-th measurement crashes; then ``--resume-run``. Returns the project, the final run.json and the
+    tags the run left in the repo."""
+    project = project or make_modules_project(tmp_path)
+    support.scenario(monkeypatch, tmp_path, calls)
+    try:
+        run_modules.main(["--approach", approach, *support.argv(project, run_id)], CrashingToolkit(crash_at), hooks())
+    except PermissionError:
+        pass
+    else:
+        raise AssertionError("the measurement did not crash")
+    out = tmp_path / "out" / approach / run_id
+    assert json.loads((out / "run.json").read_text())["status"] == "running"
+    code = run_modules.main(["--approach", approach, *support.argv(project, run_id, "--resume-run")],
+                            ScopedToolkit(), hooks())
+    rec = json.loads((out / "run.json").read_text())
+    assert code == 0 and rec["outcome"] == "success", rec.get("reasons")
+    tags = support.run_git(project["repo"], "tag", "--list", f"exp/{approach}/{run_id}/*").split()
+    return project, rec, sorted(tags)
+
+
+def test_iterative_crash_after_a_measured_round_removes_the_round_tags_of_that_attempt_only(tmp_path, monkeypatch):
+    # Fatima's finding: the round tag "m01-a1-r1" is set before its measurement too, and tag_code refuses an existing tag
+    calls = [{"write": BETTER_LOANS}, DONE, {"write": BETTER_CORE}, DONE,          # Loans; Core: round 1, stopper crashes
+             {"write": BETTER_CORE}, DONE]                                         # Core again, attempt 1
+    _, rec, tags = crash_then_resume(tmp_path, monkeypatch, "iterative", "i9", calls, crash_at=4)
+    crash = rec["resumed_after_crash"][0]
+    assert crash["module"] == 1 and crash["attempt"] == 1 and crash["discarded_calls"] == [3, 4]
+    assert sorted(crash["tags_removed"]) == ["exp/iterative/i9/m01-a1", "exp/iterative/i9/m01-a1-r1"]
+    assert tags == ["exp/iterative/i9/final", "exp/iterative/i9/m01-a1", "exp/iterative/i9/m01-a1-r1",
+                    "exp/iterative/i9/m05-a1", "exp/iterative/i9/m05-a1-r1"]    # set again; Loans' tags were left alone
+    assert [m["result"] for m in rec["modules"]] == ["passed", "passed"]
+    assert rec["modules"][1]["attempts"][0]["rounds"][0]["tag"] == "exp/iterative/i9/m01-a1-r1"
+
+
+def test_iterative_crash_in_the_second_round_removes_both_round_tags(tmp_path, monkeypatch):
+    # two rounds changed code (r1, r2) when the measurement of r2 crashed: no attempt tag exists yet
+    more = {"write": {"lms/loans/service.py": "def fee(days):\n    return days + days\n",
+                      "lms/loans/quality.json": quality(mean_cc=2.0)}}
+    calls = [{"write": BETTER_LOANS}, more, {"write": BETTER_LOANS}, DONE, {"write": BETTER_CORE}, DONE]
+    _, rec, tags = crash_then_resume(tmp_path, monkeypatch, "iterative", "i8", calls, crash_at=2)
+    assert sorted(rec["resumed_after_crash"][0]["tags_removed"]) == ["exp/iterative/i8/m05-a1-r1",
+                                                                      "exp/iterative/i8/m05-a1-r2"]
+    assert "exp/iterative/i8/m05-a1-r1" in tags and "exp/iterative/i8/m05-a1-r2" not in tags
+
+
+def test_the_attempt_number_prefix_does_not_catch_the_tags_of_another_attempt(tmp_path, monkeypatch):
+    # "m05-a1-r*" must not match "m05-a10-r1" (nor "m15-a1-r1"): only the unfinished attempt's tags are removed
+    project = make_modules_project(tmp_path)
+    for name in ("m05-a10-r1", "m05-a10", "m15-a1-r1", "m05-a1x"):
+        support.run_git(project["repo"], "tag", f"exp/iterative/i7/{name}")
+    calls = [{"write": BETTER_LOANS}, DONE, {"write": BETTER_LOANS}, DONE, {"write": BETTER_CORE}, DONE]
+    _, rec, tags = crash_then_resume(tmp_path, monkeypatch, "iterative", "i7", calls, crash_at=2, project=project)
+    assert sorted(rec["resumed_after_crash"][0]["tags_removed"]) == ["exp/iterative/i7/m05-a1",
+                                                                      "exp/iterative/i7/m05-a1-r1"]
+    for name in ("m05-a10-r1", "m05-a10", "m15-a1-r1", "m05-a1x"):
+        assert f"exp/iterative/i7/{name}" in tags
+
+
+def test_single_crash_in_the_second_module_keeps_the_tag_of_the_first(tmp_path, monkeypatch):
+    calls = [{"write": BETTER_LOANS}, {"write": BETTER_CORE}, {"write": BETTER_CORE}]
+    _, rec, tags = crash_then_resume(tmp_path, monkeypatch, "single", "s9", calls, crash_at=2)
+    crash = rec["resumed_after_crash"][0]
+    assert crash["module"] == 1 and crash["discarded_calls"] == [2] and crash["tags_removed"] == ["exp/single/s9/m01-a1"]
+    assert tags == ["exp/single/s9/final", "exp/single/s9/m01-a1", "exp/single/s9/m05-a1"]    # no round tags to remove
+
+
+def test_resume_refuses_a_run_whose_engine_is_still_alive_and_leaves_run_json_alone(tmp_path, monkeypatch, capsys):
+    project, out = crashed_run(tmp_path, monkeypatch)
+    before = (out / "run.json").read_text()
+    monkeypatch.setattr(run_modules, "engine_alive", lambda run: ["exp-m1-c2-4242"])
+    code = run_modules.main(["--approach", "single", *support.argv(project, "m1", "--resume-run")], ScopedToolkit())
+    assert code == common.EXIT_USAGE and "still running: exp-m1-c2-4242" in capsys.readouterr().err
+    assert (out / "run.json").read_text() == before and (out / "run.json.tmp").exists()   # still "running", not "stopped"
+    assert "exp/single/m1/m05-a2" in support.run_git(project["repo"], "tag", "--list", "exp/single/m1/*").split()
+
+
+def test_resume_refuses_a_high_window_without_marking_the_crashed_run_stopped(tmp_path, monkeypatch, capsys):
+    project, out = crashed_run(tmp_path, monkeypatch)
+    argv = support.argv(project, "m1", "--resume-run")
+    argv[argv.index("--window-pct") + 1] = "38"
+    code = run_modules.main(["--approach", "single", *argv], ScopedToolkit())
+    assert code == common.EXIT_USAGE and "at most" in capsys.readouterr().err
+    assert json.loads((out / "run.json").read_text())["status"] == "running"
+
+
+def test_engine_alive_looks_for_the_containers_of_this_run_only(monkeypatch):
+    run = type("R", (), {"settings": {"local": False}, "args": type("A", (), {"run_id": "m1"})()})()
+    asked = []
+
+    def docker(cmd, **kwargs):
+        asked.append(cmd)
+        return type("P", (), {"stdout": "exp-m1-c3-77\nexp-m10-c1-5\n"})()
+
+    monkeypatch.setattr(run_modules.shutil, "which", lambda name: "docker")
+    monkeypatch.setattr(run_modules.subprocess, "run", docker)
+    assert run_modules.engine_alive(run) == ["exp-m1-c3-77"]                # "exp-m10-..." is another run
+    assert asked[0][:3] == ["docker", "ps", "--filter"] and "name=exp-m1-c" in asked[0]
+    run.settings["local"] = True
+    assert run_modules.engine_alive(run) == [] and len(asked) == 1
+
+
 def test_auto_resume_waits_for_the_five_hour_window(tmp_path, monkeypatch):
     waits = []
     monkeypatch.setattr(common, "wait_until", lambda ts, margin, on_tick=None: waits.append(ts) or 12.0)

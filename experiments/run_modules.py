@@ -36,6 +36,7 @@ import argparse
 import datetime as dt
 import importlib
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -424,23 +425,100 @@ def execute(run: Run, hooks: Hooks, auto_resume: bool) -> int:
     return loop(run, hooks, auto_resume)
 
 
+def engine_alive(run: Run) -> list[str]:
+    """Claude Code containers of this run that are still running. The run lock is free during a call (W13), so only
+    here a live engine in a call can be seen; in the other steps it holds the lock and ``--resume-run`` waits for it."""
+    if run.settings["local"] or shutil.which("docker") is None:
+        return []
+    prefix = f"exp-{run.args.run_id}-c"
+    listed = subprocess.run(["docker", "ps", "--filter", f"name={prefix}", "--format", "{{.Names}}"],
+                            capture_output=True, text=True, check=False).stdout.split()
+    return [name for name in listed if name.startswith(prefix)]
+
+
+def crash_facts(run: Run, record: dict, state: dict) -> dict:
+    """What a crashed run left behind: the calls after the last finished attempt (the Analyzer call before the loop
+    is not one of them). A call can be a folder in calls/ only, when the crash came before its record was saved."""
+    finished = [n for m in record["modules"] for a in m["attempts"] for n in a.get("calls", [])]
+    finished += [r["call"] for r in record["rounds"] if r.get("call")]
+    calls = {c["number"] for c in record["calls"] if not str(c.get("kind", "")).startswith("analyzer")}
+    newest = max((c["number"] for c in record["calls"]), default=0)
+    numbers = [p.name[len("call-"):] for p in (run.out / "calls").glob("call-*")]
+    calls |= {int(n) for n in numbers if n.isdigit() and int(n) > newest}
+    events = record.get("events") or []
+    return {"at": common.now(), "last_recorded_at": events[-1]["at"] if events else None,
+            "module": state["current"], "attempt": state["attempt"],
+            "discarded_calls": sorted(n for n in calls if n > max(finished, default=0)),
+            "note": "not measured: the code of these calls was discarded, the attempt runs again under the same "
+                    "number and does not count as failed"}
+
+
+def drop_unfinished_attempt(run: Run) -> dict:
+    """The attempt a crash cut off runs again under the same number, so what it left is removed: its entry and round
+    in run.json (when the crash came after they were saved), its tags (set before the measurement starts, and
+    ``tag_code`` refuses an existing one: the attempt's own tag and, in Iterative, the tags of its rounds) and its
+    measurement folder. The tags of finished attempts and of other modules stay."""
+    no, attempt = run.state["current"], run.state["attempt"]
+    dropped = {"tags_removed": [], "folders_removed": []}
+    if no is None:
+        return dropped
+    for entry in run.record["modules"]:
+        if entry["no"] == no:
+            entry["attempts"] = [a for a in entry["attempts"] if a["attempt"] != attempt]
+    run.record["rounds"] = [r for r in run.record["rounds"] if (r.get("module"), r.get("attempt")) != (no, attempt)]
+    tag = f"exp/{run.approach}/{run.args.run_id}/m{no:02d}-a{attempt}"
+    # the attempt's own tag and its round tags ("-r1", "-r2" ...); "m14-a1-r*" does not match "m14-a10-r1"
+    for name in common.git(["tag", "-l", tag, f"{tag}-r*"], run.repo).split():
+        common.git(["tag", "-d", name], run.repo)
+        dropped["tags_removed"].append(name)
+    folder = run.out / "modules" / f"m{no:02d}" / f"a{attempt}"
+    if folder.exists():
+        shutil.rmtree(folder)
+        dropped["folders_removed"].append(common.repo_relative(folder, run.out))
+    return dropped
+
+
 def resume(run: Run, hooks: Hooks, args) -> int:
-    run.record = common.read_json(run.out / "run.json")
-    run.state = common.read_json(run.out / "state.json")
-    if run.record.get("status") != "limit_cut":
-        raise EngineError(f"run {args.run_id} is not waiting after a usage-limit cut")
-    if args.account != run.record["account"]:
+    """After a usage-limit cut (status ``limit_cut``) or a crash of the engine (status still ``running``, no engine
+    of this run alive). The run's record is taken over by ``run`` only when every check passed, so a refused resume
+    leaves run.json exactly as it was."""
+    record = common.read_json(run.out / "run.json")
+    state = common.read_json(run.out / "state.json")
+    crashed = record.get("status") == "running"
+    if record.get("status") != "limit_cut" and not crashed:
+        raise EngineError(f"run {args.run_id} is not waiting after a usage-limit cut and did not crash "
+                          f"(status {record.get('status')})")
+    if args.account != record["account"]:
         raise EngineError("K4: a run continues on its own account (--account as at the start)")
     if args.window_pct is None or args.window_pct > common.WINDOW_LIMIT_PCT:
         raise EngineError(f"the 5-hour window must be at most {common.WINDOW_LIMIT_PCT:g} % to continue")
-    run.ws = Workspace(Path(run.record["work_root"]))
-    if not run.ws.git_dir.is_dir():
-        raise EngineError(f"work folder {run.ws.root} is gone: the run cannot continue")
+    alive = engine_alive(run) if crashed else []
+    if alive:
+        raise EngineError(f"run {args.run_id} is still running: {', '.join(alive)}")
+    workspace = Workspace(Path(record["work_root"]))
+    if not workspace.git_dir.is_dir():
+        raise EngineError(f"work folder {workspace.root} is gone: the run cannot continue")
+    run.record, run.state, run.ws = record, state, workspace
     restore_settings(run)
     run.ws.restore(run.state["module_start"] or run.ws.head())
     run.record["status"] = "running"
-    run.record.setdefault("resumes", []).append({"at": common.now(), "window_pct": args.window_pct})
-    run.event(f"resumed by hand (window {args.window_pct} %): module {run.state['current']} starts again")
+    resume_entry = {"at": common.now(), "window_pct": args.window_pct}
+    if crashed:
+        dropped = drop_unfinished_attempt(run)
+        facts = crash_facts(run, record, state)
+        removed = [p.name for p in (run.out / "run.json.tmp", run.out / "state.json.tmp") if p.exists()]
+        for name in removed:
+            (run.out / name).unlink()
+        run.record.setdefault("resumed_after_crash", []).append({**facts, **dropped, "window_pct": args.window_pct,
+                                                                 "tmp_removed": removed})
+        run.record.setdefault("resumes", []).append({**resume_entry, "after": "crash"})
+        run.event(f"resumed_after_crash (window {args.window_pct} %): last record {facts['last_recorded_at']}; "
+                  f"module {state['current']} attempt {state['attempt']} starts again, call(s) "
+                  f"{facts['discarded_calls']} not measured and discarded; removed "
+                  f"{removed + dropped['tags_removed'] + dropped['folders_removed'] or 'nothing'}")
+    else:
+        run.record.setdefault("resumes", []).append(resume_entry)
+        run.event(f"resumed by hand (window {args.window_pct} %): module {run.state['current']} starts again")
     if not run.state.get("prepared"):
         reasons = hooks.prepare(run)
         if reasons:
