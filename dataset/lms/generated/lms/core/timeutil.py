@@ -8,7 +8,7 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from lms.core.clock import LOCAL_TZ
+from lms.core.clock import LOCAL_TZ, is_aware
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -25,7 +25,7 @@ def parse_datetime(text: str) -> datetime.datetime:
     if not isinstance(text, str):
         raise ValueError("expected an ISO 8601 date-time with offset")
     value = datetime.datetime.fromisoformat(text.strip())
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware(value):
         raise ValueError("date-time must include a UTC offset")
     return value
 
@@ -44,7 +44,7 @@ class TZDateTime(sa.TypeDecorator[datetime.datetime]):
     def process_bind_param(self, value: datetime.datetime | None, dialect: Any) -> datetime.datetime | None:
         if value is None:
             return None
-        if value.tzinfo is None or value.utcoffset() is None:
+        if not is_aware(value):
             raise ValueError("naive date-time cannot be stored")
         return value.astimezone(datetime.timezone.utc).replace(tzinfo=None)
 

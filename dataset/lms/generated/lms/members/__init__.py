@@ -1,1 +1,1 @@
-"""Module placeholder; implemented in a later step."""
+"""Module 3: members and memberships (section 7)."""

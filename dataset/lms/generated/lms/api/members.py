@@ -5,12 +5,12 @@ from __future__ import annotations
 from typing import Annotated
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Path, Query, Request
+from fastapi import APIRouter, Query, Request
 
+from lms.api.common import PositiveId, ensure_own_or_staff, now_of, patch_fields, settings_of, today_of, where_equal
 from lms.auth.deps import CurrentPrincipal, Principal, StaffOnly
-from lms.core.clock import local_now, today
 from lms.core.db import SessionDep
-from lms.core.errors import Forbidden, NotFound
+from lms.core.errors import NotFound
 from lms.core.pagination import Page, PageDep, paginate, paginate_sequence
 from lms.core.text import normalize
 from lms.fines.schemas import balance_out
@@ -29,22 +29,16 @@ from lms.members.schemas import (
 
 router = APIRouter(prefix="/members", tags=["members"])
 
-MemberId = Annotated[int, Path(ge=1)]
-
-
-def _today(request: Request):  # noqa: ANN202
-    return today(request.app.state.settings.clock)
+MemberId = PositiveId
 
 
 def _own_or_staff(principal: Principal, member: Member) -> None:
-    """LIB-AUTH-25: a member may only address their own record."""
-    if principal.user.role == "member" and principal.user.member_id != member.id:
-        raise Forbidden("Only your own member record can be accessed")
+    ensure_own_or_staff(principal, member.id, "Only your own member record can be accessed")
 
 
 @router.post("", response_model=MemberOut, status_code=201)
 def register_member(body: MemberCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> MemberOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     member = service.register_member(db, now, staff.user, **body.model_dump())
     return member_out(member, now.date())
 
@@ -61,14 +55,13 @@ def list_members(
     home_branch_id: Annotated[int | None, Query()] = None,
     membership_valid: Annotated[bool | None, Query()] = None,
 ) -> Page[MemberOut]:
-    day = _today(request)
-    stmt = sa.select(Member).order_by(Member.id)
-    if membership_type is not None:
-        stmt = stmt.where(Member.membership_type == membership_type)
-    if status is not None:
-        stmt = stmt.where(Member.status == status)
-    if home_branch_id is not None:
-        stmt = stmt.where(Member.home_branch_id == home_branch_id)
+    day = today_of(request)
+    stmt = where_equal(
+        sa.select(Member).order_by(Member.id),
+        (Member.membership_type, membership_type),
+        (Member.status, status),
+        (Member.home_branch_id, home_branch_id),
+    )
     if membership_valid is not None:
         valid = sa.and_(Member.status == "active", Member.valid_until >= day)
         stmt = stmt.where(valid if membership_valid else sa.not_(valid))
@@ -94,54 +87,54 @@ def get_own_member(request: Request, db: SessionDep, principal: CurrentPrincipal
     member = db.get(Member, member_id) if member_id is not None else None
     if member is None:
         raise NotFound("The authenticated user has no member record", details={"resource": "member"})
-    return member_out(member, _today(request))
+    return member_out(member, today_of(request))
 
 
 @router.get("/{member_id}", response_model=MemberOut)
 def get_member(member_id: MemberId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> MemberOut:
     member = service.get_member_or_404(db, member_id)
     _own_or_staff(principal, member)
-    return member_out(member, _today(request))
+    return member_out(member, today_of(request))
 
 
 @router.patch("/{member_id}", response_model=MemberOut)
 def update_member(
     member_id: MemberId, body: MemberPatchIn, request: Request, db: SessionDep, staff: StaffOnly
 ) -> MemberOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     member = service.get_member_or_404(db, member_id)
-    fields = {name: getattr(body, name) for name in body.model_fields_set}
-    return member_out(service.update_member(db, now, staff.user, member, fields), now.date())
+    return member_out(service.update_member(db, now, staff.user, member, patch_fields(body)), now.date())
 
 
 @router.post("/{member_id}/renew-membership", response_model=MemberOut)
 def renew_membership(member_id: MemberId, request: Request, db: SessionDep, staff: StaffOnly) -> MemberOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     member = service.get_member_or_404(db, member_id)
     return member_out(service.renew_membership(db, now, staff.user, member), now.date())
 
 
 @router.post("/{member_id}/deactivate", response_model=MemberOut)
 def deactivate_member(member_id: MemberId, request: Request, db: SessionDep, staff: StaffOnly) -> MemberOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+    now = now_of(request)
     member = service.get_member_or_404(db, member_id)
-    return member_out(service.deactivate_member(db, now, staff.user, settings.holidays, member), now.date())
+    return member_out(
+        service.deactivate_member(db, now, staff.user, settings_of(request).holidays, member), now.date()
+    )
 
 
 @router.post("/{member_id}/activate", response_model=MemberOut)
 def activate_member(member_id: MemberId, request: Request, db: SessionDep, staff: StaffOnly) -> MemberOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     member = service.get_member_or_404(db, member_id)
     return member_out(service.activate_member(db, now, staff.user, member), now.date())
 
 
 @router.get("/{member_id}/summary", response_model=MemberSummaryOut)
 def member_summary(member_id: MemberId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> MemberSummaryOut:
-    day = _today(request)
+    day = today_of(request)
     member = service.get_member_or_404(db, member_id)
     _own_or_staff(principal, member)
-    activity = service.member_activity(db, member, day, request.app.state.settings.holidays)
+    activity = service.member_activity(db, member, day, settings_of(request).holidays)
     reasons = service.borrowing_blockers(member, activity, day)
     return MemberSummaryOut(
         member=member_out(member, day),
