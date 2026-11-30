@@ -1,0 +1,95 @@
+{
+  "3": {
+    "stems": [
+      "access",
+      "api",
+      "audit_io",
+      "auth",
+      "branches",
+      "char_audit_io",
+      "char_events",
+      "char_programs",
+      "char_reports",
+      "core",
+      "courses",
+      "digital",
+      "donations",
+      "e2e",
+      "equipment",
+      "events",
+      "ill",
+      "loans",
+      "members",
+      "messaging",
+      "printing",
+      "programs",
+      "purchasing",
+      "reports",
+      "reservations",
+      "rooms",
+      "suggestions"
+    ],
+    "source": "automatic selection + auth: members/service.py is also reached by the auth tests (2 arcs) (module-tests check, K9)"
+  },
+  "5": {
+    "stems": [
+      "access",
+      "api",
+      "audit_io",
+      "char_audit_io",
+      "char_programs",
+      "char_reports",
+      "core",
+      "courses",
+      "e2e",
+      "equipment",
+      "fees",
+      "ill",
+      "loans",
+      "members",
+      "messaging",
+      "notifications",
+      "preservation",
+      "programs",
+      "reports",
+      "reservations",
+      "search"
+    ],
+    "source": "automatic selection + access: loans/service.py is also reached by the access tests (10 arcs) (module-tests check, K9)"
+  },
+  "12": {
+    "stems": [
+      "api",
+      "core",
+      "digital",
+      "donations",
+      "e2e",
+      "preservation",
+      "purchasing",
+      "suggestions"
+    ],
+    "source": "automatic selection + donations: purchasing/service.py is also reached by the donations tests (6 arcs) (module-tests check, K9)"
+  },
+  "15": {
+    "stems": [
+      "access",
+      "api",
+      "audit_io",
+      "branches",
+      "char_audit_io",
+      "char_events",
+      "char_programs",
+      "char_staff",
+      "core",
+      "courses",
+      "e2e",
+      "events",
+      "members",
+      "programs",
+      "rooms",
+      "staff",
+      "suggestions"
+    ],
+    "source": "automatic selection + suggestions: rooms is also reached by the suggestions tests (2 arcs) (module-tests check, K9)"
+  }
+}
