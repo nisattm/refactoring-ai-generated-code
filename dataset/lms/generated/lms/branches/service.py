@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import changes, record
 from lms.auth.models import User
-from lms.branches.models import Branch, Transfer
+from lms.branches.models import TRANSFER_IN_TRANSIT, Branch, Transfer
 from lms.catalog.models import Copy
 from lms.catalog.status import set_status
 from lms.core.calendar import add_working_days
@@ -119,7 +119,7 @@ def start_transfer(
         reservation_id=reservation_id,
         started_on=started_on,
         expected_on=add_working_days(started_on, 2, holidays),
-        status="in_transit",
+        status=TRANSFER_IN_TRANSIT,
     )
     set_status(copy, "in_transfer")
     copy.current_branch_id = None
