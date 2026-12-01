@@ -37,10 +37,6 @@ def _date(value: object) -> object:
 DateField = Annotated[datetime.date, BeforeValidator(_date)]
 
 
-def _isbn(value: str) -> str:
-    return normalize_isbn(value)
-
-
 def _unique_authors(value: list[int]) -> list[int]:
     if len(set(value)) != len(value):
         raise ValueError("author_ids must not contain duplicates")
@@ -62,6 +58,13 @@ def _classification(value: str) -> str:
 def _price(value: Decimal) -> Decimal:
     if not MIN_PRICE <= value <= MAX_PRICE:
         raise ValueError("price must be between 0.01 and 100000.00")
+    return value
+
+
+def check_barcode(value: str) -> str:
+    value = value.upper()
+    if not _BARCODE_RE.match(value):
+        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
     return value
 
 
@@ -93,24 +96,26 @@ class PublisherOut(BaseModel):
 
 
 class _BookChecks:
+    """Field checks shared by the book create and patch models (and the import schema)."""
+
     @field_validator("isbn", check_fields=False)
     @classmethod
-    def _isbn(cls, value: str) -> str:
-        return _isbn(value)
+    def _check_isbn(cls, value: str) -> str:
+        return normalize_isbn(value)
 
     @field_validator("author_ids", check_fields=False)
     @classmethod
-    def _authors(cls, value: list[int]) -> list[int]:
+    def _check_authors(cls, value: list[int]) -> list[int]:
         return _unique_authors(value)
 
     @field_validator("language", check_fields=False)
     @classmethod
-    def _language(cls, value: str) -> str:
+    def _check_language(cls, value: str) -> str:
         return _language(value)
 
     @field_validator("classification", check_fields=False)
     @classmethod
-    def _classification(cls, value: str) -> str:
+    def _check_classification(cls, value: str) -> str:
         return _classification(value)
 
 
@@ -170,12 +175,12 @@ class CopyCreateIn(RequestModel):
 
     @field_validator("barcode")
     @classmethod
-    def _barcode(cls, value: str) -> str:
+    def _check_barcode(cls, value: str) -> str:
         return check_barcode(value)
 
     @field_validator("price")
     @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
+    def _check_price(cls, value: Decimal) -> Decimal:
         return _price(value)
 
 
@@ -188,19 +193,12 @@ class CopyPatchIn(RequestModel):
 
     @field_validator("price")
     @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
+    def _check_price(cls, value: Decimal) -> Decimal:
         return _price(value)
 
 
 class WithdrawIn(RequestModel):
     reason: Annotated[str, Field(min_length=5, max_length=500)]
-
-
-def check_barcode(value: str) -> str:
-    value = value.upper()
-    if not _BARCODE_RE.match(value):
-        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
-    return value
 
 
 class CopyOut(BaseModel):
@@ -229,5 +227,3 @@ def copy_out(copy: Copy) -> CopyOut:
         shelf_location=copy.shelf_location,
         withdrawn_reason=copy.withdrawn_reason,
     )
-
-
