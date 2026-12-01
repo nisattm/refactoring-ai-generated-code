@@ -151,50 +151,69 @@ def _sum(values: Iterable[Decimal]) -> Decimal:
     return sum(values, ZERO)
 
 
-def monthly_summary(db: Session, year: int, month: int, branch_id: int | None) -> MonthlySummaryOut:
-    first, last = month_range(year, month)
-    start, end = _bounds(first, last)
+class _Month:
+    """Date and date-time conditions for one calendar month (local time)."""
 
-    def in_month(column: sa.ColumnElement[Any]) -> sa.ColumnElement[bool]:
-        return sa.and_(column >= first, column <= last)
+    def __init__(self, year: int, month: int) -> None:
+        self.first, self.last = month_range(year, month)
+        self.start, self.end = _bounds(self.first, self.last)
 
-    def at_in_month(column: sa.ColumnElement[Any]) -> sa.ColumnElement[bool]:
-        return sa.and_(column >= start, column < end)
+    def on_date(self, column: sa.ColumnElement[Any]) -> sa.ColumnElement[bool]:
+        """``column`` is a date within the month."""
+        return sa.and_(column >= self.first, column <= self.last)
 
-    # Members
-    members = sa.select(Member.id).where(in_month(Member.membership_start))
+    def at_time(self, column: sa.ColumnElement[Any]) -> sa.ColumnElement[bool]:
+        """``column`` is a date-time within the month."""
+        return sa.and_(column >= self.start, column < self.end)
+
+
+def _member_counts(db: Session, month: _Month, branch_id: int | None) -> dict[str, int]:
+    members = sa.select(Member.id).where(month.on_date(Member.membership_start))
     if branch_id is not None:
         members = members.where(Member.home_branch_id == branch_id)
+    return {"new_members": _count(db, members)}
 
-    # Loans
-    created = sa.select(Loan.id).where(in_month(Loan.loan_date))
-    returned = sa.select(Loan.id).where(Loan.status == "returned", in_month(Loan.returned_on))
+
+def _loan_counts(db: Session, month: _Month, branch_id: int | None) -> dict[str, int]:
+    created = sa.select(Loan.id).where(month.on_date(Loan.loan_date))
+    returned = sa.select(Loan.id).where(Loan.status == "returned", month.on_date(Loan.returned_on))
     lost = (
         sa.select(Loan.id)
         .join(AuditEntry, sa.and_(AuditEntry.entity_type == "loan", AuditEntry.entity_id == Loan.id))
-        .where(Loan.status == "lost", AuditEntry.event == "loan_lost", at_in_month(AuditEntry.at))
+        .where(Loan.status == "lost", AuditEntry.event == "loan_lost", month.at_time(AuditEntry.at))
     )
     if branch_id is not None:
         created = created.where(Loan.branch_id == branch_id)
         returned = returned.where(Loan.return_branch_id == branch_id)
         lost = lost.where(Loan.branch_id == branch_id)
+    return {
+        "loans_created": _count(db, created),
+        "loans_returned": _count(db, returned),
+        "loans_lost": _count(db, lost),
+    }
 
-    # Reservations
-    res_created = sa.select(Reservation.id).where(at_in_month(Reservation.created_at))
-    res_fulfilled = sa.select(Reservation.id).where(
-        Reservation.status == "fulfilled", at_in_month(Reservation.closed_at)
-    )
-    res_expired = sa.select(Reservation.id).where(Reservation.status == "expired", at_in_month(Reservation.closed_at))
+
+def _reservation_counts(db: Session, month: _Month, branch_id: int | None) -> dict[str, int]:
+    def closed_as(status: str) -> sa.Select[Any]:
+        return sa.select(Reservation.id).where(Reservation.status == status, month.at_time(Reservation.closed_at))
+
+    created = sa.select(Reservation.id).where(month.at_time(Reservation.created_at))
+    queries = {
+        "reservations_created": created,
+        "reservations_fulfilled": closed_as("fulfilled"),
+        "reservations_expired": closed_as("expired"),
+    }
     if branch_id is not None:
-        res_created = res_created.where(Reservation.pickup_branch_id == branch_id)
-        res_fulfilled = res_fulfilled.where(Reservation.pickup_branch_id == branch_id)
-        res_expired = res_expired.where(Reservation.pickup_branch_id == branch_id)
+        queries = {name: stmt.where(Reservation.pickup_branch_id == branch_id) for name, stmt in queries.items()}
+    return {name: _count(db, stmt) for name, stmt in queries.items()}
 
-    # Amounts. With a branch, the branch of the related loan counts and fees without a loan are excluded.
-    fees = sa.select(Fee.amount).where(in_month(Fee.created_on))
-    waived = sa.select(Fee.amount, Fee.paid_amount).where(Fee.status == "waived", at_in_month(Fee.waived_at))
+
+def _amount_totals(db: Session, month: _Month, branch_id: int | None) -> dict[str, str]:
+    """With a branch, the branch of the related loan counts and fees without a loan are excluded."""
+    fees = sa.select(Fee.amount).where(month.on_date(Fee.created_on))
+    waived = sa.select(Fee.amount, Fee.paid_amount).where(Fee.status == "waived", month.at_time(Fee.waived_at))
     if branch_id is None:
-        payments = sa.select(Payment.amount).where(at_in_month(Payment.paid_at))
+        payments = sa.select(Payment.amount).where(month.at_time(Payment.paid_at))
     else:
         fees = fees.join(Loan, Loan.id == Fee.loan_id).where(Loan.branch_id == branch_id)
         waived = waived.join(Loan, Loan.id == Fee.loan_id).where(Loan.branch_id == branch_id)
@@ -203,23 +222,25 @@ def monthly_summary(db: Session, year: int, month: int, branch_id: int | None) -
             .join(Payment, Payment.id == PaymentAllocation.payment_id)
             .join(Fee, Fee.id == PaymentAllocation.fee_id)
             .join(Loan, Loan.id == Fee.loan_id)
-            .where(Loan.branch_id == branch_id, at_in_month(Payment.paid_at))
+            .where(Loan.branch_id == branch_id, month.at_time(Payment.paid_at))
         )
+    return {
+        "fees_created": format_amount(_sum(db.scalars(fees))),
+        "payments_received": format_amount(_sum(db.scalars(payments))),
+        "fees_waived": format_amount(_sum(amount - paid for amount, paid in db.execute(waived))),
+    }
 
+
+def monthly_summary(db: Session, year: int, month: int, branch_id: int | None) -> MonthlySummaryOut:
+    period = _Month(year, month)
     return MonthlySummaryOut(
         year=year,
         month=month,
         branch_id=branch_id,
-        new_members=_count(db, members),
-        loans_created=_count(db, created),
-        loans_returned=_count(db, returned),
-        loans_lost=_count(db, lost),
-        reservations_created=_count(db, res_created),
-        reservations_fulfilled=_count(db, res_fulfilled),
-        reservations_expired=_count(db, res_expired),
-        fees_created=format_amount(_sum(db.scalars(fees))),
-        payments_received=format_amount(_sum(db.scalars(payments))),
-        fees_waived=format_amount(_sum(amount - paid for amount, paid in db.execute(waived))),
+        **_member_counts(db, period, branch_id),
+        **_loan_counts(db, period, branch_id),
+        **_reservation_counts(db, period, branch_id),
+        **_amount_totals(db, period, branch_id),
     )
 
 
@@ -227,13 +248,16 @@ def monthly_summary(db: Session, year: int, month: int, branch_id: int | None) -
 
 
 def inventory(db: Session, branch_id: int | None) -> list[InventoryItemOut]:
+    """Copies per branch and status; branches by id (none last), then statuses in ``STATUS_ORDER``."""
     stmt = sa.select(Copy.current_branch_id, Copy.status, sa.func.count(Copy.id)).group_by(
         Copy.current_branch_id, Copy.status
     )
     if branch_id is not None:
         stmt = stmt.where(Copy.current_branch_id == branch_id)
-    rows = [(b, s, n) for b, s, n in db.execute(stmt) if n > 0]
-    rows.sort(key=lambda r: (r[0] is None, r[0] or 0, STATUS_ORDER.index(r[1])))
+    rows = sorted(
+        db.execute(stmt),
+        key=lambda r: (r[0] is None, r[0] or 0, STATUS_ORDER.index(r[1])),
+    )
     return [InventoryItemOut(branch_id=b, status=s, copies=n) for b, s, n in rows]
 
 
