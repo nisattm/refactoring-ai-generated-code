@@ -1,0 +1,4142 @@
+{
+  "approach": "single",
+  "run_id": "pilot-sm01b",
+  "repetition": "",
+  "start_ref": "ce03f54",
+  "start_sha": "ce03f5420a2da697772c0441607f35a94d75c8f8",
+  "start_state_commit": "7985a19d9564e0ef327ba29cd8ccf8e78f483716",
+  "baseline": "results/baseline/trial/pilot-ce03f54-v2",
+  "baseline_primary": {
+    "mean_cc": 2.6795,
+    "mean_cognitive": 1.8578,
+    "mi_weighted": 45.8653,
+    "duplication_pct": 0.809,
+    "smell_count": 83
+  },
+  "tests_modules": "1-14",
+  "test_files": [
+    "api",
+    "audit_io",
+    "auth",
+    "branches",
+    "catalog",
+    "core",
+    "e2e",
+    "fees",
+    "loans",
+    "members",
+    "notifications",
+    "purchasing",
+    "reports",
+    "reservations",
+    "search"
+  ],
+  "account": "exp-1",
+  "accounts_used": [
+    "exp-1"
+  ],
+  "window_pct_start": 9.0,
+  "work_root": "C:\\Users\\gulte\\AppData\\Local\\Temp\\exp-pilot-sm01b-o0m5qs9m",
+  "image": "refactoring-env",
+  "image_id": "sha256:213b052362ead0d70857b04c1380229671a50053a53a18a4ccf56028cd267128",
+  "model": "claude-sonnet-5-5",
+  "effort": "high",
+  "flags": [
+    "--model",
+    "claude-sonnet-5-5",
+    "--effort",
+    "high",
+    "--tools",
+    "Read,Edit,Write,Glob,Grep",
+    "--allowedTools",
+    "Read",
+    "Edit",
+    "Write",
+    "Glob",
+    "Grep",
+    "--disallowedTools",
+    "Task",
+    "Agent",
+    "--safe-mode",
+    "--permission-mode",
+    "dontAsk",
+    "--output-format",
+    "stream-json",
+    "--verbose"
+  ],
+  "env": {
+    "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "200000"
+  },
+  "compact_window": 200000,
+  "expected_version": "2.1.308",
+  "host": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.13.5"
+  },
+  "interface_sha256": "f01b787e6a38fe9236f6f1c8851e8b476e7d2e791d237cf0f5d85794801acb89",
+  "test_hashes_sha256": "f3f9502d862aaa3c601d184646d2a19768fddd8ce341fe60b55156800a0e56e4",
+  "started_at": "2026-12-01T21:11:30+03:00",
+  "finished_at": "2026-12-01T22:00:46+03:00",
+  "status": "finished",
+  "calls": [
+    {
+      "number": 1,
+      "kind": "single-m9",
+      "account": "exp-1",
+      "started_at": "2026-12-01T21:12:21+03:00",
+      "wall_s": 42.4,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "6e901547-c802-4b29-b0a7-a5c813e690aa",
+      "prompt_sha256": "f02f4fd8c4cf56f9f1cea4af819130879a4f6e180002365288a89ce76f0efacb",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 4,
+        "Glob": 2,
+        "Grep": 2,
+        "Edit": 3
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/search/__init__.py",
+        "/work/lms/search/schemas.py",
+        "/work/lms/search/service.py"
+      ],
+      "files_written": [
+        "/work/lms/search/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 12,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1796166000,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.1,
+              "resetsAt": 1796166000
+            },
+            "seven_day": {
+              "utilization": 0.34,
+              "resetsAt": 1796158800
+            }
+          }
+        },
+        "session_id": "6e901547-c802-4b29-b0a7-a5c813e690aa"
+      },
+      "usd_raw": 0.14145890000000003,
+      "usd_diff": 0.14145890000000003,
+      "summary_raw": {
+        "input_tokens": 12,
+        "output_tokens": 5571,
+        "cache_write_tokens": 19385,
+        "cache_write_1h_tokens": 19385,
+        "cache_read_tokens": 81849,
+        "thinking_tokens": 553,
+        "total_input_tokens": 101246,
+        "usd": 0.14145890000000003,
+        "usd_recomputed": 0.1414589,
+        "duration_s": 39.292,
+        "api_duration_s": 37.678,
+        "num_turns": 12,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "6e901547-c802-4b29-b0a7-a5c813e690aa",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 12,
+        "output_tokens": 5571,
+        "cache_write_tokens": 19385,
+        "cache_write_1h_tokens": 19385,
+        "cache_read_tokens": 81849,
+        "thinking_tokens": 553,
+        "total_input_tokens": 101246,
+        "usd": 0.14145890000000003,
+        "usd_recomputed": 0.1414589,
+        "duration_s": 39.292,
+        "api_duration_s": 37.678,
+        "num_turns": 12,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "6e901547-c802-4b29-b0a7-a5c813e690aa",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 12,
+        "output_tokens": 5571,
+        "cache_write_tokens": 19385,
+        "cache_read_tokens": 81849,
+        "thinking_tokens": 553
+      },
+      "tokens": {
+        "input_tokens": 12,
+        "output_tokens": 5571,
+        "cache_write_tokens": 19385,
+        "cache_read_tokens": 81849,
+        "thinking_tokens": 553
+      }
+    },
+    {
+      "number": 2,
+      "kind": "single-m14",
+      "account": "exp-1",
+      "started_at": "2026-12-01T21:16:49+03:00",
+      "wall_s": 203.9,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "e523abd4-ffe3-4fb7-93a7-c1350ead773c",
+      "prompt_sha256": "702ed07c3e6164e21fe93f2b6d2fa101264fd9c282c7d8941d9e6f1baaa9d70f",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Glob": 1,
+        "Read": 24,
+        "Write": 16,
+        "Edit": 16,
+        "Grep": 4
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/__init__.py",
+        "/work/lms/api/app.py",
+        "/work/lms/api/audit.py",
+        "/work/lms/api/auth.py",
+        "/work/lms/api/branches.py",
+        "/work/lms/api/calendar.py",
+        "/work/lms/api/catalog.py",
+        "/work/lms/api/dataexchange.py",
+        "/work/lms/api/errors.py",
+        "/work/lms/api/fines.py",
+        "/work/lms/api/loans.py",
+        "/work/lms/api/members.py",
+        "/work/lms/api/notifications.py",
+        "/work/lms/api/purchasing.py",
+        "/work/lms/api/reports.py",
+        "/work/lms/api/reservations.py",
+        "/work/lms/api/search.py",
+        "/work/lms/api/transfers.py",
+        "/work/lms/api/users.py",
+        "/work/lms/auth/deps.py",
+        "/work/lms/core/clock.py",
+        "/work/lms/core/db.py",
+        "/work/lms/core/errors.py"
+      ],
+      "files_written": [
+        "/work/lms/api/app.py",
+        "/work/lms/api/audit.py",
+        "/work/lms/api/auth.py",
+        "/work/lms/api/branches.py",
+        "/work/lms/api/calendar.py",
+        "/work/lms/api/catalog.py",
+        "/work/lms/api/common.py",
+        "/work/lms/api/dataexchange.py",
+        "/work/lms/api/fines.py",
+        "/work/lms/api/loans.py",
+        "/work/lms/api/members.py",
+        "/work/lms/api/notifications.py",
+        "/work/lms/api/purchasing.py",
+        "/work/lms/api/reports.py",
+        "/work/lms/api/reservations.py",
+        "/work/lms/api/search.py",
+        "/work/lms/api/transfers.py",
+        "/work/lms/api/users.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 62,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1796166000,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.19,
+              "resetsAt": 1796166000
+            },
+            "seven_day": {
+              "utilization": 0.34,
+              "resetsAt": 1796158800
+            }
+          }
+        },
+        "session_id": "e523abd4-ffe3-4fb7-93a7-c1350ead773c"
+      },
+      "usd_raw": 0.7993905,
+      "usd_diff": 0.7993905,
+      "summary_raw": {
+        "input_tokens": 36,
+        "output_tokens": 35081,
+        "cache_write_tokens": 86876,
+        "cache_write_1h_tokens": 86876,
+        "cache_read_tokens": 1010045,
+        "thinking_tokens": 2956,
+        "total_input_tokens": 1096957,
+        "usd": 0.7993905,
+        "usd_recomputed": 0.7993905,
+        "duration_s": 201.923,
+        "api_duration_s": 199.601,
+        "num_turns": 62,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "e523abd4-ffe3-4fb7-93a7-c1350ead773c",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 36,
+        "output_tokens": 35081,
+        "cache_write_tokens": 86876,
+        "cache_write_1h_tokens": 86876,
+        "cache_read_tokens": 1010045,
+        "thinking_tokens": 2956,
+        "total_input_tokens": 1096957,
+        "usd": 0.7993905,
+        "usd_recomputed": 0.7993905,
+        "duration_s": 201.923,
+        "api_duration_s": 199.601,
+        "num_turns": 62,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "e523abd4-ffe3-4fb7-93a7-c1350ead773c",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 36,
+        "output_tokens": 35081,
+        "cache_write_tokens": 86876,
+        "cache_read_tokens": 1010045,
+        "thinking_tokens": 2956
+      },
+      "tokens": {
+        "input_tokens": 36,
+        "output_tokens": 35081,
+        "cache_write_tokens": 86876,
+        "cache_read_tokens": 1010045,
+        "thinking_tokens": 2956
+      }
+    },
+    {
+      "number": 3,
+      "kind": "single-m10",
+      "account": "exp-1",
+      "started_at": "2026-12-01T21:20:15+03:00",
+      "wall_s": 38.8,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "34227e9b-6b2f-4a1b-b238-62aa01d450f4",
+      "prompt_sha256": "4e3ae33cbf75db2805d4d247f05f65fd4f648e6ddfe5f22fb2c65fe6d6b724d4",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 5,
+        "Glob": 1,
+        "Grep": 2,
+        "Edit": 1,
+        "Write": 1
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/reports.py",
+        "/work/lms/reports/__init__.py",
+        "/work/lms/reports/schemas.py",
+        "/work/lms/reports/service.py"
+      ],
+      "files_written": [
+        "/work/lms/reports/__init__.py",
+        "/work/lms/reports/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 11,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1796166000,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.21,
+              "resetsAt": 1796166000
+            },
+            "seven_day": {
+              "utilization": 0.34,
+              "resetsAt": 1796158800
+            }
+          }
+        },
+        "session_id": "34227e9b-6b2f-4a1b-b238-62aa01d450f4"
+      },
+      "usd_raw": 0.1612156,
+      "usd_diff": 0.1612156,
+      "summary_raw": {
+        "input_tokens": 10,
+        "output_tokens": 5637,
+        "cache_write_tokens": 24499,
+        "cache_write_1h_tokens": 24499,
+        "cache_read_tokens": 68296,
+        "thinking_tokens": 328,
+        "total_input_tokens": 92805,
+        "usd": 0.1612156,
+        "usd_recomputed": 0.1612156,
+        "duration_s": 36.464,
+        "api_duration_s": 34.981,
+        "num_turns": 11,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "34227e9b-6b2f-4a1b-b238-62aa01d450f4",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 10,
+        "output_tokens": 5637,
+        "cache_write_tokens": 24499,
+        "cache_write_1h_tokens": 24499,
+        "cache_read_tokens": 68296,
+        "thinking_tokens": 328,
+        "total_input_tokens": 92805,
+        "usd": 0.1612156,
+        "usd_recomputed": 0.1612156,
+        "duration_s": 36.464,
+        "api_duration_s": 34.981,
+        "num_turns": 11,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "34227e9b-6b2f-4a1b-b238-62aa01d450f4",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 10,
+        "output_tokens": 5637,
+        "cache_write_tokens": 24499,
+        "cache_read_tokens": 68296,
+        "thinking_tokens": 328
+      },
+      "tokens": {
+        "input_tokens": 10,
+        "output_tokens": 5637,
+        "cache_write_tokens": 24499,
+        "cache_read_tokens": 68296,
+        "thinking_tokens": 328
+      }
+    },
+    {
+      "number": 4,
+      "kind": "single-m12",
+      "account": "exp-1",
+      "started_at": "2026-12-01T21:22:11+03:00",
+      "wall_s": 53.1,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "71e4cbf8-3540-4d24-b73d-a94e1e27112a",
+      "prompt_sha256": "fd1481b65bd0a3db780197214e857aae5119449a928a3e58ea957ff264755035",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 7,
+        "Glob": 1,
+        "Grep": 1,
+        "Edit": 2,
+        "Write": 2
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/purchasing.py",
+        "/work/lms/audit/service.py",
+        "/work/lms/purchasing/__init__.py",
+        "/work/lms/purchasing/models.py",
+        "/work/lms/purchasing/schemas.py",
+        "/work/lms/purchasing/service.py"
+      ],
+      "files_written": [
+        "/work/lms/purchasing/__init__.py",
+        "/work/lms/purchasing/models.py",
+        "/work/lms/purchasing/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 14,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1796166000,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.23,
+              "resetsAt": 1796166000
+            },
+            "seven_day": {
+              "utilization": 0.34,
+              "resetsAt": 1796158800
+            }
+          }
+        },
+        "session_id": "71e4cbf8-3540-4d24-b73d-a94e1e27112a"
+      },
+      "usd_raw": 0.22123370000000003,
+      "usd_diff": 0.22123370000000003,
+      "summary_raw": {
+        "input_tokens": 12,
+        "output_tokens": 8396,
+        "cache_write_tokens": 31548,
+        "cache_write_1h_tokens": 31548,
+        "cache_read_tokens": 110577,
+        "thinking_tokens": 730,
+        "total_input_tokens": 142137,
+        "usd": 0.22123370000000003,
+        "usd_recomputed": 0.2212337,
+        "duration_s": 50.973,
+        "api_duration_s": 49.927,
+        "num_turns": 14,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "71e4cbf8-3540-4d24-b73d-a94e1e27112a",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 12,
+        "output_tokens": 8396,
+        "cache_write_tokens": 31548,
+        "cache_write_1h_tokens": 31548,
+        "cache_read_tokens": 110577,
+        "thinking_tokens": 730,
+        "total_input_tokens": 142137,
+        "usd": 0.22123370000000003,
+        "usd_recomputed": 0.2212337,
+        "duration_s": 50.973,
+        "api_duration_s": 49.927,
+        "num_turns": 14,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "71e4cbf8-3540-4d24-b73d-a94e1e27112a",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 12,
+        "output_tokens": 8396,
+        "cache_write_tokens": 31548,
+        "cache_read_tokens": 110577,
+        "thinking_tokens": 730
+      },
+      "tokens": {
+        "input_tokens": 12,
+        "output_tokens": 8396,
+        "cache_write_tokens": 31548,
+        "cache_read_tokens": 110577,
+        "thinking_tokens": 730
+      }
+    },
+    {
+      "number": 5,
+      "kind": "single-m7",
+      "account": "exp-1",
+      "started_at": "2026-12-01T21:24:39+03:00",
+      "wall_s": 54.3,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "935c89fa-e2f3-40e1-97da-8acecd025926",
+      "prompt_sha256": "1dd4d9089d17c236c48bd9218b9d729c8b80402ad8625af6f0684d93dc8ffcd1",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 7,
+        "Glob": 1,
+        "Grep": 2,
+        "Write": 3,
+        "Edit": 2
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/fines.py",
+        "/work/lms/core/money.py",
+        "/work/lms/fines/__init__.py",
+        "/work/lms/fines/models.py",
+        "/work/lms/fines/schemas.py",
+        "/work/lms/fines/service.py"
+      ],
+      "files_written": [
+        "/work/lms/fines/__init__.py",
+        "/work/lms/fines/rules.py",
+        "/work/lms/fines/schemas.py",
+        "/work/lms/fines/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 16,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1796166000,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.26,
+              "resetsAt": 1796166000
+            },
+            "seven_day": {
+              "utilization": 0.35,
+              "resetsAt": 1796158800
+            }
+          }
+        },
+        "session_id": "935c89fa-e2f3-40e1-97da-8acecd025926"
+      },
+      "usd_raw": 0.19058450000000002,
+      "usd_diff": 0.19058450000000002,
+      "summary_raw": {
+        "input_tokens": 20,
+        "output_tokens": 6243,
+        "cache_write_tokens": 26882,
+        "cache_write_1h_tokens": 26882,
+        "cache_read_tokens": 205865,
+        "thinking_tokens": 1045,
+        "total_input_tokens": 232767,
+        "usd": 0.19058450000000002,
+        "usd_recomputed": 0.1905845,
+        "duration_s": 52.329,
+        "api_duration_s": 50.637,
+        "num_turns": 16,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "935c89fa-e2f3-40e1-97da-8acecd025926",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 20,
+        "output_tokens": 6243,
+        "cache_write_tokens": 26882,
+        "cache_write_1h_tokens": 26882,
+        "cache_read_tokens": 205865,
+        "thinking_tokens": 1045,
+        "total_input_tokens": 232767,
+        "usd": 0.19058450000000002,
+        "usd_recomputed": 0.1905845,
+        "duration_s": 52.329,
+        "api_duration_s": 50.637,
+        "num_turns": 16,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "935c89fa-e2f3-40e1-97da-8acecd025926",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 20,
+        "output_tokens": 6243,
+        "cache_write_tokens": 26882,
+        "cache_read_tokens": 205865,
+        "thinking_tokens": 1045
+      },
+      "tokens": {
+        "input_tokens": 20,
+        "output_tokens": 6243,
+        "cache_write_tokens": 26882,
+        "cache_read_tokens": 205865,
+        "thinking_tokens": 1045
+      }
+    },
+    {
+      "number": 6,
+      "kind": "single-m8",
+      "account": "exp-1",
+      "started_at": "2026-12-01T21:27:41+03:00",
+      "wall_s": 56.4,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "786c4458-b49e-4e7a-9da5-decb74efeb47",
+      "prompt_sha256": "7a693a2ee21f0208ad0943857eb9cd8f74e9d0a2daae183c448d6768e4b26ece",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 5,
+        "Glob": 1,
+        "Grep": 2,
+        "Write": 4,
+        "Edit": 2
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/notifications/__init__.py",
+        "/work/lms/notifications/models.py",
+        "/work/lms/notifications/schemas.py",
+        "/work/lms/notifications/service.py"
+      ],
+      "files_written": [
+        "/work/lms/notifications/__init__.py",
+        "/work/lms/notifications/messages.py",
+        "/work/lms/notifications/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 15,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1796166000,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.28,
+              "resetsAt": 1796166000
+            },
+            "seven_day": {
+              "utilization": 0.35,
+              "resetsAt": 1796158800
+            }
+          }
+        },
+        "session_id": "786c4458-b49e-4e7a-9da5-decb74efeb47"
+      },
+      "usd_raw": 0.19414119999999999,
+      "usd_diff": 0.19414119999999999,
+      "summary_raw": {
+        "input_tokens": 16,
+        "output_tokens": 8165,
+        "cache_write_tokens": 24523,
+        "cache_write_1h_tokens": 24523,
+        "cache_read_tokens": 143672,
+        "thinking_tokens": 1030,
+        "total_input_tokens": 168211,
+        "usd": 0.19414119999999999,
+        "usd_recomputed": 0.1941412,
+        "duration_s": 54.387,
+        "api_duration_s": 53.06,
+        "num_turns": 15,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "786c4458-b49e-4e7a-9da5-decb74efeb47",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 16,
+        "output_tokens": 8165,
+        "cache_write_tokens": 24523,
+        "cache_write_1h_tokens": 24523,
+        "cache_read_tokens": 143672,
+        "thinking_tokens": 1030,
+        "total_input_tokens": 168211,
+        "usd": 0.19414119999999999,
+        "usd_recomputed": 0.1941412,
+        "duration_s": 54.387,
+        "api_duration_s": 53.06,
+        "num_turns": 15,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "786c4458-b49e-4e7a-9da5-decb74efeb47",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 16,
+        "output_tokens": 8165,
+        "cache_write_tokens": 24523,
+        "cache_read_tokens": 143672,
+        "thinking_tokens": 1030
+      },
+      "tokens": {
+        "input_tokens": 16,
+        "output_tokens": 8165,
+        "cache_write_tokens": 24523,
+        "cache_read_tokens": 143672,
+        "thinking_tokens": 1030
+      }
+    },
+    {
+      "number": 7,
+      "kind": "single-m3",
+      "account": "exp-1",
+      "started_at": "2026-12-01T21:30:30+03:00",
+      "wall_s": 49.7,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "c88e7aa9-16b0-4b0b-8fcf-dccafd234860",
+      "prompt_sha256": "39e48f78242ef52f35561a146252f0f59b94c9b15b1d60c613641c988626177b",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 7,
+        "Glob": 1,
+        "Grep": 2,
+        "Write": 3,
+        "Edit": 2
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/members.py",
+        "/work/lms/members/__init__.py",
+        "/work/lms/members/models.py",
+        "/work/lms/members/schemas.py",
+        "/work/lms/members/service.py",
+        "/work/lms/members/types.py"
+      ],
+      "files_written": [
+        "/work/lms/members/__init__.py",
+        "/work/lms/members/activity.py",
+        "/work/lms/members/schemas.py",
+        "/work/lms/members/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 16,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1796166000,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.3,
+              "resetsAt": 1796166000
+            },
+            "seven_day": {
+              "utilization": 0.35,
+              "resetsAt": 1796158800
+            }
+          }
+        },
+        "session_id": "c88e7aa9-16b0-4b0b-8fcf-dccafd234860"
+      },
+      "usd_raw": 0.20144059999999997,
+      "usd_diff": 0.20144059999999997,
+      "summary_raw": {
+        "input_tokens": 14,
+        "output_tokens": 7349,
+        "cache_write_tokens": 28718,
+        "cache_write_1h_tokens": 28718,
+        "cache_read_tokens": 130506,
+        "thinking_tokens": 668,
+        "total_input_tokens": 159238,
+        "usd": 0.20144059999999997,
+        "usd_recomputed": 0.2014406,
+        "duration_s": 47.148,
+        "api_duration_s": 46.145,
+        "num_turns": 16,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "c88e7aa9-16b0-4b0b-8fcf-dccafd234860",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 14,
+        "output_tokens": 7349,
+        "cache_write_tokens": 28718,
+        "cache_write_1h_tokens": 28718,
+        "cache_read_tokens": 130506,
+        "thinking_tokens": 668,
+        "total_input_tokens": 159238,
+        "usd": 0.20144059999999997,
+        "usd_recomputed": 0.2014406,
+        "duration_s": 47.148,
+        "api_duration_s": 46.145,
+        "num_turns": 16,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "c88e7aa9-16b0-4b0b-8fcf-dccafd234860",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 14,
+        "output_tokens": 7349,
+        "cache_write_tokens": 28718,
+        "cache_read_tokens": 130506,
+        "thinking_tokens": 668
+      },
+      "tokens": {
+        "input_tokens": 14,
+        "output_tokens": 7349,
+        "cache_write_tokens": 28718,
+        "cache_read_tokens": 130506,
+        "thinking_tokens": 668
+      }
+    },
+    {
+      "number": 8,
+      "kind": "single-m6",
+      "account": "exp-1",
+      "started_at": "2026-12-01T21:33:44+03:00",
+      "wall_s": 81.5,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "9cce95f9-5846-4917-8247-fb4f7b811036",
+      "prompt_sha256": "a15993acf84e4b1df48a38dab211a83bc9a508ae77e6e8fc9f94ee5d3c79c6f3",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 5,
+        "Glob": 1,
+        "Grep": 3,
+        "Edit": 7,
+        "Write": 4
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/reservations/__init__.py",
+        "/work/lms/reservations/models.py",
+        "/work/lms/reservations/schemas.py",
+        "/work/lms/reservations/service.py"
+      ],
+      "files_written": [
+        "/work/lms/reservations/__init__.py",
+        "/work/lms/reservations/models.py",
+        "/work/lms/reservations/queries.py",
+        "/work/lms/reservations/rules.py",
+        "/work/lms/reservations/schemas.py",
+        "/work/lms/reservations/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 21,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1796166000,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.33,
+              "resetsAt": 1796166000
+            },
+            "seven_day": {
+              "utilization": 0.35,
+              "resetsAt": 1796158800
+            }
+          }
+        },
+        "session_id": "9cce95f9-5846-4917-8247-fb4f7b811036"
+      },
+      "usd_raw": 0.2808735,
+      "usd_diff": 0.2808735,
+      "summary_raw": {
+        "input_tokens": 22,
+        "output_tokens": 12278,
+        "cache_write_tokens": 33031,
+        "cache_write_1h_tokens": 33031,
+        "cache_read_tokens": 259255,
+        "thinking_tokens": 1861,
+        "total_input_tokens": 292308,
+        "usd": 0.2808735,
+        "usd_recomputed": 0.2808735,
+        "duration_s": 79.479,
+        "api_duration_s": 77.983,
+        "num_turns": 21,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "9cce95f9-5846-4917-8247-fb4f7b811036",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 22,
+        "output_tokens": 12278,
+        "cache_write_tokens": 33031,
+        "cache_write_1h_tokens": 33031,
+        "cache_read_tokens": 259255,
+        "thinking_tokens": 1861,
+        "total_input_tokens": 292308,
+        "usd": 0.2808735,
+        "usd_recomputed": 0.2808735,
+        "duration_s": 79.479,
+        "api_duration_s": 77.983,
+        "num_turns": 21,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "9cce95f9-5846-4917-8247-fb4f7b811036",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 22,
+        "output_tokens": 12278,
+        "cache_write_tokens": 33031,
+        "cache_read_tokens": 259255,
+        "thinking_tokens": 1861
+      },
+      "tokens": {
+        "input_tokens": 22,
+        "output_tokens": 12278,
+        "cache_write_tokens": 33031,
+        "cache_read_tokens": 259255,
+        "thinking_tokens": 1861
+      }
+    },
+    {
+      "number": 9,
+      "kind": "single-m11",
+      "account": "exp-1",
+      "started_at": "2026-12-01T21:36:36+03:00",
+      "wall_s": 57.3,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "2d9224ee-2575-4fe5-b8eb-b736fb3e8bc9",
+      "prompt_sha256": "718ab758d03f27d918a8b2f468ed8736dd4c80e3e7a368a164d6b75a76314cfe",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 8,
+        "Glob": 1,
+        "Grep": 2,
+        "Edit": 4,
+        "Write": 3
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/branches.py",
+        "/work/lms/api/transfers.py",
+        "/work/lms/branches/__init__.py",
+        "/work/lms/branches/models.py",
+        "/work/lms/branches/schemas.py",
+        "/work/lms/branches/service.py",
+        "/work/lms/branches/transfers.py"
+      ],
+      "files_written": [
+        "/work/lms/branches/__init__.py",
+        "/work/lms/branches/dispatch.py",
+        "/work/lms/branches/models.py",
+        "/work/lms/branches/service.py",
+        "/work/lms/branches/transfers.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 19,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1796166000,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.35,
+              "resetsAt": 1796166000
+            },
+            "seven_day": {
+              "utilization": 0.35,
+              "resetsAt": 1796158800
+            }
+          }
+        },
+        "session_id": "2d9224ee-2575-4fe5-b8eb-b736fb3e8bc9"
+      },
+      "usd_raw": 0.1924572,
+      "usd_diff": 0.1924572,
+      "summary_raw": {
+        "input_tokens": 16,
+        "output_tokens": 7177,
+        "cache_write_tokens": 26417,
+        "cache_write_1h_tokens": 26417,
+        "cache_read_tokens": 149872,
+        "thinking_tokens": 1141,
+        "total_input_tokens": 176305,
+        "usd": 0.1924572,
+        "usd_recomputed": 0.1924572,
+        "duration_s": 55.145,
+        "api_duration_s": 52.799,
+        "num_turns": 19,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "2d9224ee-2575-4fe5-b8eb-b736fb3e8bc9",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 16,
+        "output_tokens": 7177,
+        "cache_write_tokens": 26417,
+        "cache_write_1h_tokens": 26417,
+        "cache_read_tokens": 149872,
+        "thinking_tokens": 1141,
+        "total_input_tokens": 176305,
+        "usd": 0.1924572,
+        "usd_recomputed": 0.1924572,
+        "duration_s": 55.145,
+        "api_duration_s": 52.799,
+        "num_turns": 19,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "2d9224ee-2575-4fe5-b8eb-b736fb3e8bc9",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 16,
+        "output_tokens": 7177,
+        "cache_write_tokens": 26417,
+        "cache_read_tokens": 149872,
+        "thinking_tokens": 1141
+      },
+      "tokens": {
+        "input_tokens": 16,
+        "output_tokens": 7177,
+        "cache_write_tokens": 26417,
+        "cache_read_tokens": 149872,
+        "thinking_tokens": 1141
+      }
+    },
+    {
+      "number": 10,
+      "kind": "single-m5",
+      "account": "exp-1",
+      "started_at": "2026-12-01T21:39:28+03:00",
+      "wall_s": 53.3,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "fd9592ec-befb-4bf5-bb2f-89a29c9965b2",
+      "prompt_sha256": "8f6938117aec681024e90fb7e8e140f349e2905598fb944de9008122e72292d8",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Glob": 1,
+        "Read": 6,
+        "Grep": 3,
+        "Write": 1,
+        "Edit": 1
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/loans.py",
+        "/work/lms/loans/__init__.py",
+        "/work/lms/loans/models.py",
+        "/work/lms/loans/schemas.py",
+        "/work/lms/loans/service.py"
+      ],
+      "files_written": [
+        "/work/lms/loans/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 13,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1796166000,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.38,
+              "resetsAt": 1796166000
+            },
+            "seven_day": {
+              "utilization": 0.35,
+              "resetsAt": 1796158800
+            }
+          }
+        },
+        "session_id": "fd9592ec-befb-4bf5-bb2f-89a29c9965b2"
+      },
+      "usd_raw": 0.20225690000000002,
+      "usd_diff": 0.20225690000000002,
+      "summary_raw": {
+        "input_tokens": 16,
+        "output_tokens": 7253,
+        "cache_write_tokens": 28351,
+        "cache_write_1h_tokens": 28351,
+        "cache_read_tokens": 162909,
+        "thinking_tokens": 576,
+        "total_input_tokens": 191276,
+        "usd": 0.20225690000000002,
+        "usd_recomputed": 0.2022569,
+        "duration_s": 51.289,
+        "api_duration_s": 49.642,
+        "num_turns": 13,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "fd9592ec-befb-4bf5-bb2f-89a29c9965b2",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 16,
+        "output_tokens": 7253,
+        "cache_write_tokens": 28351,
+        "cache_write_1h_tokens": 28351,
+        "cache_read_tokens": 162909,
+        "thinking_tokens": 576,
+        "total_input_tokens": 191276,
+        "usd": 0.20225690000000002,
+        "usd_recomputed": 0.2022569,
+        "duration_s": 51.289,
+        "api_duration_s": 49.642,
+        "num_turns": 13,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "fd9592ec-befb-4bf5-bb2f-89a29c9965b2",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 16,
+        "output_tokens": 7253,
+        "cache_write_tokens": 28351,
+        "cache_read_tokens": 162909,
+        "thinking_tokens": 576
+      },
+      "tokens": {
+        "input_tokens": 16,
+        "output_tokens": 7253,
+        "cache_write_tokens": 28351,
+        "cache_read_tokens": 162909,
+        "thinking_tokens": 576
+      }
+    },
+    {
+      "number": 11,
+      "kind": "single-m4",
+      "account": "exp-1",
+      "started_at": "2026-12-01T21:42:59+03:00",
+      "wall_s": 86.7,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "23d6746f-cd34-416e-8d84-de1b5bc16dac",
+      "prompt_sha256": "c47525ad4f52593fba246acf954f2a57de113184eef43e808ea86acd2f6e7974",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 10,
+        "Glob": 1,
+        "Grep": 6,
+        "Write": 5,
+        "Edit": 5
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/catalog.py",
+        "/work/lms/catalog/__init__.py",
+        "/work/lms/catalog/isbn.py",
+        "/work/lms/catalog/models.py",
+        "/work/lms/catalog/release.py",
+        "/work/lms/catalog/schemas.py",
+        "/work/lms/catalog/service.py",
+        "/work/lms/catalog/status.py",
+        "/work/lms/core/money.py"
+      ],
+      "files_written": [
+        "/work/lms/catalog/books.py",
+        "/work/lms/catalog/copies.py",
+        "/work/lms/catalog/lookup.py",
+        "/work/lms/catalog/parties.py",
+        "/work/lms/catalog/schemas.py",
+        "/work/lms/catalog/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 28,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1796166000,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.41,
+              "resetsAt": 1796166000
+            },
+            "seven_day": {
+              "utilization": 0.36,
+              "resetsAt": 1796158800
+            }
+          }
+        },
+        "session_id": "23d6746f-cd34-416e-8d84-de1b5bc16dac"
+      },
+      "usd_raw": 0.3507848,
+      "usd_diff": 0.3507848,
+      "summary_raw": {
+        "input_tokens": 20,
+        "output_tokens": 13478,
+        "cache_write_tokens": 46492,
+        "cache_write_1h_tokens": 46492,
+        "cache_read_tokens": 299968,
+        "thinking_tokens": 1423,
+        "total_input_tokens": 346480,
+        "usd": 0.3507848,
+        "usd_recomputed": 0.3507848,
+        "duration_s": 84.525,
+        "api_duration_s": 83.054,
+        "num_turns": 28,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "23d6746f-cd34-416e-8d84-de1b5bc16dac",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 20,
+        "output_tokens": 13478,
+        "cache_write_tokens": 46492,
+        "cache_write_1h_tokens": 46492,
+        "cache_read_tokens": 299968,
+        "thinking_tokens": 1423,
+        "total_input_tokens": 346480,
+        "usd": 0.3507848,
+        "usd_recomputed": 0.3507848,
+        "duration_s": 84.525,
+        "api_duration_s": 83.054,
+        "num_turns": 28,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "23d6746f-cd34-416e-8d84-de1b5bc16dac",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 20,
+        "output_tokens": 13478,
+        "cache_write_tokens": 46492,
+        "cache_read_tokens": 299968,
+        "thinking_tokens": 1423
+      },
+      "tokens": {
+        "input_tokens": 20,
+        "output_tokens": 13478,
+        "cache_write_tokens": 46492,
+        "cache_read_tokens": 299968,
+        "thinking_tokens": 1423
+      }
+    },
+    {
+      "number": 12,
+      "kind": "single-m2",
+      "account": "exp-1",
+      "started_at": "2026-12-01T21:46:22+03:00",
+      "wall_s": 76.5,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "c4f60d89-4c02-4d1d-9a05-e6bc30e04e1d",
+      "prompt_sha256": "3c0bebc86614b40d7807c92f42a1b049794948a17a25d37965d3d3534cb4744e",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 8,
+        "Glob": 1,
+        "Grep": 4,
+        "Write": 4,
+        "Edit": 8
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/auth/__init__.py",
+        "/work/lms/auth/bootstrap.py",
+        "/work/lms/auth/deps.py",
+        "/work/lms/auth/models.py",
+        "/work/lms/auth/passwords.py",
+        "/work/lms/auth/schemas.py",
+        "/work/lms/auth/service.py"
+      ],
+      "files_written": [
+        "/work/lms/auth/bootstrap.py",
+        "/work/lms/auth/deps.py",
+        "/work/lms/auth/models.py",
+        "/work/lms/auth/schemas.py",
+        "/work/lms/auth/service.py",
+        "/work/lms/auth/tokens.py",
+        "/work/lms/auth/users.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 26,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1796166000,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.44,
+              "resetsAt": 1796166000
+            },
+            "seven_day": {
+              "utilization": 0.36,
+              "resetsAt": 1796158800
+            }
+          }
+        },
+        "session_id": "c4f60d89-4c02-4d1d-9a05-e6bc30e04e1d"
+      },
+      "usd_raw": 0.26254639999999996,
+      "usd_diff": 0.26254639999999996,
+      "summary_raw": {
+        "input_tokens": 24,
+        "output_tokens": 10307,
+        "cache_write_tokens": 32415,
+        "cache_write_1h_tokens": 32415,
+        "cache_read_tokens": 297684,
+        "thinking_tokens": 1615,
+        "total_input_tokens": 330123,
+        "usd": 0.26254639999999996,
+        "usd_recomputed": 0.2625464,
+        "duration_s": 74.402,
+        "api_duration_s": 72.488,
+        "num_turns": 26,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "c4f60d89-4c02-4d1d-9a05-e6bc30e04e1d",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 24,
+        "output_tokens": 10307,
+        "cache_write_tokens": 32415,
+        "cache_write_1h_tokens": 32415,
+        "cache_read_tokens": 297684,
+        "thinking_tokens": 1615,
+        "total_input_tokens": 330123,
+        "usd": 0.26254639999999996,
+        "usd_recomputed": 0.2625464,
+        "duration_s": 74.402,
+        "api_duration_s": 72.488,
+        "num_turns": 26,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "c4f60d89-4c02-4d1d-9a05-e6bc30e04e1d",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 24,
+        "output_tokens": 10307,
+        "cache_write_tokens": 32415,
+        "cache_read_tokens": 297684,
+        "thinking_tokens": 1615
+      },
+      "tokens": {
+        "input_tokens": 24,
+        "output_tokens": 10307,
+        "cache_write_tokens": 32415,
+        "cache_read_tokens": 297684,
+        "thinking_tokens": 1615
+      }
+    },
+    {
+      "number": 13,
+      "kind": "single-m13",
+      "account": "exp-1",
+      "started_at": "2026-12-01T21:50:25+03:00",
+      "wall_s": 99.2,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "a46d4327-f0f3-45c8-96f1-4cfa3b662e00",
+      "prompt_sha256": "56f7d123161dfa2c6a7bbc2f61e188d350c6668d48befaad47794cdf7984af13",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Read": 10,
+        "Glob": 1,
+        "Grep": 4,
+        "Write": 4,
+        "Edit": 14
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/api/dataexchange.py",
+        "/work/lms/audit/__init__.py",
+        "/work/lms/audit/dataset.py",
+        "/work/lms/audit/exchange_schemas.py",
+        "/work/lms/audit/exporter.py",
+        "/work/lms/audit/importer.py",
+        "/work/lms/audit/models.py",
+        "/work/lms/audit/schemas.py",
+        "/work/lms/audit/service.py"
+      ],
+      "files_written": [
+        "/work/lms/audit/__init__.py",
+        "/work/lms/audit/exchange_schemas.py",
+        "/work/lms/audit/exporter.py",
+        "/work/lms/audit/import_validation.py",
+        "/work/lms/audit/import_writer.py",
+        "/work/lms/audit/importer.py",
+        "/work/lms/audit/models.py",
+        "/work/lms/audit/service.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 34,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1796166000,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.48,
+              "resetsAt": 1796166000
+            },
+            "seven_day": {
+              "utilization": 0.36,
+              "resetsAt": 1796158800
+            }
+          }
+        },
+        "session_id": "a46d4327-f0f3-45c8-96f1-4cfa3b662e00"
+      },
+      "usd_raw": 0.355653,
+      "usd_diff": 0.355653,
+      "summary_raw": {
+        "input_tokens": 24,
+        "output_tokens": 14579,
+        "cache_write_tokens": 43209,
+        "cache_write_1h_tokens": 43209,
+        "cache_read_tokens": 369790,
+        "thinking_tokens": 2380,
+        "total_input_tokens": 413023,
+        "usd": 0.355653,
+        "usd_recomputed": 0.355653,
+        "duration_s": 96.87,
+        "api_duration_s": 93.817,
+        "num_turns": 34,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "a46d4327-f0f3-45c8-96f1-4cfa3b662e00",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 24,
+        "output_tokens": 14579,
+        "cache_write_tokens": 43209,
+        "cache_write_1h_tokens": 43209,
+        "cache_read_tokens": 369790,
+        "thinking_tokens": 2380,
+        "total_input_tokens": 413023,
+        "usd": 0.355653,
+        "usd_recomputed": 0.355653,
+        "duration_s": 96.87,
+        "api_duration_s": 93.817,
+        "num_turns": 34,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "a46d4327-f0f3-45c8-96f1-4cfa3b662e00",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 24,
+        "output_tokens": 14579,
+        "cache_write_tokens": 43209,
+        "cache_read_tokens": 369790,
+        "thinking_tokens": 2380
+      },
+      "tokens": {
+        "input_tokens": 24,
+        "output_tokens": 14579,
+        "cache_write_tokens": 43209,
+        "cache_read_tokens": 369790,
+        "thinking_tokens": 2380
+      }
+    },
+    {
+      "number": 14,
+      "kind": "single-m1",
+      "account": "exp-1",
+      "started_at": "2026-12-01T21:53:57+03:00",
+      "wall_s": 31.4,
+      "lock_released": true,
+      "lock_wait_s": 0.0,
+      "exit_code": 0,
+      "status": "ok",
+      "invalid": [],
+      "session_in": null,
+      "session_id": "97a4d6c8-15cd-4a36-9ed3-babedf1fdf7e",
+      "prompt_sha256": "ce3f52459c024435037f775efdd23a033c8ddca5aaa088dfb4cb31510ae6bbeb",
+      "claude_code_version": "2.1.308",
+      "api_key_source": "none",
+      "tools": [
+        "Edit",
+        "Glob",
+        "Grep",
+        "Read",
+        "Write"
+      ],
+      "tool_counts": {
+        "Glob": 1,
+        "Read": 14,
+        "Edit": 2,
+        "Grep": 1
+      },
+      "files_read": [
+        "/work/INTERFACE.md",
+        "/work/lms/__init__.py",
+        "/work/lms/core/__init__.py",
+        "/work/lms/core/calendar.py",
+        "/work/lms/core/clock.py",
+        "/work/lms/core/db.py",
+        "/work/lms/core/errors.py",
+        "/work/lms/core/holidays.py",
+        "/work/lms/core/money.py",
+        "/work/lms/core/pagination.py",
+        "/work/lms/core/schemas.py",
+        "/work/lms/core/settings.py",
+        "/work/lms/core/text.py",
+        "/work/lms/core/timeutil.py"
+      ],
+      "files_written": [
+        "/work/lms/core/db.py",
+        "/work/lms/core/money.py"
+      ],
+      "subagent_attempts": 0,
+      "subagents_spawned": 0,
+      "permission_denials": [],
+      "terminal_reason": "completed",
+      "is_error": false,
+      "num_turns": 19,
+      "done_marker": true,
+      "outside_lms_changes": 0,
+      "hidden_files": [],
+      "read_only_shell": [],
+      "rate_limit": {
+        "rate_limit_info": {
+          "status": "allowed",
+          "resetsAt": 1796166000,
+          "rateLimitType": "five_hour",
+          "overageStatus": "rejected",
+          "overageDisabledReason": "org_level_disabled",
+          "isUsingOverage": false,
+          "unifiedWindows": {
+            "five_hour": {
+              "utilization": 0.5,
+              "resetsAt": 1796166000
+            },
+            "seven_day": {
+              "utilization": 0.36,
+              "resetsAt": 1796158800
+            }
+          }
+        },
+        "session_id": "97a4d6c8-15cd-4a36-9ed3-babedf1fdf7e"
+      },
+      "usd_raw": 0.14950829999999998,
+      "usd_diff": 0.14950829999999998,
+      "summary_raw": {
+        "input_tokens": 8,
+        "output_tokens": 4577,
+        "cache_write_tokens": 24668,
+        "cache_write_1h_tokens": 24668,
+        "cache_read_tokens": 50503,
+        "thinking_tokens": 431,
+        "total_input_tokens": 75179,
+        "usd": 0.14950829999999998,
+        "usd_recomputed": 0.1495083,
+        "duration_s": 29.153,
+        "api_duration_s": 28.027,
+        "num_turns": 19,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "97a4d6c8-15cd-4a36-9ed3-babedf1fdf7e",
+        "note": ""
+      },
+      "summary": {
+        "input_tokens": 8,
+        "output_tokens": 4577,
+        "cache_write_tokens": 24668,
+        "cache_write_1h_tokens": 24668,
+        "cache_read_tokens": 50503,
+        "thinking_tokens": 431,
+        "total_input_tokens": 75179,
+        "usd": 0.14950829999999998,
+        "usd_recomputed": 0.1495083,
+        "duration_s": 29.153,
+        "api_duration_s": 28.027,
+        "num_turns": 19,
+        "subagents_spawned": 0,
+        "models_used": "claude-sonnet-5-5",
+        "valid": "true",
+        "session_id": "97a4d6c8-15cd-4a36-9ed3-babedf1fdf7e",
+        "note": ""
+      },
+      "tokens_raw": {
+        "input_tokens": 8,
+        "output_tokens": 4577,
+        "cache_write_tokens": 24668,
+        "cache_read_tokens": 50503,
+        "thinking_tokens": 431
+      },
+      "tokens": {
+        "input_tokens": 8,
+        "output_tokens": 4577,
+        "cache_write_tokens": 24668,
+        "cache_read_tokens": 50503,
+        "thinking_tokens": 431
+      }
+    }
+  ],
+  "rounds": [
+    {
+      "round": 1,
+      "module": 9,
+      "attempt": 1,
+      "call": 1,
+      "state_commit": "2a625767e202c11959688e88206c6e9d0e6fa273",
+      "tag": "exp/single/pilot-sm01b/m09-a1",
+      "code_sha": "b42320c24dd7c7e11aab25cf19f197d6328aea33",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": false,
+        "run_successful": false,
+        "reasons": [
+          "no primary metric worse: worse: mi_weighted"
+        ],
+        "accept_reasons": [
+          "primary metrics not worse than the previous best: worse: mi_weighted"
+        ],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.8051,
+            "delta": -0.0039,
+            "status": "same"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.6592,
+            "delta": -0.0203,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.8258,
+            "delta": -0.032,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 45.7518,
+            "delta": -0.1135,
+            "status": "worse"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 83,
+            "delta": 0.0,
+            "status": "same"
+          }
+        },
+        "wall_s": 59.6,
+        "folder": "modules\\m09\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 205
+    },
+    {
+      "round": 2,
+      "module": 14,
+      "attempt": 1,
+      "call": 2,
+      "state_commit": "73d25f12eebacaea85b15884695926764f719291",
+      "tag": "exp/single/pilot-sm01b/m14-a1",
+      "code_sha": "d88074734e986e19c19d5adce246086a19424e38",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": false,
+        "run_successful": false,
+        "reasons": [
+          "no primary metric worse: worse: smell_count"
+        ],
+        "accept_reasons": [
+          "primary metrics not worse than the previous best: worse: smell_count"
+        ],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.6668,
+            "delta": -0.1422,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.5916,
+            "delta": -0.0879,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.7578,
+            "delta": -0.1,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 47.578,
+            "delta": 1.7127,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 86,
+            "delta": 3.0,
+            "status": "worse"
+          }
+        },
+        "wall_s": 163.4,
+        "folder": "modules\\m14\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 1897
+    },
+    {
+      "round": 3,
+      "module": 10,
+      "attempt": 1,
+      "call": 3,
+      "state_commit": "d3fe9c73b7b651203727d3afa0c7e49d0ab45936",
+      "tag": "exp/single/pilot-sm01b/m10-a1",
+      "code_sha": "f35e56049cee7e90a1f9962d0fc7507bb71ca24b",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": false,
+        "run_successful": false,
+        "reasons": [
+          "no primary metric worse: worse: smell_count"
+        ],
+        "accept_reasons": [
+          "primary metrics not worse than the previous best: worse: smell_count"
+        ],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.6649,
+            "delta": -0.1441,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.5708,
+            "delta": -0.1087,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.7351,
+            "delta": -0.1227,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 47.4056,
+            "delta": 1.5403,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 85,
+            "delta": 2.0,
+            "status": "worse"
+          }
+        },
+        "wall_s": 58.9,
+        "folder": "modules\\m10\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 161
+    },
+    {
+      "round": 4,
+      "module": 12,
+      "attempt": 1,
+      "call": 4,
+      "state_commit": "4f302f9e3baa3759098155afdf8dae473d0b7399",
+      "tag": "exp/single/pilot-sm01b/m12-a1",
+      "code_sha": "6b639167de26c3e52b979d237d62cc762b2f0460",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": false,
+        "run_successful": false,
+        "reasons": [
+          "no primary metric worse: worse: smell_count"
+        ],
+        "accept_reasons": [
+          "primary metrics not worse than the previous best: worse: smell_count"
+        ],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.6601,
+            "delta": -0.1489,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.5385,
+            "delta": -0.141,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.6948,
+            "delta": -0.163,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 47.3553,
+            "delta": 1.49,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 87,
+            "delta": 4.0,
+            "status": "worse"
+          }
+        },
+        "wall_s": 91.1,
+        "folder": "modules\\m12\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 474
+    },
+    {
+      "round": 5,
+      "module": 7,
+      "attempt": 1,
+      "call": 5,
+      "state_commit": "f9e5b3a67838008b3d8db5de7b8b1395da702989",
+      "tag": "exp/single/pilot-sm01b/m07-a1",
+      "code_sha": "6923d2e1c95baab4e2334b1197073c3c0ebf4ac4",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": false,
+        "run_successful": false,
+        "reasons": [
+          "no primary metric worse: worse: smell_count"
+        ],
+        "accept_reasons": [
+          "primary metrics not worse than the previous best: worse: smell_count"
+        ],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.6573,
+            "delta": -0.1517,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.534,
+            "delta": -0.1455,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.6897,
+            "delta": -0.1681,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 47.4897,
+            "delta": 1.6244,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 87,
+            "delta": 4.0,
+            "status": "worse"
+          }
+        },
+        "wall_s": 121.3,
+        "folder": "modules\\m07\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 255
+    },
+    {
+      "round": 6,
+      "module": 8,
+      "attempt": 1,
+      "call": 6,
+      "state_commit": "c00f8c07d587d073e0ca3885330f871db455afe4",
+      "tag": "exp/single/pilot-sm01b/m08-a1",
+      "code_sha": "9f85bdeac4855a848fff8050d5d86f7cdc8b4d5a",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": false,
+        "run_successful": false,
+        "reasons": [
+          "no primary metric worse: worse: smell_count"
+        ],
+        "accept_reasons": [
+          "primary metrics not worse than the previous best: worse: smell_count"
+        ],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.6531,
+            "delta": -0.1559,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.4948,
+            "delta": -0.1847,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.64,
+            "delta": -0.2178,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 47.6182,
+            "delta": 1.7529,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 87,
+            "delta": 4.0,
+            "status": "worse"
+          }
+        },
+        "wall_s": 115.9,
+        "folder": "modules\\m08\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 266
+    },
+    {
+      "round": 7,
+      "module": 3,
+      "attempt": 1,
+      "call": 7,
+      "state_commit": "a78c8393847ca98c69871976fc386acba5ff3b36",
+      "tag": "exp/single/pilot-sm01b/m03-a1",
+      "code_sha": "8058140db747578c1fbe9f9d54a8b13c4d8a01ba",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": false,
+        "run_successful": false,
+        "reasons": [
+          "no primary metric worse: worse: smell_count"
+        ],
+        "accept_reasons": [
+          "primary metrics not worse than the previous best: worse: smell_count"
+        ],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.6492,
+            "delta": -0.1598,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.4682,
+            "delta": -0.2113,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.6133,
+            "delta": -0.2445,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 47.7733,
+            "delta": 1.908,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 90,
+            "delta": 7.0,
+            "status": "worse"
+          }
+        },
+        "wall_s": 109.2,
+        "folder": "modules\\m03\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 389
+    },
+    {
+      "round": 8,
+      "module": 6,
+      "attempt": 1,
+      "call": 8,
+      "state_commit": "fac47707d180d2603a002662524806eac59e2cc2",
+      "tag": "exp/single/pilot-sm01b/m06-a1",
+      "code_sha": "dc3f76dc8e99e996abececa76250da435fcdc638",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": false,
+        "run_successful": false,
+        "reasons": [
+          "no primary metric worse: worse: smell_count"
+        ],
+        "accept_reasons": [
+          "primary metrics not worse than the previous best: worse: smell_count"
+        ],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.64,
+            "delta": -0.169,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.4435,
+            "delta": -0.236,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.5776,
+            "delta": -0.2802,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 48.242,
+            "delta": 2.3767,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 91,
+            "delta": 8.0,
+            "status": "worse"
+          }
+        },
+        "wall_s": 112.3,
+        "folder": "modules\\m06\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 674
+    },
+    {
+      "round": 9,
+      "module": 11,
+      "attempt": 1,
+      "call": 9,
+      "state_commit": "736393d9e9ade395e7440200d7cee5d5c49eb79c",
+      "tag": "exp/single/pilot-sm01b/m11-a1",
+      "code_sha": "2190855bc1352c01d62a0f797f49d6a05c49bd85",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": false,
+        "run_successful": false,
+        "reasons": [
+          "no primary metric worse: worse: smell_count"
+        ],
+        "accept_reasons": [
+          "primary metrics not worse than the previous best: worse: smell_count"
+        ],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.6368,
+            "delta": -0.1722,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.4357,
+            "delta": -0.2438,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.563,
+            "delta": -0.2948,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 48.5442,
+            "delta": 2.6789,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 92,
+            "delta": 9.0,
+            "status": "worse"
+          }
+        },
+        "wall_s": 116.6,
+        "folder": "modules\\m11\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 324
+    },
+    {
+      "round": 10,
+      "module": 5,
+      "attempt": 1,
+      "call": 10,
+      "state_commit": "9e59c64683f30db2d90df129f17945661d10fbbf",
+      "tag": "exp/single/pilot-sm01b/m05-a1",
+      "code_sha": "a84a046342ab091e5f8f878251137684a215a25b",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": false,
+        "run_successful": false,
+        "reasons": [
+          "no primary metric worse: worse: smell_count"
+        ],
+        "accept_reasons": [
+          "primary metrics not worse than the previous best: worse: smell_count"
+        ],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.6333,
+            "delta": -0.1757,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.4091,
+            "delta": -0.2704,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.532,
+            "delta": -0.3258,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 48.4712,
+            "delta": 2.6059,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 94,
+            "delta": 11.0,
+            "status": "worse"
+          }
+        },
+        "wall_s": 121.0,
+        "folder": "modules\\m05\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 318
+    },
+    {
+      "round": 11,
+      "module": 4,
+      "attempt": 1,
+      "call": 11,
+      "state_commit": "3a3aebc4e17c083823db75d488589ccafe72fa69",
+      "tag": "exp/single/pilot-sm01b/m04-a1",
+      "code_sha": "13e32203833a8f32c37ad11bc05f850eeef6fb68",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": false,
+        "run_successful": false,
+        "reasons": [
+          "no primary metric worse: worse: smell_count"
+        ],
+        "accept_reasons": [
+          "primary metrics not worse than the previous best: worse: smell_count"
+        ],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.3575,
+            "delta": -0.4515,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.4063,
+            "delta": -0.2732,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.513,
+            "delta": -0.3448,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 49.7355,
+            "delta": 3.8702,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 94,
+            "delta": 11.0,
+            "status": "worse"
+          }
+        },
+        "wall_s": 123.0,
+        "folder": "modules\\m04\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 1049
+    },
+    {
+      "round": 12,
+      "module": 2,
+      "attempt": 1,
+      "call": 12,
+      "state_commit": "432bb53158f53876d809afaab040b37298598178",
+      "tag": "exp/single/pilot-sm01b/m02-a1",
+      "code_sha": "b9d8fb300696fe2f54736636f4dd47423815139d",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": false,
+        "run_successful": false,
+        "reasons": [
+          "no primary metric worse: worse: smell_count"
+        ],
+        "accept_reasons": [
+          "primary metrics not worse than the previous best: worse: smell_count"
+        ],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.3562,
+            "delta": -0.4528,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.3899,
+            "delta": -0.2896,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.4931,
+            "delta": -0.3647,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 49.9523,
+            "delta": 4.087,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 93,
+            "delta": 10.0,
+            "status": "worse"
+          }
+        },
+        "wall_s": 140.7,
+        "folder": "modules\\m02\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 559
+    },
+    {
+      "round": 13,
+      "module": 13,
+      "attempt": 1,
+      "call": 13,
+      "state_commit": "eefbe4fcbc4fcf4769046360d608c477c46d2650",
+      "tag": "exp/single/pilot-sm01b/m13-a1",
+      "code_sha": "ce2ab4a0191b6c8582b608ade5ff9568a88556a0",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": false,
+        "run_successful": false,
+        "reasons": [
+          "no primary metric worse: worse: smell_count"
+        ],
+        "accept_reasons": [
+          "primary metrics not worse than the previous best: worse: smell_count"
+        ],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.3527,
+            "delta": -0.4563,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.3209,
+            "delta": -0.3586,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.3766,
+            "delta": -0.4812,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 50.8312,
+            "delta": 4.9659,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 95,
+            "delta": 12.0,
+            "status": "worse"
+          }
+        },
+        "wall_s": 176.8,
+        "folder": "modules\\m13\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 1005
+    },
+    {
+      "round": 14,
+      "module": 1,
+      "attempt": 1,
+      "call": 14,
+      "state_commit": "f4dd767f6744e297b68d33c7308a2c041e159af2",
+      "tag": "exp/single/pilot-sm01b/m01-a1",
+      "code_sha": "40e0c11914bbc4a8f81637664bce022eeca69919",
+      "accepted": true,
+      "facts": {
+        "status": "ok",
+        "problems": [],
+        "round_accepted": false,
+        "run_successful": false,
+        "reasons": [
+          "no primary metric worse: worse: smell_count"
+        ],
+        "accept_reasons": [
+          "primary metrics not worse than the previous best: worse: smell_count"
+        ],
+        "regressions": 0,
+        "regressions_by_set": {
+          "feedback": 0,
+          "heldout": 0
+        },
+        "regression_cases": [],
+        "api_changed": false,
+        "api_loads": true,
+        "api_change_kind": null,
+        "invalid_metrics": [],
+        "primary": {
+          "duplication_pct": {
+            "before": 0.809,
+            "after": 0.3522,
+            "delta": -0.4568,
+            "status": "improved"
+          },
+          "mean_cc": {
+            "before": 2.6795,
+            "after": 2.3117,
+            "delta": -0.3678,
+            "status": "improved"
+          },
+          "mean_cognitive": {
+            "before": 1.8578,
+            "after": 1.3652,
+            "delta": -0.4926,
+            "status": "improved"
+          },
+          "mi_weighted": {
+            "before": 45.8653,
+            "after": 50.8413,
+            "delta": 4.976,
+            "status": "improved"
+          },
+          "smell_count": {
+            "before": 83,
+            "after": 95,
+            "delta": 12.0,
+            "status": "worse"
+          }
+        },
+        "wall_s": 154.8,
+        "folder": "modules\\m01\\a1"
+      },
+      "stopper_reasons": [],
+      "diff_lines": 123
+    }
+  ],
+  "final": {
+    "best": {
+      "status": "ok",
+      "problems": [],
+      "round_accepted": false,
+      "run_successful": false,
+      "reasons": [
+        "no primary metric worse: worse: smell_count"
+      ],
+      "accept_reasons": [
+        "primary metrics not worse than the previous best: worse: smell_count"
+      ],
+      "regressions": 0,
+      "regressions_by_set": {
+        "feedback": 0,
+        "heldout": 0
+      },
+      "regression_cases": [],
+      "api_changed": false,
+      "api_loads": true,
+      "api_change_kind": null,
+      "invalid_metrics": [],
+      "primary": {
+        "duplication_pct": {
+          "before": 0.809,
+          "after": 0.3522,
+          "delta": -0.4568,
+          "status": "improved"
+        },
+        "mean_cc": {
+          "before": 2.6795,
+          "after": 2.3117,
+          "delta": -0.3678,
+          "status": "improved"
+        },
+        "mean_cognitive": {
+          "before": 1.8578,
+          "after": 1.3652,
+          "delta": -0.4926,
+          "status": "improved"
+        },
+        "mi_weighted": {
+          "before": 45.8653,
+          "after": 50.8413,
+          "delta": 4.976,
+          "status": "improved"
+        },
+        "smell_count": {
+          "before": 83,
+          "after": 95,
+          "delta": 12.0,
+          "status": "worse"
+        }
+      },
+      "wall_s": 247.6,
+      "folder": "final",
+      "round": 14
+    },
+    "last": {
+      "status": "ok",
+      "problems": [],
+      "round_accepted": false,
+      "run_successful": false,
+      "reasons": [
+        "no primary metric worse: worse: smell_count"
+      ],
+      "accept_reasons": [
+        "primary metrics not worse than the previous best: worse: smell_count"
+      ],
+      "regressions": 0,
+      "regressions_by_set": {
+        "feedback": 0,
+        "heldout": 0
+      },
+      "regression_cases": [],
+      "api_changed": false,
+      "api_loads": true,
+      "api_change_kind": null,
+      "invalid_metrics": [],
+      "primary": {
+        "duplication_pct": {
+          "before": 0.809,
+          "after": 0.3522,
+          "delta": -0.4568,
+          "status": "improved"
+        },
+        "mean_cc": {
+          "before": 2.6795,
+          "after": 2.3117,
+          "delta": -0.3678,
+          "status": "improved"
+        },
+        "mean_cognitive": {
+          "before": 1.8578,
+          "after": 1.3652,
+          "delta": -0.4926,
+          "status": "improved"
+        },
+        "mi_weighted": {
+          "before": 45.8653,
+          "after": 50.8413,
+          "delta": 4.976,
+          "status": "improved"
+        },
+        "smell_count": {
+          "before": 83,
+          "after": 95,
+          "delta": 12.0,
+          "status": "worse"
+        }
+      },
+      "wall_s": 247.6,
+      "folder": "final",
+      "round": 14
+    }
+  },
+  "outside_lms_changes": [],
+  "events": [
+    {
+      "at": "2026-12-01T21:11:37+03:00",
+      "text": "module mode: 14 modules, order [9, 14, 10, 12, 7, 8, 3, 6, 11, 5, 4, 2, 13, 1]"
+    },
+    {
+      "at": "2026-12-01T21:11:37+03:00",
+      "text": "module 9 (Search), 1 of 14, attempt 1"
+    },
+    {
+      "at": "2026-12-01T21:11:39+03:00",
+      "text": "call 1 (single-m9) started; run lock released"
+    },
+    {
+      "at": "2026-12-01T21:12:21+03:00",
+      "text": "call 1 finished: ok, 42.4 s"
+    },
+    {
+      "at": "2026-12-01T21:12:25+03:00",
+      "text": "measurement modules/m09/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-12-01T21:13:25+03:00",
+      "text": "measurement modules/m09/a1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-12-01T21:13:25+03:00",
+      "text": "module 9 attempt 1: passed"
+    },
+    {
+      "at": "2026-12-01T21:13:25+03:00",
+      "text": "module 14 (API layer), 2 of 14, attempt 1"
+    },
+    {
+      "at": "2026-12-01T21:13:25+03:00",
+      "text": "call 2 (single-m14) started; run lock released"
+    },
+    {
+      "at": "2026-12-01T21:16:49+03:00",
+      "text": "call 2 finished: ok, 203.9 s"
+    },
+    {
+      "at": "2026-12-01T21:16:52+03:00",
+      "text": "measurement modules/m14/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-12-01T21:19:36+03:00",
+      "text": "measurement modules/m14/a1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-12-01T21:19:36+03:00",
+      "text": "module 14 attempt 1: passed"
+    },
+    {
+      "at": "2026-12-01T21:19:36+03:00",
+      "text": "module 10 (Reports), 3 of 14, attempt 1"
+    },
+    {
+      "at": "2026-12-01T21:19:36+03:00",
+      "text": "call 3 (single-m10) started; run lock released"
+    },
+    {
+      "at": "2026-12-01T21:20:15+03:00",
+      "text": "call 3 finished: ok, 38.8 s"
+    },
+    {
+      "at": "2026-12-01T21:20:18+03:00",
+      "text": "measurement modules/m10/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-12-01T21:21:17+03:00",
+      "text": "measurement modules/m10/a1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-12-01T21:21:17+03:00",
+      "text": "module 10 attempt 1: passed"
+    },
+    {
+      "at": "2026-12-01T21:21:17+03:00",
+      "text": "module 12 (Purchasing), 4 of 14, attempt 1"
+    },
+    {
+      "at": "2026-12-01T21:21:17+03:00",
+      "text": "call 4 (single-m12) started; run lock released"
+    },
+    {
+      "at": "2026-12-01T21:22:11+03:00",
+      "text": "call 4 finished: ok, 53.1 s"
+    },
+    {
+      "at": "2026-12-01T21:22:13+03:00",
+      "text": "measurement modules/m12/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-12-01T21:23:44+03:00",
+      "text": "measurement modules/m12/a1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-12-01T21:23:44+03:00",
+      "text": "module 12 attempt 1: passed"
+    },
+    {
+      "at": "2026-12-01T21:23:45+03:00",
+      "text": "module 7 (Fines and payments), 5 of 14, attempt 1"
+    },
+    {
+      "at": "2026-12-01T21:23:45+03:00",
+      "text": "call 5 (single-m7) started; run lock released"
+    },
+    {
+      "at": "2026-12-01T21:24:39+03:00",
+      "text": "call 5 finished: ok, 54.3 s"
+    },
+    {
+      "at": "2026-12-01T21:24:42+03:00",
+      "text": "measurement modules/m07/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-12-01T21:26:44+03:00",
+      "text": "measurement modules/m07/a1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-12-01T21:26:44+03:00",
+      "text": "module 7 attempt 1: passed"
+    },
+    {
+      "at": "2026-12-01T21:26:44+03:00",
+      "text": "module 8 (Notifications), 6 of 14, attempt 1"
+    },
+    {
+      "at": "2026-12-01T21:26:44+03:00",
+      "text": "call 6 (single-m8) started; run lock released"
+    },
+    {
+      "at": "2026-12-01T21:27:41+03:00",
+      "text": "call 6 finished: ok, 56.4 s"
+    },
+    {
+      "at": "2026-12-01T21:27:44+03:00",
+      "text": "measurement modules/m08/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-12-01T21:29:39+03:00",
+      "text": "measurement modules/m08/a1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-12-01T21:29:40+03:00",
+      "text": "module 8 attempt 1: passed"
+    },
+    {
+      "at": "2026-12-01T21:29:40+03:00",
+      "text": "module 3 (Members), 7 of 14, attempt 1"
+    },
+    {
+      "at": "2026-12-01T21:29:40+03:00",
+      "text": "call 7 (single-m3) started; run lock released"
+    },
+    {
+      "at": "2026-12-01T21:30:30+03:00",
+      "text": "call 7 finished: ok, 49.7 s"
+    },
+    {
+      "at": "2026-12-01T21:30:32+03:00",
+      "text": "measurement modules/m03/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-12-01T21:32:22+03:00",
+      "text": "measurement modules/m03/a1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-12-01T21:32:22+03:00",
+      "text": "module 3 attempt 1: passed"
+    },
+    {
+      "at": "2026-12-01T21:32:22+03:00",
+      "text": "module 6 (Reservations), 8 of 14, attempt 1"
+    },
+    {
+      "at": "2026-12-01T21:32:22+03:00",
+      "text": "call 8 (single-m6) started; run lock released"
+    },
+    {
+      "at": "2026-12-01T21:33:44+03:00",
+      "text": "call 8 finished: ok, 81.5 s"
+    },
+    {
+      "at": "2026-12-01T21:33:46+03:00",
+      "text": "measurement modules/m06/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-12-01T21:35:38+03:00",
+      "text": "measurement modules/m06/a1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-12-01T21:35:39+03:00",
+      "text": "module 6 attempt 1: passed"
+    },
+    {
+      "at": "2026-12-01T21:35:39+03:00",
+      "text": "module 11 (Branches and transfers), 9 of 14, attempt 1"
+    },
+    {
+      "at": "2026-12-01T21:35:39+03:00",
+      "text": "call 9 (single-m11) started; run lock released"
+    },
+    {
+      "at": "2026-12-01T21:36:36+03:00",
+      "text": "call 9 finished: ok, 57.3 s"
+    },
+    {
+      "at": "2026-12-01T21:36:38+03:00",
+      "text": "measurement modules/m11/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-12-01T21:38:35+03:00",
+      "text": "measurement modules/m11/a1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-12-01T21:38:35+03:00",
+      "text": "module 11 attempt 1: passed"
+    },
+    {
+      "at": "2026-12-01T21:38:35+03:00",
+      "text": "module 5 (Loans and returns), 10 of 14, attempt 1"
+    },
+    {
+      "at": "2026-12-01T21:38:35+03:00",
+      "text": "call 10 (single-m5) started; run lock released"
+    },
+    {
+      "at": "2026-12-01T21:39:28+03:00",
+      "text": "call 10 finished: ok, 53.3 s"
+    },
+    {
+      "at": "2026-12-01T21:39:31+03:00",
+      "text": "measurement modules/m05/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-12-01T21:41:32+03:00",
+      "text": "measurement modules/m05/a1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-12-01T21:41:32+03:00",
+      "text": "module 5 attempt 1: passed"
+    },
+    {
+      "at": "2026-12-01T21:41:32+03:00",
+      "text": "module 4 (Catalog), 11 of 14, attempt 1"
+    },
+    {
+      "at": "2026-12-01T21:41:32+03:00",
+      "text": "call 11 (single-m4) started; run lock released"
+    },
+    {
+      "at": "2026-12-01T21:42:59+03:00",
+      "text": "call 11 finished: ok, 86.7 s"
+    },
+    {
+      "at": "2026-12-01T21:43:02+03:00",
+      "text": "measurement modules/m04/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-12-01T21:45:05+03:00",
+      "text": "measurement modules/m04/a1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-12-01T21:45:05+03:00",
+      "text": "module 4 attempt 1: passed"
+    },
+    {
+      "at": "2026-12-01T21:45:05+03:00",
+      "text": "module 2 (Identity and access), 12 of 14, attempt 1"
+    },
+    {
+      "at": "2026-12-01T21:45:05+03:00",
+      "text": "call 12 (single-m2) started; run lock released"
+    },
+    {
+      "at": "2026-12-01T21:46:22+03:00",
+      "text": "call 12 finished: ok, 76.5 s"
+    },
+    {
+      "at": "2026-12-01T21:46:25+03:00",
+      "text": "measurement modules/m02/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-12-01T21:48:45+03:00",
+      "text": "measurement modules/m02/a1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-12-01T21:48:46+03:00",
+      "text": "module 2 attempt 1: passed"
+    },
+    {
+      "at": "2026-12-01T21:48:46+03:00",
+      "text": "module 13 (Audit log, import, export), 13 of 14, attempt 1"
+    },
+    {
+      "at": "2026-12-01T21:48:46+03:00",
+      "text": "call 13 (single-m13) started; run lock released"
+    },
+    {
+      "at": "2026-12-01T21:50:25+03:00",
+      "text": "call 13 finished: ok, 99.2 s"
+    },
+    {
+      "at": "2026-12-01T21:50:28+03:00",
+      "text": "measurement modules/m13/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-12-01T21:53:25+03:00",
+      "text": "measurement modules/m13/a1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-12-01T21:53:25+03:00",
+      "text": "module 13 attempt 1: passed"
+    },
+    {
+      "at": "2026-12-01T21:53:25+03:00",
+      "text": "module 1 (Core), 14 of 14, attempt 1"
+    },
+    {
+      "at": "2026-12-01T21:53:26+03:00",
+      "text": "call 14 (single-m1) started; run lock released"
+    },
+    {
+      "at": "2026-12-01T21:53:57+03:00",
+      "text": "call 14 finished: ok, 31.4 s"
+    },
+    {
+      "at": "2026-12-01T21:54:01+03:00",
+      "text": "measurement modules/m01/a1 (feedback, module tests) started"
+    },
+    {
+      "at": "2026-12-01T21:56:36+03:00",
+      "text": "measurement modules/m01/a1: status ok, accepted False, successful False, regressions 0"
+    },
+    {
+      "at": "2026-12-01T21:56:36+03:00",
+      "text": "module 1 attempt 1: passed"
+    },
+    {
+      "at": "2026-12-01T21:56:38+03:00",
+      "text": "measurement final (both) started"
+    },
+    {
+      "at": "2026-12-01T22:00:46+03:00",
+      "text": "measurement final: status ok, accepted False, successful False, regressions 0"
+    }
+  ],
+  "mode": "modules",
+  "order": [
+    9,
+    14,
+    10,
+    12,
+    7,
+    8,
+    3,
+    6,
+    11,
+    5,
+    4,
+    2,
+    13,
+    1
+  ],
+  "modules": [
+    {
+      "no": 9,
+      "name": "Search",
+      "paths": [
+        "lms/search/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "e2e",
+          "search"
+        ],
+        "source": "feedback",
+        "modules": [
+          9,
+          14
+        ],
+        "note": "",
+        "cases": 15
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            1
+          ],
+          "outside_module_changes": 0,
+          "changed": true,
+          "round": 1,
+          "tag": "exp/single/pilot-sm01b/m09-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/single/pilot-sm01b/m09-a1"
+    },
+    {
+      "no": 14,
+      "name": "API layer",
+      "paths": [
+        "lms/api/"
+      ],
+      "tests": {
+        "stems": null,
+        "source": "full",
+        "modules": [],
+        "note": "API layer: every HTTP test goes through it",
+        "cases": 282
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            2
+          ],
+          "outside_module_changes": 0,
+          "changed": true,
+          "round": 2,
+          "tag": "exp/single/pilot-sm01b/m14-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/single/pilot-sm01b/m14-a1"
+    },
+    {
+      "no": 10,
+      "name": "Reports",
+      "paths": [
+        "lms/reports/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "audit_io",
+          "e2e",
+          "reports"
+        ],
+        "source": "feedback",
+        "modules": [
+          10,
+          13,
+          14
+        ],
+        "note": "",
+        "cases": 28
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            3
+          ],
+          "outside_module_changes": 0,
+          "changed": true,
+          "round": 3,
+          "tag": "exp/single/pilot-sm01b/m10-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/single/pilot-sm01b/m10-a1"
+    },
+    {
+      "no": 12,
+      "name": "Purchasing",
+      "paths": [
+        "lms/purchasing/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "core",
+          "e2e",
+          "purchasing"
+        ],
+        "source": "feedback",
+        "modules": [
+          12,
+          1,
+          14
+        ],
+        "note": "",
+        "cases": 75
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            4
+          ],
+          "outside_module_changes": 0,
+          "changed": true,
+          "round": 4,
+          "tag": "exp/single/pilot-sm01b/m12-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/single/pilot-sm01b/m12-a1"
+    },
+    {
+      "no": 7,
+      "name": "Fines and payments",
+      "paths": [
+        "lms/fines/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "core",
+          "e2e",
+          "fees",
+          "loans",
+          "members",
+          "notifications",
+          "reports"
+        ],
+        "source": "feedback",
+        "modules": [
+          7,
+          1,
+          3,
+          5,
+          8,
+          10,
+          14
+        ],
+        "note": "",
+        "cases": 178
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            5
+          ],
+          "outside_module_changes": 0,
+          "changed": true,
+          "round": 5,
+          "tag": "exp/single/pilot-sm01b/m07-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/single/pilot-sm01b/m07-a1"
+    },
+    {
+      "no": 8,
+      "name": "Notifications",
+      "paths": [
+        "lms/notifications/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "core",
+          "e2e",
+          "fees",
+          "loans",
+          "members",
+          "notifications",
+          "reservations"
+        ],
+        "source": "feedback",
+        "modules": [
+          8,
+          1,
+          3,
+          5,
+          6,
+          7,
+          14
+        ],
+        "note": "",
+        "cases": 192
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            6
+          ],
+          "outside_module_changes": 0,
+          "changed": true,
+          "round": 6,
+          "tag": "exp/single/pilot-sm01b/m08-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/single/pilot-sm01b/m08-a1"
+    },
+    {
+      "no": 3,
+      "name": "Members",
+      "paths": [
+        "lms/members/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "audit_io",
+          "branches",
+          "core",
+          "e2e",
+          "loans",
+          "members",
+          "purchasing",
+          "reports",
+          "reservations"
+        ],
+        "source": "feedback",
+        "modules": [
+          3,
+          1,
+          5,
+          6,
+          10,
+          11,
+          12,
+          13,
+          14
+        ],
+        "note": "",
+        "cases": 187
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            7
+          ],
+          "outside_module_changes": 0,
+          "changed": true,
+          "round": 7,
+          "tag": "exp/single/pilot-sm01b/m03-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/single/pilot-sm01b/m03-a1"
+    },
+    {
+      "no": 6,
+      "name": "Reservations",
+      "paths": [
+        "lms/reservations/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "branches",
+          "catalog",
+          "core",
+          "e2e",
+          "loans",
+          "members",
+          "notifications",
+          "reports",
+          "reservations"
+        ],
+        "source": "feedback",
+        "modules": [
+          6,
+          1,
+          3,
+          4,
+          5,
+          8,
+          10,
+          11,
+          14
+        ],
+        "note": "",
+        "cases": 186
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            8
+          ],
+          "outside_module_changes": 0,
+          "changed": true,
+          "round": 8,
+          "tag": "exp/single/pilot-sm01b/m06-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/single/pilot-sm01b/m06-a1"
+    },
+    {
+      "no": 11,
+      "name": "Branches and transfers",
+      "paths": [
+        "lms/branches/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "audit_io",
+          "branches",
+          "catalog",
+          "core",
+          "e2e",
+          "loans",
+          "members",
+          "purchasing",
+          "reservations"
+        ],
+        "source": "feedback",
+        "modules": [
+          11,
+          1,
+          3,
+          4,
+          5,
+          6,
+          12,
+          13,
+          14
+        ],
+        "note": "",
+        "cases": 194
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            9
+          ],
+          "outside_module_changes": 0,
+          "changed": true,
+          "round": 9,
+          "tag": "exp/single/pilot-sm01b/m11-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/single/pilot-sm01b/m11-a1"
+    },
+    {
+      "no": 5,
+      "name": "Loans and returns",
+      "paths": [
+        "lms/loans/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "audit_io",
+          "core",
+          "e2e",
+          "fees",
+          "loans",
+          "members",
+          "notifications",
+          "reports",
+          "reservations",
+          "search"
+        ],
+        "source": "feedback",
+        "modules": [
+          5,
+          1,
+          3,
+          6,
+          7,
+          8,
+          9,
+          10,
+          13,
+          14
+        ],
+        "note": "",
+        "cases": 217
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            10
+          ],
+          "outside_module_changes": 0,
+          "changed": true,
+          "round": 10,
+          "tag": "exp/single/pilot-sm01b/m05-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/single/pilot-sm01b/m05-a1"
+    },
+    {
+      "no": 4,
+      "name": "Catalog",
+      "paths": [
+        "lms/catalog/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "audit_io",
+          "branches",
+          "catalog",
+          "core",
+          "e2e",
+          "loans",
+          "notifications",
+          "purchasing",
+          "reports",
+          "reservations",
+          "search"
+        ],
+        "source": "feedback",
+        "modules": [
+          4,
+          1,
+          5,
+          6,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14
+        ],
+        "note": "",
+        "cases": 212
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            11
+          ],
+          "outside_module_changes": 0,
+          "changed": true,
+          "round": 11,
+          "tag": "exp/single/pilot-sm01b/m04-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/single/pilot-sm01b/m04-a1"
+    },
+    {
+      "no": 2,
+      "name": "Identity and access",
+      "paths": [
+        "lms/auth/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "audit_io",
+          "auth",
+          "branches",
+          "catalog",
+          "core",
+          "e2e",
+          "fees",
+          "loans",
+          "members",
+          "notifications",
+          "purchasing",
+          "reservations"
+        ],
+        "source": "feedback",
+        "modules": [
+          2,
+          1,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          11,
+          12,
+          13,
+          14
+        ],
+        "note": "",
+        "cases": 271
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            12
+          ],
+          "outside_module_changes": 0,
+          "changed": true,
+          "round": 12,
+          "tag": "exp/single/pilot-sm01b/m02-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/single/pilot-sm01b/m02-a1"
+    },
+    {
+      "no": 13,
+      "name": "Audit log, import, export",
+      "paths": [
+        "lms/audit/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "audit_io",
+          "auth",
+          "branches",
+          "catalog",
+          "core",
+          "e2e",
+          "fees",
+          "loans",
+          "members",
+          "notifications",
+          "purchasing",
+          "reports",
+          "reservations"
+        ],
+        "source": "feedback",
+        "modules": [
+          13,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          10,
+          11,
+          12,
+          14
+        ],
+        "note": "",
+        "cases": 276
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            13
+          ],
+          "outside_module_changes": 0,
+          "changed": true,
+          "round": 13,
+          "tag": "exp/single/pilot-sm01b/m13-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/single/pilot-sm01b/m13-a1"
+    },
+    {
+      "no": 1,
+      "name": "Core",
+      "paths": [
+        "lms/__init__.py",
+        "lms/core/"
+      ],
+      "tests": {
+        "stems": [
+          "api",
+          "audit_io",
+          "auth",
+          "branches",
+          "catalog",
+          "core",
+          "e2e",
+          "fees",
+          "loans",
+          "members",
+          "notifications",
+          "purchasing",
+          "reports",
+          "reservations",
+          "search"
+        ],
+        "source": "feedback",
+        "modules": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14
+        ],
+        "note": "",
+        "cases": 282
+      },
+      "attempts": [
+        {
+          "attempt": 1,
+          "calls": [
+            14
+          ],
+          "outside_module_changes": 0,
+          "changed": true,
+          "round": 14,
+          "tag": "exp/single/pilot-sm01b/m01-a1",
+          "passed": true,
+          "reasons": []
+        }
+      ],
+      "result": "passed",
+      "tag": "exp/single/pilot-sm01b/m01-a1"
+    }
+  ],
+  "max_attempts": 3,
+  "module_paths_from": "results/baseline/trial/pilot-ce03f54-v2/files.csv",
+  "module_results": {
+    "passed": 14,
+    "skipped": 0,
+    "no_change": 0
+  },
+  "stop_reason": "14 modules: 14 passed",
+  "best_round": 14,
+  "best_tag": "exp/single/pilot-sm01b/final",
+  "best_facts": {
+    "status": "ok",
+    "problems": [],
+    "round_accepted": false,
+    "run_successful": false,
+    "reasons": [
+      "no primary metric worse: worse: smell_count"
+    ],
+    "accept_reasons": [
+      "primary metrics not worse than the previous best: worse: smell_count"
+    ],
+    "regressions": 0,
+    "regressions_by_set": {
+      "feedback": 0,
+      "heldout": 0
+    },
+    "regression_cases": [],
+    "api_changed": false,
+    "api_loads": true,
+    "api_change_kind": null,
+    "invalid_metrics": [],
+    "primary": {
+      "duplication_pct": {
+        "before": 0.809,
+        "after": 0.3522,
+        "delta": -0.4568,
+        "status": "improved"
+      },
+      "mean_cc": {
+        "before": 2.6795,
+        "after": 2.3117,
+        "delta": -0.3678,
+        "status": "improved"
+      },
+      "mean_cognitive": {
+        "before": 1.8578,
+        "after": 1.3652,
+        "delta": -0.4926,
+        "status": "improved"
+      },
+      "mi_weighted": {
+        "before": 45.8653,
+        "after": 50.8413,
+        "delta": 4.976,
+        "status": "improved"
+      },
+      "smell_count": {
+        "before": 83,
+        "after": 95,
+        "delta": 12.0,
+        "status": "worse"
+      }
+    },
+    "wall_s": 247.6,
+    "folder": "final"
+  },
+  "final_tag": "exp/single/pilot-sm01b/final",
+  "outcome": "no_improvement",
+  "valid": true,
+  "reasons": [
+    "no primary metric worse: worse: smell_count"
+  ]
+}

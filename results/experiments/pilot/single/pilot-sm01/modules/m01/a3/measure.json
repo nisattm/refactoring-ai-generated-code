@@ -1,0 +1,28 @@
+{
+  "label": "pilot-sm01-modules-m01-a3",
+  "code_sha": "608bcf2a6cd5be8401034c5b8e9f72e2610427e6",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 21.6
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 115.4
+    },
+    {
+      "name": "compare",
+      "exit": 4,
+      "seconds": 0.6
+    }
+  ],
+  "problems": [
+    "compare exited with 4 (see compare.log)"
+  ],
+  "status": "error",
+  "new_failures": [],
+  "api_change_kind": null
+}

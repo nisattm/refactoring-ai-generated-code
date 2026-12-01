@@ -1,0 +1,336 @@
+{
+  "after": {
+    "analyzer_sha": "bb9ef4aaaf5bf7aaf93e6a0403af26ea7c12b5ff",
+    "code_content_hash": "abb9cc48d65d91e40da7ac2db24824d2ea8470cae16d2dbd98e8e6a15117fcdb",
+    "code_sha": "8058140db747578c1fbe9f9d54a8b13c4d8a01ba",
+    "image_id": "sha256:213b052362ead0d70857b04c1380229671a50053a53a18a4ccf56028cd267128",
+    "label": "pilot-sm01b-modules-m03-a1",
+    "schema_version": "1.0",
+    "tool_versions": {
+      "code-quality-analyzer": "0.2.3",
+      "complexipy": "8.3.0",
+      "jscpd": "jscpd 5.4.2",
+      "pylint": "4.1.3",
+      "python": "3.14.10",
+      "radon": "6.0.1",
+      "ruff": "0.17.3",
+      "vulture": "2.16"
+    }
+  },
+  "before": {
+    "analyzer_sha": "6e5ba22995dd857755c921080835d3bbf3a0a70c",
+    "code_content_hash": "ef1c8f40ecd5b27bb1480ea1f6f4cad16e77dbaf18206c724f726b7b3369a3d1",
+    "code_sha": "ce03f5420a2da697772c0441607f35a94d75c8f8",
+    "image_id": "sha256:213b052362ead0d70857b04c1380229671a50053a53a18a4ccf56028cd267128",
+    "label": "pilot-ce03f54-v2",
+    "schema_version": "1.0",
+    "tool_versions": {
+      "code-quality-analyzer": "0.2.3",
+      "complexipy": "8.3.0",
+      "jscpd": "jscpd 5.4.2",
+      "pylint": "4.1.3",
+      "python": "3.14.10",
+      "radon": "6.0.1",
+      "ruff": "0.17.3",
+      "vulture": "2.16"
+    }
+  },
+  "change_size": {
+    "files_added": 4,
+    "files_changed": 31,
+    "files_removed": 0,
+    "lines_added": 1133,
+    "lines_removed": 913
+  },
+  "compare_version": "1.0",
+  "invalid": [],
+  "inventory": {
+    "added": [
+      "class QueryParams",
+      "class _Month",
+      "function MemberActivity.total_debt",
+      "function QueryParams.__init__",
+      "function QueryParams._fail",
+      "function QueryParams.check",
+      "function QueryParams.date",
+      "function QueryParams.integer",
+      "function _Month.__init__",
+      "function _Month.at_time",
+      "function _Month.on_date",
+      "function _allocate_payment",
+      "function _amount_totals",
+      "function _apply_sort",
+      "function _audit_order",
+      "function _audit_supplier",
+      "function _author_out",
+      "function _check_distinct_barcodes",
+      "function _check_not_over_received",
+      "function _copy_condition",
+      "function _create_copies",
+      "function _fee_label",
+      "function _filter_conditions",
+      "function _filtered",
+      "function _find_branch",
+      "function _find_supplier",
+      "function _has_open_loans",
+      "function _items_csv",
+      "function _items_for",
+      "function _loan_count_select",
+      "function _loan_counts_for",
+      "function _member_counts",
+      "function _open_fees",
+      "function _open_loans",
+      "function _publisher_out",
+      "function _record_member_event",
+      "function _record_status_change",
+      "function _replace_lines",
+      "function _require_order_lines",
+      "function _reservation_counts",
+      "function _reservation_counts.<locals>.closed_as",
+      "function _reservation_out",
+      "function _reserving_member_id",
+      "function _send_reminders",
+      "function _strip",
+      "function _sync_user_account",
+      "function _total_score",
+      "function _university_key",
+      "function csv_response",
+      "function due_reminder_message",
+      "function ensure_own_or_staff",
+      "function fee_created_message",
+      "function fee_waived_message",
+      "function loan_message",
+      "function membership_renewed_message",
+      "function no_content",
+      "function optional_date",
+      "function overdue_notice_message",
+      "function patch_fields",
+      "function payment_received_message",
+      "function reservation_message"
+    ],
+    "added_by_id": 71,
+    "added_by_name": 61,
+    "removed": [
+      "class _Params",
+      "function _Params.__init__",
+      "function _Params.check",
+      "function _Params.date",
+      "function _Params.integer",
+      "function _csv_response",
+      "function _due_before",
+      "function _own_or_staff",
+      "function _required_date",
+      "function monthly_summary.<locals>.at_in_month",
+      "function monthly_summary.<locals>.in_month"
+    ],
+    "removed_by_id": 26,
+    "removed_by_name": 11,
+    "removed_share_pct": 2.1359,
+    "units_after": 565,
+    "units_before": 515
+  },
+  "openapi": {
+    "after_hash": "c2ea3e0693e351b8deacb53179390b056892c2a084920cf12d1791f79df7739d",
+    "before_hash": "c2ea3e0693e351b8deacb53179390b056892c2a084920cf12d1791f79df7739d",
+    "changed": false,
+    "checked": true,
+    "error": null
+  },
+  "previous_best": null,
+  "primary": {
+    "duplication_pct": {
+      "after": 0.6492,
+      "before": 0.809,
+      "delta": -0.1598,
+      "direction": "lower",
+      "status": "improved",
+      "threshold": 0.05
+    },
+    "mean_cc": {
+      "after": 2.4682,
+      "before": 2.6795,
+      "delta": -0.2113,
+      "direction": "lower",
+      "status": "improved",
+      "threshold": 0.01
+    },
+    "mean_cognitive": {
+      "after": 1.6133,
+      "before": 1.8578,
+      "delta": -0.2445,
+      "direction": "lower",
+      "status": "improved",
+      "threshold": 0.01
+    },
+    "mi_weighted": {
+      "after": 47.7733,
+      "before": 45.8653,
+      "delta": 1.908,
+      "direction": "higher",
+      "status": "improved",
+      "threshold": 0.1
+    },
+    "smell_count": {
+      "after": 90,
+      "before": 83,
+      "delta": 7.0,
+      "direction": "lower",
+      "status": "worse",
+      "threshold": 1.0
+    }
+  },
+  "primary_vs_previous_best": null,
+  "round_accepted": {
+    "criteria": [
+      {
+        "detail": "all primary metrics measured",
+        "name": "valid",
+        "ok": true
+      },
+      {
+        "detail": "no regression",
+        "name": "tests",
+        "ok": true
+      },
+      {
+        "detail": "worse: smell_count",
+        "name": "primary metrics not worse than the previous best",
+        "ok": false
+      },
+      {
+        "detail": "OpenAPI schema unchanged",
+        "name": "openapi",
+        "ok": true
+      }
+    ],
+    "reasons": [
+      "primary metrics not worse than the previous best: worse: smell_count"
+    ],
+    "value": false
+  },
+  "run_successful": {
+    "criteria": [
+      {
+        "detail": "all primary metrics measured",
+        "name": "valid",
+        "ok": true
+      },
+      {
+        "detail": "no regression",
+        "name": "tests",
+        "ok": true
+      },
+      {
+        "detail": "worse: smell_count",
+        "name": "no primary metric worse",
+        "ok": false
+      },
+      {
+        "detail": "improved: mean_cc, mean_cognitive, mi_weighted, duplication_pct",
+        "name": "at least one primary metric improved",
+        "ok": true
+      },
+      {
+        "detail": "OpenAPI schema unchanged",
+        "name": "openapi",
+        "ok": true
+      }
+    ],
+    "reasons": [
+      "no primary metric worse: worse: smell_count"
+    ],
+    "value": false
+  },
+  "sloc": {
+    "after": 6517,
+    "before": 6449,
+    "drop_pct": -1.0544,
+    "warning": false,
+    "warning_above_pct": 15.0
+  },
+  "smell_counts": {
+    "S01": {
+      "after": 10,
+      "before": 15
+    },
+    "S02": {
+      "after": 0,
+      "before": 0
+    },
+    "S03": {
+      "after": 51,
+      "before": 39
+    },
+    "S07": {
+      "after": 3,
+      "before": 3
+    },
+    "S09": {
+      "after": 1,
+      "before": 1
+    },
+    "S10": {
+      "after": 0,
+      "before": 0
+    },
+    "S11": {
+      "after": 8,
+      "before": 8
+    },
+    "S18": {
+      "after": 1,
+      "before": 1
+    },
+    "S19": {
+      "after": 0,
+      "before": 0
+    },
+    "S20": {
+      "after": 0,
+      "before": 0
+    },
+    "S21": {
+      "after": 0,
+      "before": 0
+    },
+    "S22": {
+      "after": 0,
+      "before": 0
+    },
+    "S23": {
+      "after": 16,
+      "before": 16
+    }
+  },
+  "status": "ok",
+  "tests": {
+    "excluded_flaky": [],
+    "lost_cases": [],
+    "new_passing": [],
+    "recovered_in_repeat": [],
+    "regression_count": 0,
+    "regressions": [],
+    "regressions_by_module": {},
+    "regressions_by_type": {},
+    "regressions_confirmed": 0,
+    "regressions_unconfirmed": 0,
+    "repetitions_given": 0,
+    "sets": {
+      "feedback": {
+        "after_passed": 187,
+        "baseline_failing": 0,
+        "baseline_failing_still": 0,
+        "before_passed": 187,
+        "lost": 0,
+        "new_cases": 0,
+        "new_passing": 0,
+        "regressions": 0
+      }
+    },
+    "sets_compared": [
+      "feedback"
+    ],
+    "sets_not_run": []
+  },
+  "warnings": []
+}

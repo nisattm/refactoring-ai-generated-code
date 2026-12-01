@@ -1,0 +1,9 @@
+run_label,schema_version,path,line,kind,message,confidence
+pilot-sm01-modules-m01-a2,1.0,core/money.py,59,unused variable,unused variable 'handler',100
+pilot-sm01-modules-m01-a2,1.0,core/money.py,59,unused variable,unused variable 'source',100
+pilot-sm01-modules-m01-a2,1.0,core/money.py,68,unused variable,unused variable 'handler',100
+pilot-sm01-modules-m01-a2,1.0,core/money.py,68,unused variable,unused variable 'schema',100
+pilot-sm01-modules-m01-a2,1.0,core/money.py,81,unused variable,unused variable 'dialect',100
+pilot-sm01-modules-m01-a2,1.0,core/money.py,86,unused variable,unused variable 'dialect',100
+pilot-sm01-modules-m01-a2,1.0,core/timeutil.py,44,unused variable,unused variable 'dialect',100
+pilot-sm01-modules-m01-a2,1.0,core/timeutil.py,51,unused variable,unused variable 'dialect',100

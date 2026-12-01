@@ -1,0 +1,26 @@
+{
+  "label": "pilot-sm01-modules-m11-a1",
+  "code_sha": "c24f6ed78f8fd589b119e8d9c45cb9830ab2ef1e",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 31.1
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 111.7
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 15.5
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}

@@ -1,0 +1,28 @@
+{
+  "label": "pilot-sm01-final",
+  "code_sha": "10379cda2c5586425f540297a7a970a341891ea1",
+  "set": "both",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 25.2
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 197.1
+    },
+    {
+      "name": "compare",
+      "exit": 4,
+      "seconds": 1.1
+    }
+  ],
+  "problems": [
+    "compare exited with 4 (see compare.log)"
+  ],
+  "status": "error",
+  "new_failures": [],
+  "api_change_kind": null
+}
