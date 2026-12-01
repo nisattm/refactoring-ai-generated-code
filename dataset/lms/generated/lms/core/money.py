@@ -43,9 +43,10 @@ class _MoneyAnnotation:
     def __get_pydantic_core_schema__(cls, source: Any, handler: GetCoreSchemaHandler) -> core_schema.CoreSchema:
         def validate(value: Any) -> decimal.Decimal:
             if isinstance(value, decimal.Decimal):
-                if value != quantize(value):
+                rounded = quantize(value)
+                if value != rounded:
                     raise PydanticCustomError("amount_precision", "amount must have at most two decimal places")
-                return quantize(value)
+                return rounded
             if not isinstance(value, str):
                 raise PydanticCustomError("amount_type", "amount must be a string such as \"12.50\"")
             try:
