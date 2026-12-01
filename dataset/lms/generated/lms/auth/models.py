@@ -11,6 +11,11 @@ from lms.core.db import Base
 from lms.core.timeutil import TZDateTime
 
 
+ROLE_MEMBER = "member"
+ROLE_LIBRARIAN = "librarian"
+ROLE_ADMIN = "admin"
+
+
 class User(Base):
     __tablename__ = "users"
     __table_args__ = {"sqlite_autoincrement": True}

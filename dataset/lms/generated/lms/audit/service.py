@@ -35,6 +35,21 @@ def record(
     return entry
 
 
+def record_dataset_event(
+    session: Session, *, at: datetime.datetime, actor_user_id: int | None, event: str, details: dict[str, Any]
+) -> AuditEntry:
+    """An entry about the whole dataset (import or export, LIB-IO-01, LIB-IO-09)."""
+    return record(
+        session,
+        at=at,
+        event=event,
+        actor_user_id=actor_user_id,
+        entity_type="dataset",
+        entity_id=None,
+        details=details,
+    )
+
+
 def changes(old: dict[str, Any], new: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """``{"field": {"old": ..., "new": ...}}`` for the fields whose value differs (LIB-AUD-02)."""
     return {k: {"old": old[k], "new": new[k]} for k in new if old.get(k) != new[k]}
