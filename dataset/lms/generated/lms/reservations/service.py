@@ -1,6 +1,8 @@
 """Business logic of module 6: reservations (LIB-RES-01 to LIB-RES-14).
 
 Also holds the release procedure (LIB-RES-08) that other modules call when a copy becomes free.
+Read-only queries live in ``queries``, the creation rules in ``rules``; the names other modules use are
+re-exported here.
 """
 
 from __future__ import annotations
@@ -17,27 +19,42 @@ from lms.auth.models import User
 from lms.branches.models import Branch
 from lms.branches.service import start_transfer
 from lms.catalog.models import Book, Copy
-from lms.catalog.status import GONE_STATUSES, set_status
+from lms.catalog.status import set_status
 from lms.core.calendar import add_working_days
-from lms.core.errors import Conflict, NotFound, reference_not_found
-from lms.loans.models import Loan
+from lms.core.errors import Conflict, reference_not_found
 from lms.members.models import Member
 from lms.notifications.service import notify_reservation
-from lms.reservations.models import ACTIVE_STATUSES, Reservation
+from lms.reservations import queries
+from lms.reservations.models import CANCELLED, EXPIRED, FULFILLED, IN_TRANSIT, READY, WAITING, Reservation
+from lms.reservations.queries import (
+    book_has_active_reservation,
+    count_active,
+    get_reservation_or_404,
+    queue_position,
+)
+from lms.reservations.rules import RESERVATION_LIMIT, check_can_reserve
 
-RESERVATION_LIMIT = 3
+__all__ = [
+    "HOLD_WORKING_DAYS",
+    "RESERVATION_LIMIT",
+    "book_has_active_reservation",
+    "cancel_for_deactivation",
+    "cancel_reservation",
+    "count_active",
+    "create_reservation",
+    "expire_stale_hold",
+    "fulfil_for_loan",
+    "get_reservation_or_404",
+    "hold_belongs_to_member",
+    "make_ready",
+    "process_expired",
+    "queue_position",
+    "release_copy",
+]
+
 HOLD_WORKING_DAYS = 3
 
-
-def get_reservation_or_404(db: Session, reservation_id: int) -> Reservation:
-    reservation = db.get(Reservation, reservation_id)
-    if reservation is None:
-        raise NotFound(
-            f"Reservation {reservation_id} does not exist",
-            details={"resource": "reservation", "id": reservation_id},
-        )
-    return reservation
-
+MEMBER_REQUEST = "member_request"
 
 _NOTIFIED_EVENTS = frozenset({"reservation_ready", "reservation_in_transit", "reservation_expired"})
 
@@ -67,48 +84,8 @@ def _emit(
         entity_id=reservation.id,
         details=details,
     )
-    if event in _NOTIFIED_EVENTS or (event == "reservation_cancelled" and extra.get("reason") != "member_request"):
+    if event in _NOTIFIED_EVENTS or (event == "reservation_cancelled" and extra.get("reason") != MEMBER_REQUEST):
         notify_reservation(db, now, event, reservation)
-
-
-# --- queries used by other modules ----------------------------------------------
-
-
-def count_active(db: Session, member_id: int) -> int:
-    """Active reservations (``waiting``, ``in_transit``, ``ready``) of a member."""
-    stmt = sa.select(sa.func.count()).select_from(Reservation).where(
-        Reservation.member_id == member_id, Reservation.status.in_(ACTIVE_STATUSES)
-    )
-    return db.scalar(stmt) or 0
-
-
-def book_has_active_reservation(db: Session, book_id: int) -> bool:
-    """LIB-LOAN-07: any member has an active reservation for the book."""
-    stmt = sa.select(Reservation.id).where(Reservation.book_id == book_id, Reservation.status.in_(ACTIVE_STATUSES))
-    return db.scalar(stmt.limit(1)) is not None
-
-
-def queue_position(db: Session, reservation: Reservation) -> int | None:
-    """``ReservationOut.queue_position``: 1 + earlier ``waiting`` reservations of the same book."""
-    if reservation.status != "waiting":
-        return None
-    earlier = sa.or_(
-        Reservation.created_at < reservation.created_at,
-        sa.and_(Reservation.created_at == reservation.created_at, Reservation.id < reservation.id),
-    )
-    stmt = sa.select(sa.func.count()).select_from(Reservation).where(
-        Reservation.book_id == reservation.book_id, Reservation.status == "waiting", earlier
-    )
-    return 1 + (db.scalar(stmt) or 0)
-
-
-def _queue_order() -> tuple[Any, Any]:
-    return Reservation.created_at, Reservation.id
-
-
-def _first_waiting(db: Session, book_id: int) -> Reservation | None:
-    stmt = sa.select(Reservation).where(Reservation.book_id == book_id, Reservation.status == "waiting")
-    return db.scalars(stmt.order_by(*_queue_order()).limit(1)).first()
 
 
 # --- release procedure -------------------------------------------------------------
@@ -124,7 +101,7 @@ def make_ready(
 ) -> None:
     """LIB-RES-09: the copy is held at its current branch for the reservation."""
     today = now.date()
-    reservation.status = "ready"
+    reservation.status = READY
     reservation.copy_id = copy.id
     reservation.ready_on = today
     reservation.hold_until = add_working_days(today, HOLD_WORKING_DAYS, holidays)
@@ -140,6 +117,34 @@ def make_ready(
     )
 
 
+def _send_to_pickup_branch(
+    db: Session,
+    now: datetime.datetime,
+    reservation: Reservation,
+    copy: Copy,
+    holidays: Container[datetime.date],
+    actor_user_id: int | None,
+) -> None:
+    reservation.status = IN_TRANSIT
+    reservation.copy_id = copy.id
+    start_transfer(db, now, actor_user_id, copy, reservation.pickup_branch_id, "reservation", holidays, reservation.id)
+    _emit(db, now, "reservation_in_transit", reservation, actor_user_id)
+
+
+def _return_to_shelf(
+    db: Session,
+    now: datetime.datetime,
+    copy: Copy,
+    holidays: Container[datetime.date],
+    actor_user_id: int | None,
+) -> None:
+    """Nobody is waiting: the copy becomes available, or goes back to its home branch."""
+    if copy.current_branch_id != copy.home_branch_id:
+        start_transfer(db, now, actor_user_id, copy, copy.home_branch_id, "return_home", holidays)
+    elif copy.status != "available":
+        set_status(copy, "available")
+
+
 def release_copy(
     db: Session,
     copy: Copy,
@@ -148,22 +153,13 @@ def release_copy(
     actor_user_id: int | None = None,
 ) -> None:
     """LIB-RES-08: a copy became free; the first waiting reservation of its book takes it."""
-    reservation = _first_waiting(db, copy.book_id)
+    reservation = queries.first_waiting(db, copy.book_id)
     if reservation is None:
-        if copy.current_branch_id == copy.home_branch_id:
-            if copy.status != "available":
-                set_status(copy, "available")
-        else:
-            start_transfer(db, now, actor_user_id, copy, copy.home_branch_id, "return_home", holidays)
+        _return_to_shelf(db, now, copy, holidays, actor_user_id)
     elif reservation.pickup_branch_id == copy.current_branch_id:
         make_ready(db, now, reservation, copy, holidays, actor_user_id)
     else:
-        reservation.status = "in_transit"
-        reservation.copy_id = copy.id
-        start_transfer(
-            db, now, actor_user_id, copy, reservation.pickup_branch_id, "reservation", holidays, reservation.id
-        )
-        _emit(db, now, "reservation_in_transit", reservation, actor_user_id)
+        _send_to_pickup_branch(db, now, reservation, copy, holidays, actor_user_id)
 
 
 # --- creation ------------------------------------------------------------------------
@@ -183,98 +179,55 @@ def create_reservation(
     branch = db.get(Branch, pickup_branch_id)
     if branch is None:
         raise reference_not_found("pickup_branch_id", pickup_branch_id)
-    book = db.get(Book, book_id)
-    if book is None:
+    if db.get(Book, book_id) is None:
         raise reference_not_found("book_id", book_id)
     member = db.get(Member, member_id)
     if member is None:
         raise reference_not_found("member_id", member_id)
 
-    if not branch.is_active:  # LIB-BR-04: before all other 409 checks
-        raise Conflict(
-            f"Branch {branch.code} is inactive",
-            code="BRANCH_INACTIVE",
-            details={"field": "pickup_branch_id", "id": pickup_branch_id},
-        )
-    today = now.date()
-    if member.status == "passive":
-        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
-    if today > member.valid_until:
-        raise Conflict("The membership has expired", code="MEMBERSHIP_EXPIRED")
-    lendable = sa.select(Copy.id).where(Copy.book_id == book_id, Copy.status.not_in(GONE_STATUSES)).limit(1)
-    if db.scalar(lendable) is None:
-        raise Conflict("The book has no copy that can be lent", code="BOOK_NOT_LENDABLE", details={"book_id": book_id})
-    duplicate = sa.select(Reservation.id).where(
-        Reservation.member_id == member_id, Reservation.book_id == book_id, Reservation.status.in_(ACTIVE_STATUSES)
-    )
-    if db.scalar(duplicate.limit(1)) is not None:
-        raise Conflict(
-            "The member already has an active reservation for this book",
-            code="DUPLICATE_RESERVATION",
-            details={"book_id": book_id},
-        )
-    borrowed = (
-        sa.select(Loan.id)
-        .join(Copy, Copy.id == Loan.copy_id)
-        .where(Loan.member_id == member_id, Loan.status == "open", Copy.book_id == book_id)
-    )
-    if db.scalar(borrowed.limit(1)) is not None:
-        raise Conflict(
-            "The member has already borrowed a copy of this book",
-            code="ALREADY_BORROWED",
-            details={"book_id": book_id},
-        )
-    if count_active(db, member_id) >= RESERVATION_LIMIT:
-        raise Conflict(
-            "The member has reached the reservation limit",
-            code="RESERVATION_LIMIT_REACHED",
-            details={"limit": RESERVATION_LIMIT},
-        )
-    at_pickup = sa.select(Copy.id).where(
-        Copy.book_id == book_id, Copy.status == "available", Copy.current_branch_id == pickup_branch_id
-    )
-    if db.scalar(at_pickup.limit(1)) is not None:
-        raise Conflict(
-            "A copy is available at the pickup branch",
-            code="COPY_AVAILABLE_AT_BRANCH",
-            details={"pickup_branch_id": pickup_branch_id},
-        )
+    check_can_reserve(db, now.date(), member, book_id, branch)
 
     reservation = Reservation(
-        book_id=book_id, member_id=member_id, pickup_branch_id=pickup_branch_id, status="waiting", created_at=now
+        book_id=book_id, member_id=member_id, pickup_branch_id=pickup_branch_id, status=WAITING, created_at=now
     )
     db.add(reservation)
     db.flush()
     _emit(db, now, "reservation_created", reservation, actor.id)
 
-    # LIB-RES-05: a copy that is available at another branch is assigned at once.
+    _assign_available_copies(db, now, book_id, holidays, actor.id)
+    return reservation
+
+
+def _assign_available_copies(
+    db: Session,
+    now: datetime.datetime,
+    book_id: int,
+    holidays: Container[datetime.date],
+    actor_user_id: int | None,
+) -> None:
+    """LIB-RES-05: a copy that is available at another branch is assigned at once."""
     available = db.scalars(
         sa.select(Copy).where(Copy.book_id == book_id, Copy.status == "available").order_by(Copy.id)
     ).all()
     for copy in available:
-        if _first_waiting(db, book_id) is None:
+        if queries.first_waiting(db, book_id) is None:
             break
-        release_copy(db, copy, now, holidays, actor.id)
-    return reservation
+        release_copy(db, copy, now, holidays, actor_user_id)
 
 
 # --- closing -------------------------------------------------------------------------
-
-
-def _held_copy(db: Session, reservation: Reservation) -> Copy | None:
-    return db.get(Copy, reservation.copy_id) if reservation.copy_id is not None else None
 
 
 def _cancel(
     db: Session, now: datetime.datetime, actor_user_id: int | None, reservation: Reservation, reason: str
 ) -> Copy | None:
     """Mark the reservation cancelled; returns the held copy that must be released (if it was ``ready``)."""
-    was_ready = reservation.status == "ready"
-    reservation.status = "cancelled"
+    was_ready = reservation.status == READY
+    reservation.status = CANCELLED
     reservation.closed_at = now
     reservation.cancel_reason = reason
     _emit(db, now, "reservation_cancelled", reservation, actor_user_id, reason=reason)
-    return _held_copy(db, reservation) if was_ready else None
+    return queries.held_copy(db, reservation) if was_ready else None
 
 
 def cancel_reservation(
@@ -300,12 +253,11 @@ def cancel_for_deactivation(
     db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date], member: Member
 ) -> None:
     """LIB-MEM-10: all active reservations of the member are cancelled (``member_deactivated``)."""
-    active = db.scalars(
-        sa.select(Reservation)
-        .where(Reservation.member_id == member.id, Reservation.status.in_(ACTIVE_STATUSES))
-        .order_by(Reservation.id)
-    ).all()
-    held = [copy for r in active if (copy := _cancel(db, now, actor.id, r, "member_deactivated")) is not None]
+    held = [
+        copy
+        for reservation in queries.active_of_member(db, member.id)
+        if (copy := _cancel(db, now, actor.id, reservation, "member_deactivated")) is not None
+    ]
     for copy in held:  # release only after all are cancelled, so none of them is offered the copy again
         release_copy(db, copy, now, holidays, actor.id)
 
@@ -318,27 +270,19 @@ def _expire(
     reservation: Reservation,
 ) -> None:
     """LIB-RES-11: a ``ready`` reservation past ``hold_until`` expires and its copy is released."""
-    copy = _held_copy(db, reservation)
-    reservation.status = "expired"
+    copy = queries.held_copy(db, reservation)
+    reservation.status = EXPIRED
     reservation.closed_at = now
     _emit(db, now, "reservation_expired", reservation, actor_user_id)
     if copy is not None:
         release_copy(db, copy, now, holidays, actor_user_id)
 
 
-def _is_stale(reservation: Reservation, today: datetime.date) -> bool:
-    return reservation.status == "ready" and reservation.hold_until is not None and today > reservation.hold_until
-
-
 def process_expired(
     db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date]
 ) -> int:
     """LIB-RES-11: expire every ``ready`` reservation whose hold has passed."""
-    stale = db.scalars(
-        sa.select(Reservation)
-        .where(Reservation.status == "ready", Reservation.hold_until < now.date())
-        .order_by(Reservation.book_id, *_queue_order())
-    ).all()
+    stale = queries.stale_ready(db, now.date())
     for reservation in stale:
         _expire(db, now, actor.id, holidays, reservation)
     return len(stale)
@@ -354,10 +298,8 @@ def expire_stale_hold(
     """LIB-RES-11: before an ``on_hold`` copy is lent, its reservation expires if it is past ``hold_until``."""
     if copy.status != "on_hold":
         return
-    reservation = db.scalar(
-        sa.select(Reservation).where(Reservation.copy_id == copy.id, Reservation.status == "ready")
-    )
-    if reservation is not None and _is_stale(reservation, now.date()):
+    reservation = queries.ready_hold_for_copy(db, copy)
+    if reservation is not None and reservation.is_stale(now.date()):
         _expire(db, now, actor_user_id, holidays, reservation)
 
 
@@ -367,12 +309,8 @@ def expire_stale_hold(
 def hold_belongs_to_member(db: Session, now: datetime.datetime, copy: Copy, member: Member) -> bool:
     """LIB-LOAN-05 step 6: the ``on_hold`` copy is held by a ``ready`` reservation of the member that has not
     passed ``hold_until`` (callers expire stale holds first, LIB-RES-11)."""
-    reservation = db.scalar(
-        sa.select(Reservation).where(
-            Reservation.copy_id == copy.id, Reservation.member_id == member.id, Reservation.status == "ready"
-        )
-    )
-    return reservation is not None and not _is_stale(reservation, now.date())
+    reservation = queries.ready_hold_for_copy(db, copy, member.id)
+    return reservation is not None and not reservation.is_stale(now.date())
 
 
 def fulfil_for_loan(
@@ -384,20 +322,14 @@ def fulfil_for_loan(
     actor_user_id: int | None = None,
 ) -> None:
     """LIB-RES-10: the member's active reservation for the book of ``copy`` becomes ``fulfilled``."""
-    reservation = db.scalar(
-        sa.select(Reservation).where(
-            Reservation.member_id == member.id,
-            Reservation.book_id == copy.book_id,
-            Reservation.status.in_(ACTIVE_STATUSES),
-        )
-    )
+    reservation = queries.active_for_member_and_book(db, member.id, copy.book_id)
     if reservation is None:
         return
-    if _is_stale(reservation, now.date()):  # a hold past its date is expired, not fulfilled
+    if reservation.is_stale(now.date()):  # a hold past its date is expired, not fulfilled
         _expire(db, now, actor_user_id, holidays, reservation)
         return
-    held = _held_copy(db, reservation) if reservation.status == "ready" else None
-    reservation.status = "fulfilled"
+    held = queries.held_copy(db, reservation) if reservation.status == READY else None
+    reservation.status = FULFILLED
     reservation.closed_at = now
     _emit(db, now, "reservation_fulfilled", reservation, actor_user_id, lent_copy_id=copy.id)
     if held is not None and held.id != copy.id:

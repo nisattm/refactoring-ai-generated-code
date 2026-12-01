@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import datetime
+from collections.abc import Iterable
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.audit.exchange_schemas import FORMAT_VERSION
-from lms.audit.service import record
-from lms.catalog.models import Author, Book, BookAuthor, Copy, Publisher
+from lms.audit.service import record_dataset_event
 from lms.branches.models import Branch
+from lms.catalog.models import Author, Book, BookAuthor, Copy, Publisher
 from lms.core.money import format_amount
 from lms.loans.models import Loan
 from lms.members.models import Member
@@ -44,19 +45,23 @@ def _date(value: datetime.date | None) -> str | None:
     return value.isoformat() if value is not None else None
 
 
+def _all_by_id(db: Session, model: Any) -> Iterable[Any]:
+    return db.scalars(sa.select(model).order_by(model.id))
+
+
 def _branches(db: Session) -> list[dict[str, Any]]:
     return [
         {"id": b.id, "code": b.code, "name": b.name, "address": b.address, "is_active": b.is_active}
-        for b in db.scalars(sa.select(Branch).order_by(Branch.id))
+        for b in _all_by_id(db, Branch)
     ]
 
 
 def _authors(db: Session) -> list[dict[str, Any]]:
-    return [{"id": a.id, "name": a.name} for a in db.scalars(sa.select(Author).order_by(Author.id))]
+    return [{"id": a.id, "name": a.name} for a in _all_by_id(db, Author)]
 
 
 def _publishers(db: Session) -> list[dict[str, Any]]:
-    return [{"id": p.id, "name": p.name} for p in db.scalars(sa.select(Publisher).order_by(Publisher.id))]
+    return [{"id": p.id, "name": p.name} for p in _all_by_id(db, Publisher)]
 
 
 def _author_ids(db: Session) -> dict[int, list[int]]:
@@ -83,7 +88,7 @@ def _books(db: Session) -> list[dict[str, Any]]:
             "language": b.language,
             "classification": b.classification,
         }
-        for b in db.scalars(sa.select(Book).order_by(Book.id))
+        for b in _all_by_id(db, Book)
     ]
 
 
@@ -100,7 +105,7 @@ def _copies(db: Session) -> list[dict[str, Any]]:
             "acquired_on": _date(c.acquired_on),
             "shelf_location": c.shelf_location,
         }
-        for c in db.scalars(sa.select(Copy).order_by(Copy.id))
+        for c in _all_by_id(db, Copy)
     ]
 
 
@@ -118,7 +123,7 @@ def _members(db: Session) -> list[dict[str, Any]]:
             "membership_start": _date(m.membership_start),
             "valid_until": _date(m.valid_until),
         }
-        for m in db.scalars(sa.select(Member).order_by(Member.id))
+        for m in _all_by_id(db, Member)
     ]
 
 
@@ -136,7 +141,7 @@ def _loans(db: Session) -> list[dict[str, Any]]:
             "returned_on": _date(ln.returned_on),
             "return_branch_id": ln.return_branch_id,
         }
-        for ln in db.scalars(sa.select(Loan).order_by(Loan.id))
+        for ln in _all_by_id(db, Loan)
     ]
 
 
@@ -195,12 +200,4 @@ def build_csv(db: Session, entity: str) -> str:
 
 def record_export(db: Session, now: datetime.datetime, actor_user_id: int | None, entity: str) -> None:
     """LIB-IO-09."""
-    record(
-        db,
-        at=now,
-        event="data_exported",
-        actor_user_id=actor_user_id,
-        entity_type="dataset",
-        entity_id=None,
-        details={"entity": entity},
-    )
+    record_dataset_event(db, at=now, actor_user_id=actor_user_id, event="data_exported", details={"entity": entity})
