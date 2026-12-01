@@ -536,3 +536,39 @@ def test_a_failed_stopper_attempt_keeps_its_error_messages(tmp_path, monkeypatch
     assert failed.startswith("Stopper failed:\n- ") and "regression" in failed
     assert "T-A-02-a: AssertionError" in failed                           # the message of the failing test (K2)
     assert not (modules / "m05" / "a2" / "feedback.txt").exists()        # a passed attempt has nothing to keep
+
+
+class StartEatingToolkit(ScopedToolkit):
+    """After the first measurement the files at the root of start/.../lms disappear, as in pilot-sm01; every
+    measurement checks that the starting code it compares with is whole."""
+
+    def __init__(self):
+        super().__init__()
+        self.seen = 0
+
+    def measure(self, run, tree, out, label, code_sha, test_set, previous_best, **scope):
+        assert (run.ws.start / "lms" / "__init__.py").is_file()
+        self.seen += 1
+        result = super().measure(run, tree, out, label, code_sha, test_set, previous_best, **scope)
+        if self.seen == 1:
+            for path in (run.ws.start / "lms").glob("*.py"):
+                path.unlink()
+            (run.ws.start / "lms" / "__pycache__").mkdir(exist_ok=True)       # left out of the check
+            (run.ws.start / "lms" / "__pycache__" / "x.pyc").write_bytes(b"0")
+        return result
+
+
+def test_a_damaged_starting_code_is_restored_before_the_next_measurement(tmp_path, monkeypatch):
+    project = make_modules_project(tmp_path)
+    support.scenario(monkeypatch, tmp_path, [{"write": BETTER_LOANS}, {"write": BETTER_CORE}])
+    code = run_modules.main(["--approach", "single", *support.argv(project, "s1")], StartEatingToolkit())
+    rec = json.loads((tmp_path / "out" / "single" / "s1" / "run.json").read_text())
+    assert code == 0 and rec["outcome"] == "success" and rec["valid"] is True
+    (restored,) = rec["start_restored"]
+    assert restored["before"] == "modules/m01/a1" and "lms/__init__.py" in restored["files"]
+    assert any("starting code damaged" in e for e in map(str, rec["events"]))
+
+
+def test_an_intact_starting_code_is_not_touched(tmp_path, monkeypatch):
+    _, _, code, rec = start(tmp_path, monkeypatch, [{"write": BETTER_LOANS}, {"write": BETTER_CORE}], run_id="s2")
+    assert code == 0 and "start_restored" not in rec
