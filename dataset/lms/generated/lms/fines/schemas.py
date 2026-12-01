@@ -11,8 +11,7 @@ from lms.core.money import ZERO, Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime
 from lms.fines.models import Fee, Payment
-
-BLOCKING_DEBT = Decimal("50.00")
+from lms.fines.rules import BLOCKING_DEBT
 
 FeeKind = Literal["late_fee", "damage_fee", "lost_book", "lost_processing"]
 FeeStatus = Literal["open", "paid", "waived"]
