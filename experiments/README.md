@@ -62,7 +62,10 @@ The last round is restored and the interrupted prompt is sent again in the same 
 
 The model's folder holds `lms/`, `requirements.txt` and `INTERFACE.md` only (no tests, no `web/`, no full
 requirements); its git history is kept outside it. Changes outside `lms/` are undone after every call and counted.
-Every result is measured in a copy of the starting project in which only `lms/` is replaced.
+Every result is measured in a copy of the starting project in which only `lms/` is replaced. Before every measurement
+the starting project of the work folder is checked against a fresh export of the start commit; a damaged copy is
+exported again and recorded in run.json (`start_restored`) and the log (pilot-sm01, 30 November: the files at the root
+of `lms/` disappeared during the run and the OpenAPI check of the later modules failed).
 
 The Claude Code call (W9): `--tools Read,Edit,Write,Glob,Grep --allowedTools Read Edit Write Glob Grep
 --disallowedTools Task Agent --safe-mode --permission-mode dontAsk --output-format stream-json --verbose`, `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`, one
@@ -105,8 +108,12 @@ feedback, API change, subagent, limit cut (discard and resume), changes outside 
 
 ```bash
 python experiments/run_modules.py --approach single --start-ref ce03f54 --baseline results/baseline/trial/pilot-ce03f54-v2 \
-  --tests-modules 1-14 --account exp-1 --run-id pilot-sm01 --window-pct 4 --env-file .env --auto-resume
+  --tests-modules 1-14 --out-root results/experiments/pilot --account exp-1 --run-id pilot-sm01b --window-pct 4 \
+  --env-file .env --auto-resume
 ```
+
+A pilot goes to `--out-root results/experiments/pilot`; without it a run is written to `results/experiments/` and its
+`runs.csv`, which holds the real runs only. Keep the computer awake during a run (sleep setting off, Docker running).
 
 The code is refactored module by module (`run_modules.py`, `modules.py`); the loop, the stopper, the retries and the
 resume points are the same for the three approaches, and an approach adds only `prepare(run)` (once before the loop)

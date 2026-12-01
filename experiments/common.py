@@ -199,6 +199,13 @@ def resolve_commit(repo: Path, ref: str) -> str:
 NO_EOL_CONVERSION = ("-c", "safe.directory=*", "-c", "core.autocrlf=false", "-c", "core.eol=lf")
 
 
+def project_files(folder: Path) -> dict[str, str]:
+    """Every file of an exported project with its SHA-256 (``__pycache__`` left out: importing the starting code for
+    the OpenAPI check may write one)."""
+    return {p.relative_to(folder).as_posix(): sha256_file(p) for p in sorted(folder.rglob("*"))
+            if p.is_file() and "__pycache__" not in p.relative_to(folder).parts}
+
+
 def export_project(repo: Path, sha: str, dest: Path) -> Path:
     """``dataset/lms/generated`` of commit ``sha`` exported into ``dest`` (git archive, no checkout, no line-ending
     conversion)."""
@@ -341,6 +348,27 @@ class Workspace:
         git(["--git-dir", str(self.git_dir), "config", "core.bare", "false"], self.root)
         self._g("add", "-A")
         self._g("commit", "-q", "-m", "start")
+
+    def check_start(self, repo: Path, start_sha: str) -> list[str]:
+        """The starting project (``start/``) against a fresh export of ``start_sha``: the files that differ, are
+        missing or were added (``__pycache__`` aside). Damaged files are restored by exporting again, so the next
+        measurement compares with the real starting code. Nothing in the engine writes to ``start/``; pilot-sm01
+        (30 November) lost every file at the root of ``start/.../lms`` during the run (cause not found, the computer
+        had slept), and the OpenAPI check of every later module failed."""
+        check = self.root / "start-check"
+        shutil.rmtree(check, ignore_errors=True)
+        try:
+            want = project_files(export_project(repo, start_sha, check))
+        finally:
+            shutil.rmtree(check, ignore_errors=True)
+        have = project_files(self.start)
+        damaged = sorted(k for k in want.keys() | have.keys() if want.get(k) != have.get(k))
+        if damaged:
+            shutil.rmtree(self.root / "start", ignore_errors=True)
+            export_project(repo, start_sha, self.root / "start")
+            if project_files(self.start) != want:
+                raise EngineError(f"the starting code in {self.start} cannot be restored")
+        return damaged
 
     def listing(self) -> dict[str, str]:
         return {p.relative_to(self.model).as_posix(): sha256_file(p)
@@ -1142,6 +1170,12 @@ class Run:
     def measure(self, state_commit: str, code_sha: str, name: str, test_set: str,
                 previous_best: Path | None, **scope) -> tuple[dict, Path]:
         out = self.out / name
+        damaged = self.ws.check_start(self.repo, self.record["start_sha"])
+        if damaged:
+            self.record.setdefault("start_restored", []).append(
+                {"at": now(), "before": name, "count": len(damaged), "files": damaged[:50]})
+            self.event(f"starting code damaged ({len(damaged)} files, e.g. {damaged[0]}): restored from "
+                       f"{self.record['start_sha'][:12]} before the measurement {name}")
         tree = self.ws.tree_for(state_commit, name.replace("/", "-"))
         self.event(f"measurement {name} ({test_set}{', module tests' if scope else ''}) started")
         started = time.monotonic()
