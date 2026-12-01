@@ -39,6 +39,7 @@ class ExpiredOut(BaseModel):
 
 
 def reservation_out(reservation: Reservation, queue_position: int | None) -> ReservationOut:
+    ready_on, hold_until, closed_at = reservation.ready_on, reservation.hold_until, reservation.closed_at
     return ReservationOut(
         id=reservation.id,
         book_id=reservation.book_id,
@@ -47,9 +48,9 @@ def reservation_out(reservation: Reservation, queue_position: int | None) -> Res
         status=reservation.status,
         created_at=format_datetime(reservation.created_at),
         copy_id=reservation.copy_id,
-        ready_on=reservation.ready_on.isoformat() if reservation.ready_on is not None else None,
-        hold_until=reservation.hold_until.isoformat() if reservation.hold_until is not None else None,
-        closed_at=format_datetime(reservation.closed_at) if reservation.closed_at is not None else None,
+        ready_on=ready_on.isoformat() if ready_on is not None else None,
+        hold_until=hold_until.isoformat() if hold_until is not None else None,
+        closed_at=format_datetime(closed_at) if closed_at is not None else None,
         cancel_reason=reservation.cancel_reason,
         queue_position=queue_position,
     )
