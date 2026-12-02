@@ -572,3 +572,45 @@ def test_a_damaged_starting_code_is_restored_before_the_next_measurement(tmp_pat
 def test_an_intact_starting_code_is_not_touched(tmp_path, monkeypatch):
     _, _, code, rec = start(tmp_path, monkeypatch, [{"write": BETTER_LOANS}, {"write": BETTER_CORE}], run_id="s2")
     assert code == 0 and "start_restored" not in rec
+
+
+def test_runs_csv_counts_the_modules_and_the_rounds_inside_them(tmp_path, monkeypatch):
+    broken = {"lms/loans/service.py": "def fee(days):\n    return 0\n",
+              "lms/loans/quality.json": quality(fail={"feedback": ["T-A-02-a"]})}
+    fixed = {"write": {"lms/loans/quality.json": quality(mean_cc=2.5, fail={}),
+                       "lms/loans/service.py": "def fee(days):\n    return 2 * days\n"}, **DONE}
+    calls = [{"write": broken}, fixed, {"write": BETTER_CORE}, DONE]
+    _, _, code, rec = start(tmp_path, monkeypatch, calls, approach="iterative", run_id="i7")
+    (row,) = support.read_runs(tmp_path)
+    assert code == 0 and row["modules"] == "2" and row["modules_passed"] == "2"
+    assert (row["modules_no_change"], row["modules_skipped"]) == ("0", "0")
+    assert (row["code_rounds"], row["accepted_rounds"], row["rejected_rounds"]) == ("2", "2", "0")   # stopper
+    assert (row["module_rounds"], row["module_rounds_rejected"]) == ("3", "1")    # Loans r1 (rejected), r2; Core r1
+    inner = [x for m in rec["modules"] for a in m["attempts"] for x in a["rounds"]]
+    stopper = [x["facts"] for x in rec["rounds"]] + list(rec["final"].values())
+    want = sum({f["folder"]: f["wall_s"] for f in inner + stopper}.values())
+    assert float(row["measure_s"]) == round(want, 1) and len({f["folder"] for f in inner + stopper}) == 6
+
+
+def test_runs_csv_of_a_single_module_run_has_no_inner_rounds(tmp_path, monkeypatch):
+    _, _, code, _ = start(tmp_path, monkeypatch, [{"write": BETTER_LOANS}, {"write": BETTER_CORE}], run_id="s7")
+    (row,) = support.read_runs(tmp_path)
+    assert code == 0 and row["modules_passed"] == "2" and row["module_rounds"] == "" and row["code_rounds"] == "2"
+
+
+def test_an_older_runs_csv_is_rewritten_with_the_new_header(tmp_path, monkeypatch):
+    old = [c for c in common.RUNS_COLUMNS if not c.startswith("module")]
+    path = tmp_path / "out" / "runs.csv"
+    path.parent.mkdir(parents=True)
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=old)
+        writer.writeheader()
+        writer.writerow({c: "" for c in old} | {"run_id": "old1", "approach": "single", "measure_s": "12.5"})
+    start(tmp_path, monkeypatch, [{"write": BETTER_LOANS}, {"write": BETTER_CORE}], run_id="s8")
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        rows = list(reader)
+    assert reader.fieldnames == common.RUNS_COLUMNS
+    assert [(r["run_id"], r["measure_s"], r["modules"]) for r in rows][0] == ("old1", "12.5", "")
+    assert rows[1]["run_id"] == "s8" and rows[1]["modules"] == "2"
+    assert not path.with_suffix(".csv.tmp").exists()
