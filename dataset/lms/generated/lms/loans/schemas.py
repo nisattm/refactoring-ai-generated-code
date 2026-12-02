@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Container
-from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, StrictInt
@@ -12,14 +11,27 @@ from pydantic import BaseModel, StrictInt
 from lms.core.errors import ValidationFailed
 from lms.core.money import ZERO, Money, format_amount
 from lms.core.schemas import RequestModel
-from lms.fines.service import accrued_late_fee, late_fee_amount
 from lms.loans.models import Loan
+from lms.loans.service import current_late_fee, is_overdue
 
 LoanStatus = Literal["open", "returned", "lost"]
 ReturnCondition = Literal["good", "damaged"]
 
 
-class LoanCreateIn(RequestModel):
+class _RuleCheckedIn(RequestModel):
+    """A request body with cross-field rules.
+
+    The rules live in :meth:`check`, which the API layer calls once right after
+    the body was parsed. They are not pydantic validators on purpose: a failed
+    rule is raised as ``ValidationFailed`` (not as a pydantic error) and only
+    after the request passed authentication and authorisation.
+    """
+
+    def check(self) -> None:
+        raise NotImplementedError
+
+
+class LoanCreateIn(_RuleCheckedIn):
     member_id: StrictInt
     copy_id: StrictInt | None = None
     barcode: str | None = None
@@ -32,7 +44,7 @@ class LoanCreateIn(RequestModel):
             raise ValidationFailed.single("barcode", "barcode must not be empty")
 
 
-class ReturnIn(RequestModel):
+class ReturnIn(_RuleCheckedIn):
     branch_id: StrictInt
     condition: ReturnCondition
     damage_fee: Money | None = None
@@ -69,16 +81,12 @@ class LoanOut(BaseModel):
     accrued_late_fee: str
 
 
-def is_overdue(loan: Loan, today: datetime.date) -> bool:
-    """LIB-LOAN-02."""
-    return loan.status == "open" and today > loan.due_date
+def _iso(day: datetime.date | None) -> str | None:
+    return day.isoformat() if day is not None else None
 
 
 def loan_out(loan: Loan, today: datetime.date, holidays: Container[datetime.date]) -> LoanOut:
-    if loan.status == "open":
-        fee: Decimal = accrued_late_fee(loan, today, holidays)
-    else:
-        fee = late_fee_amount(loan.late_days or 0, loan.daily_fee)
+    """Format a loan; the rules (overdue, late fee) are computed in ``lms.loans.service``."""
     return LoanOut(
         id=loan.id,
         copy_id=loan.copy_id,
@@ -91,11 +99,11 @@ def loan_out(loan: Loan, today: datetime.date, holidays: Container[datetime.date
         daily_fee=format_amount(loan.daily_fee),
         renewal_count=loan.renewal_count,
         status=loan.status,
-        returned_on=loan.returned_on.isoformat() if loan.returned_on is not None else None,
+        returned_on=_iso(loan.returned_on),
         return_branch_id=loan.return_branch_id,
         condition_on_return=loan.condition_on_return,
         late_days=loan.late_days,
         created_by=loan.created_by,
         is_overdue=is_overdue(loan, today),
-        accrued_late_fee=format_amount(fee),
+        accrued_late_fee=format_amount(current_late_fee(loan, today, holidays)),
     )

@@ -40,6 +40,18 @@ def changes(old: dict[str, Any], new: dict[str, Any]) -> dict[str, dict[str, Any
     return {k: {"old": old[k], "new": new[k]} for k in new if old.get(k) != new[k]}
 
 
+def _local_day_bounds(
+    date_from: datetime.date | None, date_to: datetime.date | None
+) -> tuple[datetime.datetime | None, datetime.datetime | None]:
+    """The half-open range ``[start, end)`` of local datetimes covering the inclusive dates; a bound is
+    ``None`` if it is not given (or, for ``end``, if ``date_to`` is the last representable date)."""
+    start = datetime.datetime.combine(date_from, datetime.time.min, LOCAL_TZ) if date_from is not None else None
+    end = None
+    if date_to is not None and date_to < datetime.date.max:
+        end = datetime.datetime.combine(date_to + datetime.timedelta(days=1), datetime.time.min, LOCAL_TZ)
+    return start, end
+
+
 def audit_list_stmt(
     *,
     event: str | None = None,
@@ -51,17 +63,18 @@ def audit_list_stmt(
 ) -> sa.Select[tuple[AuditEntry]]:
     """LIB-AUD-03: newest first; ``date_from`` and ``date_to`` are inclusive local dates of ``at``."""
     stmt = sa.select(AuditEntry).order_by(AuditEntry.id.desc())
-    if event is not None:
-        stmt = stmt.where(AuditEntry.event == event)
-    if actor_user_id is not None:
-        stmt = stmt.where(AuditEntry.actor_user_id == actor_user_id)
-    if entity_type is not None:
-        stmt = stmt.where(AuditEntry.entity_type == entity_type)
-    if entity_id is not None:
-        stmt = stmt.where(AuditEntry.entity_id == entity_id)
-    if date_from is not None:
-        stmt = stmt.where(AuditEntry.at >= datetime.datetime.combine(date_from, datetime.time.min, LOCAL_TZ))
-    if date_to is not None and date_to < datetime.date.max:
-        end = datetime.datetime.combine(date_to + datetime.timedelta(days=1), datetime.time.min, LOCAL_TZ)
+    equal_filters = (
+        (AuditEntry.event, event),
+        (AuditEntry.actor_user_id, actor_user_id),
+        (AuditEntry.entity_type, entity_type),
+        (AuditEntry.entity_id, entity_id),
+    )
+    for column, value in equal_filters:
+        if value is not None:
+            stmt = stmt.where(column == value)
+    start, end = _local_day_bounds(date_from, date_to)
+    if start is not None:
+        stmt = stmt.where(AuditEntry.at >= start)
+    if end is not None:
         stmt = stmt.where(AuditEntry.at < end)
     return stmt

@@ -2,29 +2,21 @@
 
 from __future__ import annotations
 
-from typing import Literal
+import datetime
 
 from pydantic import BaseModel
 
 from lms.core.timeutil import format_datetime
 from lms.notifications.models import Notification
+from lms.notifications.notification_types import NotificationType
 
-NotificationType = Literal[
-    "reservation_ready",
-    "reservation_in_transit",
-    "reservation_expired",
-    "reservation_cancelled",
-    "loan_created",
-    "loan_renewed",
-    "loan_returned",
-    "loan_lost",
-    "fee_created",
-    "payment_received",
-    "fee_waived",
-    "membership_renewed",
-    "member_deactivated",
-    "due_reminder",
-    "overdue_notice",
+__all__ = [
+    "NotificationOut",
+    "NotificationType",
+    "ReadAllOut",
+    "RemindersOut",
+    "UnreadCountOut",
+    "notification_out",
 ]
 
 
@@ -53,6 +45,10 @@ class RemindersOut(BaseModel):
     overdue_notices: int
 
 
+def _format_optional_datetime(value: datetime.datetime | None) -> str | None:
+    return format_datetime(value) if value is not None else None
+
+
 def notification_out(n: Notification) -> NotificationOut:
     return NotificationOut(
         id=n.id,
@@ -63,5 +59,5 @@ def notification_out(n: Notification) -> NotificationOut:
         reservation_id=n.reservation_id,
         fee_id=n.fee_id,
         created_at=format_datetime(n.created_at),
-        read_at=format_datetime(n.read_at) if n.read_at is not None else None,
+        read_at=_format_optional_datetime(n.read_at),
     )

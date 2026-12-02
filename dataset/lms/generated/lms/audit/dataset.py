@@ -21,6 +21,17 @@ def _session_factory(settings: Settings) -> sessionmaker:
     return sessionmaker(engine, expire_on_commit=False)
 
 
+def _translate_error(exc: ValidationFailed | Conflict) -> Exception:
+    """The ``ValueError`` (invalid data) or ``RuntimeError`` (database not empty) for ``exc``; any other
+    error is returned unchanged."""
+    if isinstance(exc, ValidationFailed):
+        problems = "; ".join(f"{p['field']}: {p['problem']}" for p in exc.details["fields"])
+        return ValueError(f"invalid dataset: {problems}")
+    if exc.code == "DATABASE_NOT_EMPTY":
+        return RuntimeError(exc.message)
+    return exc
+
+
 def import_dataset(settings: Settings, data: dict) -> dict[str, int]:
     """``POST /api/v1/import`` without authentication. Raises ``ValueError`` if the data is invalid and
     ``RuntimeError`` if the database is not empty. Returns the counts per list."""
@@ -30,13 +41,11 @@ def import_dataset(settings: Settings, data: dict) -> dict[str, int]:
         with factory.begin() as session:
             ensure_bootstrap_admin(session, settings)
             return import_data(session, now, None, settings.holidays, data)
-    except ValidationFailed as exc:
-        problems = "; ".join(f"{p['field']}: {p['problem']}" for p in exc.details["fields"])
-        raise ValueError(f"invalid dataset: {problems}") from None
-    except Conflict as exc:
-        if exc.code == "DATABASE_NOT_EMPTY":
-            raise RuntimeError(exc.message) from None
-        raise
+    except (ValidationFailed, Conflict) as exc:
+        translated = _translate_error(exc)
+        if translated is exc:
+            raise
+        raise translated from None
 
 
 def export_dataset(settings: Settings) -> dict[str, Any]:
