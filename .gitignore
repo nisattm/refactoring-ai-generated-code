@@ -63,3 +63,6 @@ results/experiments/**/files.csv
 results/experiments/**/metrics_long.csv
 results/experiments/**/duplication.csv
 results/experiments/**/pyexamine.csv
+
+# Resource measurement (scripts/resources): exported code and databases, removed after each run
+.work/
