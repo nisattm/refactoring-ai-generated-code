@@ -17,11 +17,11 @@ from lms.catalog.schemas import (
     _BookChecks,
     check_barcode,
 )
+from lms.branches.schemas import _CODE_RE
 from lms.core.money import Money
 from lms.members.schemas import MembershipTypeName, _MemberFieldChecks
 
 FORMAT_VERSION = 1
-LISTS = ("branches", "authors", "publishers", "books", "copies", "members", "loans")
 
 Id = Annotated[StrictInt, Field(ge=1)]
 Name = Annotated[str, Field(min_length=1, max_length=200)]
@@ -43,8 +43,6 @@ class BranchRecord(_Record):
     @field_validator("code")
     @classmethod
     def _code(cls, value: str) -> str:
-        from lms.branches.schemas import _CODE_RE
-
         value = value.upper()
         if not _CODE_RE.match(value):
             raise ValueError("code must be 2-10 characters from A-Z and 0-9")
@@ -133,4 +131,5 @@ RECORD_MODELS: dict[str, type[_Record]] = {
     "loans": LoanRecord,
 }
 
-assert tuple(RECORD_MODELS) == LISTS
+# The lists of the dataset, in document order.
+LISTS = tuple(RECORD_MODELS)

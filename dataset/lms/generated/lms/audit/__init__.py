@@ -1,1 +1,1 @@
-"""Module 13: Audit log and import/export. Only audit recording exists so far."""
+"""Module 13: audit log (recording and querying entries) and the import and export of the dataset."""

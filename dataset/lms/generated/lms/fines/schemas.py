@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
@@ -10,9 +11,12 @@ from pydantic import BaseModel, Field, field_validator
 from lms.core.money import ZERO, Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime
-from lms.fines.models import Fee, Payment
+from lms.fines.models import BLOCKING_DEBT, Fee, Payment
 
-BLOCKING_DEBT = Decimal("50.00")
+
+def _format_optional_datetime(value: datetime.datetime | None) -> str | None:
+    return format_datetime(value) if value is not None else None
+
 
 FeeKind = Literal["late_fee", "damage_fee", "lost_book", "lost_processing"]
 FeeStatus = Literal["open", "paid", "waived"]
@@ -27,12 +31,18 @@ class BalanceOut(BaseModel):
 
 
 def balance_out(outstanding_fees: Decimal = ZERO, accrued_late_fees: Decimal = ZERO) -> BalanceOut:
-    total = outstanding_fees + accrued_late_fees
+    """Build the balance of a member.
+
+    Both arguments default to ``0.00`` so that callers without any fee data
+    (a member with an empty balance) can call ``balance_out()``.
+    """
+    total_debt = outstanding_fees + accrued_late_fees
+    blocked = total_debt >= BLOCKING_DEBT
     return BalanceOut(
         outstanding_fees=format_amount(outstanding_fees),
         accrued_late_fees=format_amount(accrued_late_fees),
-        total_debt=format_amount(total),
-        blocked=total >= BLOCKING_DEBT,
+        total_debt=format_amount(total_debt),
+        blocked=blocked,
     )
 
 
@@ -62,7 +72,7 @@ def fee_out(fee: Fee) -> FeeOut:
         status=fee.status,
         created_on=fee.created_on.isoformat(),
         waived_by=fee.waived_by,
-        waived_at=format_datetime(fee.waived_at) if fee.waived_at is not None else None,
+        waived_at=_format_optional_datetime(fee.waived_at),
         waive_reason=fee.waive_reason,
         outstanding=format_amount(fee.outstanding),
     )

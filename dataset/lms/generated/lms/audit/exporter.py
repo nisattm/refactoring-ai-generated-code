@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import datetime
+from collections.abc import Callable
 from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.exchange_schemas import FORMAT_VERSION
+from lms.audit.exchange_schemas import FORMAT_VERSION, LISTS
 from lms.audit.service import record
-from lms.catalog.models import Author, Book, BookAuthor, Copy, Publisher
 from lms.branches.models import Branch
+from lms.catalog.models import Author, Book, BookAuthor, Copy, Publisher
 from lms.core.money import format_amount
 from lms.loans.models import Loan
 from lms.members.models import Member
@@ -44,19 +45,75 @@ def _date(value: datetime.date | None) -> str | None:
     return value.isoformat() if value is not None else None
 
 
-def _branches(db: Session) -> list[dict[str, Any]]:
-    return [
-        {"id": b.id, "code": b.code, "name": b.name, "address": b.address, "is_active": b.is_active}
-        for b in db.scalars(sa.select(Branch).order_by(Branch.id))
-    ]
+def _member_no(member_id: int) -> str:
+    return f"M{member_id:06d}"
 
 
-def _authors(db: Session) -> list[dict[str, Any]]:
-    return [{"id": a.id, "name": a.name} for a in db.scalars(sa.select(Author).order_by(Author.id))]
+# The exported fields of every entity (section 22.1), and the fields that need formatting.
+_FIELDS: dict[str, tuple[str, ...]] = {
+    "branches": ("id", "code", "name", "address", "is_active"),
+    "authors": ("id", "name"),
+    "publishers": ("id", "name"),
+    "books": (
+        "id", "isbn", "title", "subtitle", "author_ids", "publisher_id", "publication_year", "language",
+        "classification",
+    ),
+    "copies": (
+        "id", "book_id", "barcode", "home_branch_id", "current_branch_id", "price", "status", "acquired_on",
+        "shelf_location",
+    ),
+    "members": (
+        "id", "full_name", "email", "phone", "membership_type", "university_id", "home_branch_id", "status",
+        "membership_start", "valid_until",
+    ),
+    "loans": (
+        "id", "copy_id", "member_id", "branch_id", "loan_date", "due_date", "renewal_count", "status", "returned_on",
+        "return_branch_id",
+    ),
+}
+_FORMATS: dict[str, Callable[[Any], Any]] = {
+    "price": format_amount,
+    "acquired_on": _date,
+    "membership_start": _date,
+    "valid_until": _date,
+    "loan_date": _date,
+    "due_date": _date,
+    "returned_on": _date,
+}
+_MODELS: dict[str, Any] = {
+    "branches": Branch,
+    "authors": Author,
+    "publishers": Publisher,
+    "books": Book,
+    "copies": Copy,
+    "members": Member,
+    "loans": Loan,
+}
 
 
-def _publishers(db: Session) -> list[dict[str, Any]]:
-    return [{"id": p.id, "name": p.name} for p in db.scalars(sa.select(Publisher).order_by(Publisher.id))]
+def _row(obj: Any, fields: tuple[str, ...], computed: dict[str, Callable[[Any], Any]]) -> dict[str, Any]:
+    """``fields`` of ``obj``; a field in ``computed`` is derived from ``obj``, one in ``_FORMATS`` is formatted."""
+    row: dict[str, Any] = {}
+    for field in fields:
+        if field in computed:
+            row[field] = computed[field](obj)
+        elif field in _FORMATS:
+            row[field] = _FORMATS[field](getattr(obj, field))
+        else:
+            row[field] = getattr(obj, field)
+    return row
+
+
+def _rows(
+    db: Session,
+    entity: str,
+    extra_fields: tuple[str, ...] = (),
+    computed: dict[str, Callable[[Any], Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """The rows of ``entity`` ordered by ``id``; ``extra_fields`` are exported in addition to its fields."""
+    model = _MODELS[entity]
+    fields = _FIELDS[entity] + extra_fields
+    return [_row(obj, fields, computed or {}) for obj in db.scalars(sa.select(model).order_by(model.id))]
 
 
 def _author_ids(db: Session) -> dict[int, list[int]]:
@@ -71,87 +128,15 @@ def _author_ids(db: Session) -> dict[int, list[int]]:
 
 def _books(db: Session) -> list[dict[str, Any]]:
     author_ids = _author_ids(db)
-    return [
-        {
-            "id": b.id,
-            "isbn": b.isbn,
-            "title": b.title,
-            "subtitle": b.subtitle,
-            "author_ids": author_ids.get(b.id, []),
-            "publisher_id": b.publisher_id,
-            "publication_year": b.publication_year,
-            "language": b.language,
-            "classification": b.classification,
-        }
-        for b in db.scalars(sa.select(Book).order_by(Book.id))
-    ]
-
-
-def _copies(db: Session) -> list[dict[str, Any]]:
-    return [
-        {
-            "id": c.id,
-            "book_id": c.book_id,
-            "barcode": c.barcode,
-            "home_branch_id": c.home_branch_id,
-            "current_branch_id": c.current_branch_id,
-            "price": format_amount(c.price),
-            "status": c.status,
-            "acquired_on": _date(c.acquired_on),
-            "shelf_location": c.shelf_location,
-        }
-        for c in db.scalars(sa.select(Copy).order_by(Copy.id))
-    ]
-
-
-def _members(db: Session) -> list[dict[str, Any]]:
-    return [
-        {
-            "id": m.id,
-            "full_name": m.full_name,
-            "email": m.email,
-            "phone": m.phone,
-            "membership_type": m.membership_type,
-            "university_id": m.university_id,
-            "home_branch_id": m.home_branch_id,
-            "status": m.status,
-            "membership_start": _date(m.membership_start),
-            "valid_until": _date(m.valid_until),
-        }
-        for m in db.scalars(sa.select(Member).order_by(Member.id))
-    ]
-
-
-def _loans(db: Session) -> list[dict[str, Any]]:
-    return [
-        {
-            "id": ln.id,
-            "copy_id": ln.copy_id,
-            "member_id": ln.member_id,
-            "branch_id": ln.branch_id,
-            "loan_date": _date(ln.loan_date),
-            "due_date": _date(ln.due_date),
-            "renewal_count": ln.renewal_count,
-            "status": ln.status,
-            "returned_on": _date(ln.returned_on),
-            "return_branch_id": ln.return_branch_id,
-        }
-        for ln in db.scalars(sa.select(Loan).order_by(Loan.id))
-    ]
+    return _rows(db, "books", computed={"author_ids": lambda book: author_ids.get(book.id, [])})
 
 
 def build_document(db: Session) -> dict[str, Any]:
     """The dataset of section 22.1."""
-    return {
-        "format_version": FORMAT_VERSION,
-        "branches": _branches(db),
-        "authors": _authors(db),
-        "publishers": _publishers(db),
-        "books": _books(db),
-        "copies": _copies(db),
-        "members": _members(db),
-        "loans": _loans(db),
-    }
+    document: dict[str, Any] = {"format_version": FORMAT_VERSION}
+    for entity in LISTS:
+        document[entity] = _books(db) if entity == "books" else _rows(db, entity)
+    return document
 
 
 def _csv_books(db: Session) -> list[dict[str, Any]]:
@@ -171,18 +156,17 @@ def _csv_books(db: Session) -> list[dict[str, Any]]:
 
 
 def _csv_members(db: Session) -> list[dict[str, Any]]:
-    return [{**row, "member_no": f"M{row['id']:06d}"} for row in _members(db)]
+    return _rows(db, "members", ("member_no",), {"member_no": lambda member: _member_no(member.id)})
 
 
 def _csv_loans(db: Session) -> list[dict[str, Any]]:
-    late_days = {loan_id: late for loan_id, late in db.execute(sa.select(Loan.id, Loan.late_days))}
-    return [{**row, "late_days": late_days[row["id"]]} for row in _loans(db)]
+    return _rows(db, "loans", ("late_days",))
 
 
-_CSV_ROWS = {
-    "branches": _branches,
+_CSV_ROWS: dict[str, Callable[[Session], list[dict[str, Any]]]] = {
+    "branches": lambda db: _rows(db, "branches"),
     "books": _csv_books,
-    "copies": _copies,
+    "copies": lambda db: _rows(db, "copies"),
     "members": _csv_members,
     "loans": _csv_loans,
 }
