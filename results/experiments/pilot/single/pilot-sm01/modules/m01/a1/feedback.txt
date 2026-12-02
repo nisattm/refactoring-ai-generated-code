@@ -1,0 +1,5 @@
+Stopper failed:
+- measurement status error: compare exited with 4 (see compare.log)
+
+Measurement problems:
+- compare exited with 4 (see compare.log)

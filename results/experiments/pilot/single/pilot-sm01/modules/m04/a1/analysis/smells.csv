@@ -1,0 +1,97 @@
+run_label,schema_version,s_id,tool,rule,path,unit,line,module_no,module_name,level,counted,route_handler
+pilot-sm01-modules-m04-a1,1.0,S01,ast,95 lines,audit/importer.py,_check_consistency,127,13,"Audit log, import, export",complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S01,ast,121 lines,audit/importer.py,_write,231,13,"Audit log, import, export",complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S01,ast,60 lines,auth/service.py,login,76,2,Identity and access,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S01,ast,47 lines,auth/service.py,update_user,214,2,Identity and access,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S01,ast,50 lines,catalog/books.py,create_book,61,4,Catalog,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S01,ast,46 lines,catalog/copies.py,add_copy,41,4,Catalog,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S01,ast,53 lines,loans/service.py,lend,136,5,Loans and returns,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S01,ast,78 lines,members/service.py,register_member,127,3,Members,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,api/audit.py,list_audit_log,20,14,API layer,medium,1,1
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,api/catalog.py,list_books,129,14,API layer,medium,1,1
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,api/fines.py,list_member_fees,50,14,API layer,medium,1,1
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,api/fines.py,list_fees,65,14,API layer,medium,1,1
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,api/loans.py,list_loans,54,14,API layer,medium,1,1
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,api/loans.py,list_member_loans,89,14,API layer,medium,1,1
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,api/members.py,list_members,47,14,API layer,medium,1,1
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,api/notifications.py,list_member_notifications,36,14,API layer,medium,1,1
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,api/reports.py,most_borrowed,39,14,API layer,medium,1,1
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,api/reservations.py,list_reservations,73,14,API layer,medium,1,1
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,api/reservations.py,list_member_reservations,106,14,API layer,medium,1,1
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,api/search.py,search_books,23,14,API layer,medium,1,1
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,api/transfers.py,list_transfers,41,14,API layer,medium,1,1
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,api/users.py,list_users,32,14,API layer,medium,1,1
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,audit/importer.py,_check_unique,112,13,"Audit log, import, export",complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,audit/service.py,record,15,13,"Audit log, import, export",complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,audit/service.py,audit_list_stmt,43,13,"Audit log, import, export",complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,auth/service.py,change_password,163,2,Identity and access,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,auth/service.py,create_user,179,2,Identity and access,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,branches/service.py,create_branch,25,11,Branches and transfers,medium,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,branches/service.py,start_transfer,101,11,Branches and transfers,medium,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,branches/transfers.py,relocate,35,11,Branches and transfers,medium,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,catalog/books.py,create_book,61,4,Catalog,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,catalog/copies.py,add_copy,41,4,Catalog,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,fines/service.py,create_fee,60,7,Fines and payments,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,fines/service.py,record_payment,138,7,Fines and payments,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,loans/service.py,_record_loan_event,60,5,Loans and returns,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,loans/service.py,_charge,76,5,Loans and returns,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,loans/service.py,_ensure_copy_lendable,118,5,Loans and returns,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,loans/service.py,lend,136,5,Loans and returns,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,loans/service.py,return_loan,262,5,Loans and returns,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,loans/service.py,loan_list_stmt,335,5,Loans and returns,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,members/service.py,_record_member_event,92,3,Members,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,members/service.py,_record_user_event,106,3,Members,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,members/service.py,register_member,127,3,Members,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,notifications/records.py,create_notification,15,8,Notifications,medium,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,notifications/reminders.py,_send_once,32,8,Notifications,medium,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,purchasing/service.py,_audit,27,12,Purchasing,medium,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,purchasing/service.py,create_supplier,65,12,Purchasing,medium,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,purchasing/service.py,create_order,206,12,Purchasing,medium,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,purchasing/service.py,_stock_received_copies,347,12,Purchasing,medium,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,purchasing/service.py,receive_order,381,12,Purchasing,medium,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,reservations/lifecycle.py,cancel_reservation,40,6,Reservations,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,reservations/lifecycle.py,fulfil_for_loan,129,6,Reservations,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,reservations/release.py,make_ready,21,6,Reservations,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,reservations/release.py,_send_to_pickup_branch,47,6,Reservations,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,reservations/service.py,create_reservation,146,6,Reservations,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,search/service.py,_filter_conditions,107,9,Search,simple,1,0
+pilot-sm01-modules-m04-a1,1.0,S03,ruff,PLR0913,search/service.py,search_books,175,9,Search,simple,1,0
+pilot-sm01-modules-m04-a1,1.0,S07,ruff,F401,core/db.py,create_schema,73,1,Core,simple,1,0
+pilot-sm01-modules-m04-a1,1.0,S07,ruff,F401,fines/schemas.py,<module>,15,7,Fines and payments,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S07,ruff,F401,fines/service.py,<module>,18,7,Fines and payments,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S07,ruff,F401,fines/service.py,<module>,19,7,Fines and payments,complex,0,0
+pilot-sm01-modules-m04-a1,1.0,S07,ruff,F401,fines/service.py,<module>,21,7,Fines and payments,complex,0,0
+pilot-sm01-modules-m04-a1,1.0,S07,ruff,F401,fines/service.py,<module>,22,7,Fines and payments,complex,0,0
+pilot-sm01-modules-m04-a1,1.0,S09,ruff,PLR0916,catalog/isbn.py,normalize_isbn,14,4,Catalog,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S11,ruff,PLR2004,api/errors.py,_handle_http_exception,77,14,API layer,medium,1,0
+pilot-sm01-modules-m04-a1,1.0,S11,ruff,PLR2004,api/errors.py,_handle_http_exception,79,14,API layer,medium,0,0
+pilot-sm01-modules-m04-a1,1.0,S11,ruff,PLR2004,auth/deps.py,_bearer_token,37,2,Identity and access,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S11,ruff,PLR2004,auth/schemas.py,_check_email,32,2,Identity and access,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S11,ruff,PLR2004,catalog/isbn.py,normalize_isbn,14,4,Catalog,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S11,ruff,PLR2004,catalog/isbn.py,normalize_isbn,21,4,Catalog,complex,0,0
+pilot-sm01-modules-m04-a1,1.0,S11,ruff,PLR2004,core/calendar.py,day_reason,15,1,Core,simple,1,0
+pilot-sm01-modules-m04-a1,1.0,S11,ruff,PLR2004,core/settings.py,Settings.__post_init__,23,1,Core,simple,1,0
+pilot-sm01-modules-m04-a1,1.0,S11,ruff,PLR2004,members/schemas.py,check_email,30,3,Members,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S11,ruff,PLR2004,members/schemas.py,check_phone,41,3,Members,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S11,ruff,PLR2004,members/schemas.py,check_phone,41,3,Members,complex,0,0
+pilot-sm01-modules-m04-a1,1.0,S18,ast,cycle of 11 files,audit/models.py,lms.audit.models,1,13,"Audit log, import, export",complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,api/common.py,patch_fields,44,14,API layer,medium,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,api/dataexchange.py,import_dataset,26,14,API layer,medium,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,api/loans.py,_loan_page,33,14,API layer,medium,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,audit/importer.py,_parse,56,13,"Audit log, import, export",complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,audit/importer.py,_raw_ids,101,13,"Audit log, import, export",complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,audit/importer.py,_check_unique,113,13,"Audit log, import, export",complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,audit/importer.py,_check_consistency,128,13,"Audit log, import, export",complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,audit/importer.py,import_data,359,13,"Audit log, import, export",complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,catalog/lookups.py,is_taken,32,4,Catalog,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,catalog/lookups.py,has_rows,43,4,Catalog,complex,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,core/errors.py,reference_not_found,59,1,Core,simple,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,core/money.py,_MoneyAnnotation.__get_pydantic_core_schema__,43,1,Core,simple,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,core/money.py,_MoneyAnnotation.__get_pydantic_core_schema__.<locals>.validate,44,1,Core,simple,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,core/money.py,MoneyType.process_bind_param,77,1,Core,simple,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,core/money.py,MoneyType.process_result_value,82,1,Core,simple,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,core/timeutil.py,TZDateTime.process_bind_param,44,1,Core,simple,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,core/timeutil.py,TZDateTime.process_result_value,51,1,Core,simple,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,reports/csv_format.py,_csv_value,21,10,Reports,medium,1,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,reports/csv_format.py,_csv_value,21,10,Reports,medium,0,0
+pilot-sm01-modules-m04-a1,1.0,S23,ruff,ANN401,reservations/events.py,emit,30,6,Reservations,complex,1,0

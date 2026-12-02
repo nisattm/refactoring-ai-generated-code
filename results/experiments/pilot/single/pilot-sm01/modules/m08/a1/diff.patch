@@ -1,0 +1,465 @@
+diff --git a/lms/notifications/__init__.py b/lms/notifications/__init__.py
+index b7f4789..7a96190 100644
+--- a/lms/notifications/__init__.py
++++ b/lms/notifications/__init__.py
+@@ -1 +1 @@
+-"""Module placeholder; implemented in a later step."""
++"""Module 8: notifications (stored records only; no delivery)."""
+diff --git a/lms/notifications/messages.py b/lms/notifications/messages.py
+new file mode 100644
+index 0000000..65b62d3
+--- /dev/null
++++ b/lms/notifications/messages.py
+@@ -0,0 +1,74 @@
++"""Message texts of the notifications (LIB-NOT-01, LIB-NOT-02).
++
++Pure functions: every text is built from values the caller has already looked up.
++"""
++
++from __future__ import annotations
++
++import datetime
++from decimal import Decimal
++
++from lms.core.money import format_amount
++
++
++def _kind_label(kind: str) -> str:
++    return kind.replace("_", " ")
++
++
++def loan_message(type_: str, title: str, due_date: datetime.date) -> str:
++    """Text of ``loan_created``, ``loan_renewed``, ``loan_returned`` and ``loan_lost``."""
++    due = due_date.isoformat()
++    return {
++        "loan_created": f'You borrowed "{title}". It is due on {due}.',
++        "loan_renewed": f'Your loan of "{title}" was renewed. The new due date is {due}.',
++        "loan_returned": f'You returned "{title}" (due date {due}).',
++        "loan_lost": f'Your loan of "{title}" (due date {due}) was reported as lost.',
++    }[type_]
++
++
++def reservation_message(
++    type_: str, title: str, hold_until: datetime.date | None, cancel_reason: str | None
++) -> str:
++    """Text of ``reservation_ready``, ``reservation_in_transit``, ``reservation_expired`` and
++    ``reservation_cancelled``."""
++    hold = hold_until.isoformat() if hold_until is not None else None
++    if type_ == "reservation_ready":
++        return f'Your reservation of "{title}" is ready for pickup until {hold}.'
++    if type_ == "reservation_in_transit":
++        return f'A copy of "{title}" is on its way to your pickup branch.'
++    if type_ == "reservation_expired":
++        return f'Your reservation of "{title}" expired because it was not collected by {hold}.'
++    message = f'Your reservation of "{title}" was cancelled ({cancel_reason}).'
++    if hold is not None:
++        message += f" The hold ran until {hold}."
++    return message
++
++
++def fee_created_message(kind: str, amount: Decimal) -> str:
++    return f"A {_kind_label(kind)} of {format_amount(amount)} TRY was added to your account."
++
++
++def payment_received_message(amount: Decimal) -> str:
++    return f"Your payment of {format_amount(amount)} TRY was received."
++
++
++def fee_waived_message(kind: str, amount: Decimal, waived_amount: Decimal) -> str:
++    return (
++        f"Your {_kind_label(kind)} of {format_amount(amount)} TRY was waived "
++        f"(waived amount {format_amount(waived_amount)} TRY)."
++    )
++
++
++def membership_renewed_message(valid_until: datetime.date) -> str:
++    return f"Your membership was renewed. It is valid until {valid_until.isoformat()}."
++
++
++MEMBER_DEACTIVATED_MESSAGE = "Your membership was deactivated."
++
++
++def due_reminder_message(title: str, due_date: datetime.date) -> str:
++    return f'Your loan of "{title}" is due on {due_date.isoformat()}.'
++
++
++def overdue_notice_message(title: str, due_date: datetime.date) -> str:
++    return f'Your loan of "{title}" was due on {due_date.isoformat()} and is overdue.'
+diff --git a/lms/notifications/records.py b/lms/notifications/records.py
+new file mode 100644
+index 0000000..1885491
+--- /dev/null
++++ b/lms/notifications/records.py
+@@ -0,0 +1,49 @@
++"""Storage helpers shared by the notification services: creating records and looking up titles."""
++
++from __future__ import annotations
++
++import datetime
++
++import sqlalchemy as sa
++from sqlalchemy.orm import Session
++
++from lms.catalog.models import Book, Copy
++from lms.loans.models import Loan
++from lms.notifications.models import Notification
++
++
++def create_notification(
++    db: Session,
++    now: datetime.datetime,
++    member_id: int,
++    type_: str,
++    message: str,
++    *,
++    loan_id: int | None = None,
++    reservation_id: int | None = None,
++    fee_id: int | None = None,
++    reminder_date: datetime.date | None = None,
++) -> Notification:
++    notification = Notification(
++        member_id=member_id,
++        type=type_,
++        message=message,
++        loan_id=loan_id,
++        reservation_id=reservation_id,
++        fee_id=fee_id,
++        created_at=now,
++        reminder_date=reminder_date,
++    )
++    db.add(notification)
++    db.flush()
++    return notification
++
++
++def title_of_book(db: Session, book_id: int) -> str:
++    title = db.scalar(sa.select(Book.title).where(Book.id == book_id))
++    return title if title is not None else f"book {book_id}"
++
++
++def title_of_loan(db: Session, loan: Loan) -> str:
++    book_id = db.scalar(sa.select(Copy.book_id).where(Copy.id == loan.copy_id))
++    return title_of_book(db, book_id) if book_id is not None else f"copy {loan.copy_id}"
+diff --git a/lms/notifications/reminders.py b/lms/notifications/reminders.py
+new file mode 100644
+index 0000000..cca4809
+--- /dev/null
++++ b/lms/notifications/reminders.py
+@@ -0,0 +1,75 @@
++"""Daily reminders (LIB-NOT-05, LIB-NOT-06)."""
++
++from __future__ import annotations
++
++import datetime
++from collections.abc import Callable, Container
++
++import sqlalchemy as sa
++from sqlalchemy.orm import Session
++
++from lms.audit.service import record
++from lms.auth.models import User
++from lms.core.calendar import add_working_days
++from lms.loans.models import Loan
++from lms.notifications import messages
++from lms.notifications.models import Notification
++from lms.notifications.records import create_notification, title_of_loan
++
++
++def _already_sent(db: Session, type_: str, loan_id: int, reminder_date: datetime.date) -> bool:
++    stmt = sa.select(Notification.id).where(
++        Notification.type == type_, Notification.loan_id == loan_id, Notification.reminder_date == reminder_date
++    )
++    return db.scalar(stmt.limit(1)) is not None
++
++
++def _open_loans(db: Session, *conditions: sa.ColumnElement[bool]) -> list[Loan]:
++    stmt = sa.select(Loan).where(Loan.status == "open", *conditions).order_by(Loan.id)
++    return list(db.scalars(stmt).all())
++
++
++def _send_once(
++    db: Session,
++    now: datetime.datetime,
++    loan: Loan,
++    type_: str,
++    reminder_date: datetime.date,
++    message_for: Callable[[str, datetime.date], str],
++) -> bool:
++    """Create the reminder unless one of this type was already sent for the date; True if created."""
++    if _already_sent(db, type_, loan.id, reminder_date):
++        return False
++    message = message_for(title_of_loan(db, loan), loan.due_date)
++    create_notification(
++        db, now, loan.member_id, type_, message, loan_id=loan.id, reminder_date=reminder_date
++    )
++    return True
++
++
++def run_reminders(
++    db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date]
++) -> tuple[int, int]:
++    """Create today's ``due_reminder`` and ``overdue_notice`` notifications; returns the two counts."""
++    today = now.date()
++    next_day = add_working_days(today, 1, holidays)
++
++    due_reminders = sum(
++        _send_once(db, now, loan, "due_reminder", loan.due_date, messages.due_reminder_message)
++        for loan in _open_loans(db, Loan.due_date == next_day)
++    )
++    overdue_notices = sum(
++        _send_once(db, now, loan, "overdue_notice", today, messages.overdue_notice_message)
++        for loan in _open_loans(db, Loan.due_date < today)
++    )
++
++    record(
++        db,
++        at=now,
++        event="reminders_run",
++        actor_user_id=actor.id,
++        entity_type="notification",
++        entity_id=None,
++        details={"due_reminders": due_reminders, "overdue_notices": overdue_notices},
++    )
++    return due_reminders, overdue_notices
+diff --git a/lms/notifications/service.py b/lms/notifications/service.py
+index f7d93c4..1761319 100644
+--- a/lms/notifications/service.py
++++ b/lms/notifications/service.py
+@@ -1,28 +1,43 @@
+ """Business logic of module 8: notifications (LIB-NOT-01 to LIB-NOT-07).
+ 
+ Other modules call the ``notify_*`` functions in the transaction of the event they report.
++Message texts are in ``messages``, record creation in ``records`` and the daily reminders in
++``reminders``.
+ """
+ 
+ from __future__ import annotations
+ 
+ import datetime
+-from collections.abc import Container
+ from decimal import Decimal
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import record
+-from lms.auth.models import User
+-from lms.catalog.models import Book, Copy
+-from lms.core.calendar import add_working_days
+ from lms.core.errors import NotFound
+-from lms.core.money import format_amount
+ from lms.fines.models import Fee
+ from lms.loans.models import Loan
++from lms.notifications import messages
+ from lms.notifications.models import Notification
++from lms.notifications.records import create_notification, title_of_book, title_of_loan
++from lms.notifications.reminders import run_reminders
+ from lms.reservations.models import Reservation
+ 
++__all__ = [
++    "get_notification_or_404",
++    "mark_all_read",
++    "mark_read",
++    "notification_list_stmt",
++    "notify_fee_created",
++    "notify_fee_waived",
++    "notify_loan",
++    "notify_member_deactivated",
++    "notify_membership_renewed",
++    "notify_payment_received",
++    "notify_reservation",
++    "run_reminders",
++    "unread_count",
++]
++
+ 
+ def get_notification_or_404(db: Session, notification_id: int) -> Notification:
+     notification = db.get(Notification, notification_id)
+@@ -34,57 +49,13 @@ def get_notification_or_404(db: Session, notification_id: int) -> Notification:
+     return notification
+ 
+ 
+-def _create(
+-    db: Session,
+-    now: datetime.datetime,
+-    member_id: int,
+-    type_: str,
+-    message: str,
+-    *,
+-    loan_id: int | None = None,
+-    reservation_id: int | None = None,
+-    fee_id: int | None = None,
+-    reminder_date: datetime.date | None = None,
+-) -> Notification:
+-    notification = Notification(
+-        member_id=member_id,
+-        type=type_,
+-        message=message,
+-        loan_id=loan_id,
+-        reservation_id=reservation_id,
+-        fee_id=fee_id,
+-        created_at=now,
+-        reminder_date=reminder_date,
+-    )
+-    db.add(notification)
+-    db.flush()
+-    return notification
+-
+-
+-def _title_of_book(db: Session, book_id: int) -> str:
+-    title = db.scalar(sa.select(Book.title).where(Book.id == book_id))
+-    return title if title is not None else f"book {book_id}"
+-
+-
+-def _title_of_loan(db: Session, loan: Loan) -> str:
+-    book_id = db.scalar(sa.select(Copy.book_id).where(Copy.id == loan.copy_id))
+-    return _title_of_book(db, book_id) if book_id is not None else f"copy {loan.copy_id}"
+-
+-
+ # --- loans -----------------------------------------------------------------------
+ 
+ 
+ def notify_loan(db: Session, now: datetime.datetime, type_: str, loan: Loan) -> Notification:
+     """``loan_created``, ``loan_renewed``, ``loan_returned`` and ``loan_lost``."""
+-    title = _title_of_loan(db, loan)
+-    due = loan.due_date.isoformat()
+-    message = {
+-        "loan_created": f'You borrowed "{title}". It is due on {due}.',
+-        "loan_renewed": f'Your loan of "{title}" was renewed. The new due date is {due}.',
+-        "loan_returned": f'You returned "{title}" (due date {due}).',
+-        "loan_lost": f'Your loan of "{title}" (due date {due}) was reported as lost.',
+-    }[type_]
+-    return _create(db, now, loan.member_id, type_, message, loan_id=loan.id)
++    message = messages.loan_message(type_, title_of_loan(db, loan), loan.due_date)
++    return create_notification(db, now, loan.member_id, type_, message, loan_id=loan.id)
+ 
+ 
+ # --- reservations ----------------------------------------------------------------
+@@ -92,112 +63,42 @@ def notify_loan(db: Session, now: datetime.datetime, type_: str, loan: Loan) ->
+ 
+ def notify_reservation(db: Session, now: datetime.datetime, type_: str, reservation: Reservation) -> Notification:
+     """``reservation_ready``, ``reservation_in_transit``, ``reservation_expired`` and ``reservation_cancelled``."""
+-    title = _title_of_book(db, reservation.book_id)
+-    hold = reservation.hold_until.isoformat() if reservation.hold_until is not None else None
+-    if type_ == "reservation_ready":
+-        message = f'Your reservation of "{title}" is ready for pickup until {hold}.'
+-    elif type_ == "reservation_in_transit":
+-        message = f'A copy of "{title}" is on its way to your pickup branch.'
+-    elif type_ == "reservation_expired":
+-        message = f'Your reservation of "{title}" expired because it was not collected by {hold}.'
+-    else:
+-        reason = reservation.cancel_reason
+-        message = f'Your reservation of "{title}" was cancelled ({reason}).'
+-        if hold is not None:
+-            message += f" The hold ran until {hold}."
+-    return _create(db, now, reservation.member_id, type_, message, reservation_id=reservation.id)
++    message = messages.reservation_message(
++        type_,
++        title_of_book(db, reservation.book_id),
++        reservation.hold_until,
++        reservation.cancel_reason,
++    )
++    return create_notification(db, now, reservation.member_id, type_, message, reservation_id=reservation.id)
+ 
+ 
+ # --- fees and payments -----------------------------------------------------------
+ 
+ 
+ def notify_fee_created(db: Session, now: datetime.datetime, fee: Fee) -> Notification:
+-    message = f"A {fee.kind.replace('_', ' ')} of {format_amount(fee.amount)} TRY was added to your account."
+-    return _create(db, now, fee.member_id, "fee_created", message, loan_id=fee.loan_id, fee_id=fee.id)
++    message = messages.fee_created_message(fee.kind, fee.amount)
++    return create_notification(db, now, fee.member_id, "fee_created", message, loan_id=fee.loan_id, fee_id=fee.id)
+ 
+ 
+ def notify_payment_received(db: Session, now: datetime.datetime, member_id: int, amount: Decimal) -> Notification:
+-    message = f"Your payment of {format_amount(amount)} TRY was received."
+-    return _create(db, now, member_id, "payment_received", message)
++    return create_notification(db, now, member_id, "payment_received", messages.payment_received_message(amount))
+ 
+ 
+ def notify_fee_waived(db: Session, now: datetime.datetime, fee: Fee, waived_amount: Decimal) -> Notification:
+-    message = (
+-        f"Your {fee.kind.replace('_', ' ')} of {format_amount(fee.amount)} TRY was waived "
+-        f"(waived amount {format_amount(waived_amount)} TRY)."
+-    )
+-    return _create(db, now, fee.member_id, "fee_waived", message, loan_id=fee.loan_id, fee_id=fee.id)
++    message = messages.fee_waived_message(fee.kind, fee.amount, waived_amount)
++    return create_notification(db, now, fee.member_id, "fee_waived", message, loan_id=fee.loan_id, fee_id=fee.id)
+ 
+ 
+ # --- membership ------------------------------------------------------------------
+ 
+ 
+ def notify_membership_renewed(db: Session, now: datetime.datetime, member_id: int, valid_until: datetime.date) -> Notification:
+-    message = f"Your membership was renewed. It is valid until {valid_until.isoformat()}."
+-    return _create(db, now, member_id, "membership_renewed", message)
++    message = messages.membership_renewed_message(valid_until)
++    return create_notification(db, now, member_id, "membership_renewed", message)
+ 
+ 
+ def notify_member_deactivated(db: Session, now: datetime.datetime, member_id: int) -> Notification:
+-    return _create(db, now, member_id, "member_deactivated", "Your membership was deactivated.")
+-
+-
+-# --- reminders (LIB-NOT-05, LIB-NOT-06) -------------------------------------------
+-
+-
+-def _already_sent(db: Session, type_: str, loan_id: int, reminder_date: datetime.date) -> bool:
+-    stmt = sa.select(Notification.id).where(
+-        Notification.type == type_, Notification.loan_id == loan_id, Notification.reminder_date == reminder_date
+-    )
+-    return db.scalar(stmt.limit(1)) is not None
+-
+-
+-def run_reminders(
+-    db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date]
+-) -> tuple[int, int]:
+-    """Create today's ``due_reminder`` and ``overdue_notice`` notifications; returns the two counts."""
+-    today = now.date()
+-    next_day = add_working_days(today, 1, holidays)
+-    due_reminders = 0
+-    overdue_notices = 0
+-
+-    due_loans = db.scalars(
+-        sa.select(Loan).where(Loan.status == "open", Loan.due_date == next_day).order_by(Loan.id)
+-    ).all()
+-    for loan in due_loans:
+-        if _already_sent(db, "due_reminder", loan.id, loan.due_date):
+-            continue
+-        title = _title_of_loan(db, loan)
+-        _create(
+-            db, now, loan.member_id, "due_reminder",
+-            f'Your loan of "{title}" is due on {loan.due_date.isoformat()}.',
+-            loan_id=loan.id, reminder_date=loan.due_date,
+-        )
+-        due_reminders += 1
+-
+-    overdue_loans = db.scalars(
+-        sa.select(Loan).where(Loan.status == "open", Loan.due_date < today).order_by(Loan.id)
+-    ).all()
+-    for loan in overdue_loans:
+-        if _already_sent(db, "overdue_notice", loan.id, today):
+-            continue
+-        title = _title_of_loan(db, loan)
+-        _create(
+-            db, now, loan.member_id, "overdue_notice",
+-            f'Your loan of "{title}" was due on {loan.due_date.isoformat()} and is overdue.',
+-            loan_id=loan.id, reminder_date=today,
+-        )
+-        overdue_notices += 1
+-
+-    record(
+-        db,
+-        at=now,
+-        event="reminders_run",
+-        actor_user_id=actor.id,
+-        entity_type="notification",
+-        entity_id=None,
+-        details={"due_reminders": due_reminders, "overdue_notices": overdue_notices},
+-    )
+-    return due_reminders, overdue_notices
++    return create_notification(db, now, member_id, "member_deactivated", messages.MEMBER_DEACTIVATED_MESSAGE)
+ 
+ 
+ # --- reading ---------------------------------------------------------------------
