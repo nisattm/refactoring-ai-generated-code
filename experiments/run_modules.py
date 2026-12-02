@@ -133,7 +133,7 @@ class IterativeHooks(Hooks):
                                "regressions": facts["regressions"], "reasons": verdict,
                                "metric_rule": {"accepted": facts["round_accepted"],   # recorded only (30 November)
                                                "reasons": facts["accept_reasons"]},
-                               "folder": facts["folder"],
+                               "folder": facts["folder"], "wall_s": facts.get("wall_s", 0),
                                "feedback_lines": len(feedback.splitlines())})
                 if accepted:
                     best_commit, best_round, best_analysis = commit, n, folder / "analysis"

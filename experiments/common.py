@@ -108,6 +108,7 @@ RUNS_COLUMNS = [
     "accounts_used", "window_pct_start", "started_at", "finished_at", "duration_s",
     "outcome", "valid", "reasons", "run_successful",
     "calls", "code_rounds", "accepted_rounds", "rejected_rounds", "best_round", "last_round", "best_tag",
+    "modules", "modules_passed", "modules_no_change", "modules_skipped", "module_rounds", "module_rounds_rejected",
     *[f"{m}_{w}" for w in ("start", "best", "best_delta", "r1", "last") for m in
       ("mean_cc", "mean_cognitive", "mi_weighted", "duplication_pct", "smell_count")],
     "regressions_feedback", "regressions_heldout", "api_changed", "api_change_kind", "outside_lms_changes",
@@ -1241,9 +1242,10 @@ class Run:
             "usd_diff": usd("usd_diff"),
             "usd_lost": round(sum(c["usd_diff"] or 0 for c in calls if c["status"] == "limit"), 6),
             "claude_s": round(sum(c["wall_s"] for c in calls), 1),
-            # every measurement once: the same folder can be a round, "best", "round1" and "last" at the same time
+            # every measurement once: the same folder can be a round, "best", "round1" and "last" at the same time;
+            # in module mode also the rounds inside a module attempt (Iterative)
             "measure_s": round(sum({f["folder"]: f.get("wall_s", 0) for f in [x.get("facts") or {} for x in rounds]
-                                    + list(r["final"].values()) if f.get("folder")}.values()), 1),
+                                    + list(r["final"].values()) + inner_rounds(r) if f.get("folder")}.values()), 1),
             "claude_code_version": ";".join(sorted({c["claude_code_version"] for c in calls
                                                     if c.get("claude_code_version")})),
             "model": MODEL, "effort": r["effort"], "image_id": r["image_id"], "note": r.get("note", ""),
@@ -1257,11 +1259,13 @@ class Run:
             row[f"{m}_best_delta"] = (best.get("primary", {}).get(m) or {}).get("delta", "")
             row[f"{m}_r1"] = (r1.get(m) or {}).get("after", "")
             row[f"{m}_last"] = (last.get(m) or {}).get("after", "")
+        row.update(module_columns(r))
         row = {k: ("" if v is None else v) for k, v in row.items()}
         unknown = set(row) - set(RUNS_COLUMNS)
         if unknown:
             raise ValueError(f"unknown runs.csv columns: {sorted(unknown)}")
         path = Path(self.args.runs_csv) if self.args.runs_csv else self.out_root / "runs.csv"
+        upgrade_runs_csv(path)
         new = not path.exists() or path.stat().st_size == 0
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", newline="", encoding="utf-8") as handle:
@@ -1270,6 +1274,48 @@ class Run:
                 writer.writeheader()
             writer.writerow({c: row.get(c, "") for c in RUNS_COLUMNS})
         return row
+
+
+def inner_rounds(record: dict) -> list[dict]:
+    """The rounds inside the module attempts of a module-mode run (Iterative: ``attempts[].rounds``); [] otherwise."""
+    return [x for m in record.get("modules") or [] for a in m.get("attempts") or [] for x in a.get("rounds") or []]
+
+
+def module_columns(record: dict) -> dict:
+    """runs.csv columns of module mode (empty for a one-piece run). In module mode ``code_rounds``,
+    ``accepted_rounds`` and ``rejected_rounds`` count the stopper's measurements (attempts that changed the module:
+    passed / failed); ``module_rounds`` and ``module_rounds_rejected`` count the rounds inside the attempts (Iterative),
+    empty when the approach has none."""
+    if record.get("mode") != "modules":
+        return {}
+    results = [m.get("result") for m in record.get("modules") or []]
+    has_rounds = any("rounds" in a for m in record.get("modules") or [] for a in m.get("attempts") or [])
+    inner = inner_rounds(record)
+    return {"modules": len(record.get("order") or results), "modules_passed": results.count("passed"),
+            "modules_no_change": results.count("no_change"), "modules_skipped": results.count("skipped"),
+            "module_rounds": len(inner) if has_rounds else "",
+            "module_rounds_rejected": sum(1 for x in inner if x.get("accepted") is False) if has_rounds else ""}
+
+
+def upgrade_runs_csv(path: Path) -> None:
+    """An existing runs.csv with an older header is rewritten with the current one (new columns empty for the old
+    rows), so that a new row never lands under the wrong column."""
+    if not path.is_file() or path.stat().st_size == 0:
+        return
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle)
+        header, rows = reader.fieldnames or [], list(reader)
+    if header == RUNS_COLUMNS:
+        return
+    unknown = set(header) - set(RUNS_COLUMNS)
+    if unknown:
+        raise EngineError(f"{path}: unknown columns {sorted(unknown)}; not rewritten")
+    tmp = path.with_suffix(".csv.tmp")
+    with tmp.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=RUNS_COLUMNS)
+        writer.writeheader()
+        writer.writerows({c: row.get(c, "") for c in RUNS_COLUMNS} for row in rows)
+    os.replace(tmp, path)
 
 
 # --- command line --------------------------------------------------------------------------------------------------

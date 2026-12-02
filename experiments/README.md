@@ -93,6 +93,11 @@ times, cost: raw value and difference per call, W16), one row per run in `result
 call in `metrics/cost-log.csv`. In a resumed session `total_cost_usd` and the `modelUsage` tokens are cumulative (setup
 check, 20 November), so the cost log and `runs.csv` hold each call's share (this total minus the previous one of the same
 session); the cumulative totals stay in `run.json`, with the `rate_limit_event` of every call (5-hour and weekly use).
+In module mode `code_rounds`, `accepted_rounds` and `rejected_rounds` count the stopper's measurements (module attempts
+that changed code: passed / failed); `modules`, `modules_passed`, `modules_no_change`, `modules_skipped` give the module
+results, and `module_rounds`, `module_rounds_rejected` the rounds inside the attempts (Iterative; empty when the
+approach has none); `measure_s` includes those rounds' measurements. A `runs.csv` with an older header is rewritten
+with the current one before a row is added (new columns empty for the old rows).
 Every round gets the tag `exp/<approach>/<run-id>/r<k>` (a commit on top of the
 start ref in which only `dataset/lms/generated/lms` differs, W12). Push the tags with
 `git push origin 'refs/tags/exp/*'`. The raw call logs and the detail CSVs are not committed (ADR 003 rule).
