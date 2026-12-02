@@ -1,8 +1,9 @@
-"""Release of a free copy (LIB-RES-08).
+"""Single import point of ``release_copy`` for the catalog (LIB-RES-08).
 
-Called when a copy becomes free: a returned copy (LIB-LOAN-12), a new copy (LIB-CAT-07), a
-repaired copy (LIB-CAT-11), a transfer arrival (LIB-BR-07). The procedure itself belongs to the
-reservation module.
+The release procedure belongs to the reservation module. It runs when a copy becomes free: a
+returned copy (LIB-LOAN-12), a new copy (LIB-CAT-07), a repaired copy (LIB-CAT-11), a transfer
+arrival (LIB-BR-07). This file exists so that the rest of the catalog does not depend on the
+reservation module directly: ``lms.catalog.service`` imports ``release_copy`` from here only.
 """
 
 from lms.reservations.service import release_copy
