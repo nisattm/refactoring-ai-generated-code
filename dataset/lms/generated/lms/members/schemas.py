@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import datetime
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator
 
 from lms.auth.passwords import password_problem
 from lms.auth.schemas import RawPassword
@@ -51,6 +52,12 @@ def check_university_id(value: str | None) -> str | None:
 
 
 class _MemberFieldChecks:
+    """Shared e-mail, phone and university_id validators.
+
+    Kept as a mixin because lms.audit.exchange_schemas reuses it for the member import records;
+    ``check_email`` and ``check_phone`` stay public because lms.purchasing.schemas uses them.
+    """
+
     @field_validator("email", check_fields=False)
     @classmethod
     def _email(cls, value: str) -> str:
@@ -67,6 +74,16 @@ class _MemberFieldChecks:
         return check_university_id(value)
 
 
+def _check_new_password(value: str) -> str:
+    problem = password_problem(value)
+    if problem is not None:
+        raise ValueError(problem)
+    return value
+
+
+NewPassword = Annotated[RawPassword, AfterValidator(_check_new_password)]
+
+
 class MemberCreateIn(_MemberFieldChecks, RequestModel):
     full_name: FullName
     email: str
@@ -74,26 +91,28 @@ class MemberCreateIn(_MemberFieldChecks, RequestModel):
     membership_type: MembershipTypeName
     university_id: str | None = None
     home_branch_id: int
-    password: RawPassword
-
-    @field_validator("password")
-    @classmethod
-    def _policy(cls, value: str) -> str:
-        problem = password_problem(value)
-        if problem is not None:
-            raise ValueError(problem)
-        return value
+    password: NewPassword
 
 
 class MemberPatchIn(_MemberFieldChecks, RequestModel):
-    """Any subset of the fields. ``phone`` and ``university_id`` may be ``null``; the others may not."""
+    """Any subset of the fields. ``phone`` and ``university_id`` may be ``null``; the others may not.
 
-    full_name: FullName = None  # type: ignore[assignment]
-    email: str = None  # type: ignore[assignment]
+    A field that is absent stays out of ``model_fields_set``; its ``None`` default is never used as a value.
+    """
+
+    full_name: FullName | None = None
+    email: str | None = None
     phone: str | None = None
-    membership_type: MembershipTypeName = None  # type: ignore[assignment]
+    membership_type: MembershipTypeName | None = None
     university_id: str | None = None
-    home_branch_id: int = None  # type: ignore[assignment]
+    home_branch_id: int | None = None
+
+    @field_validator("full_name", "email", "membership_type", "home_branch_id", mode="before")
+    @classmethod
+    def _null_not_allowed(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("null is not allowed for this field")
+        return value
 
 
 class MemberOut(BaseModel):
@@ -112,7 +131,7 @@ class MemberOut(BaseModel):
     membership_valid: bool
 
 
-def member_out(member: Member, today) -> MemberOut:  # noqa: ANN001
+def member_out(member: Member, today: datetime.date) -> MemberOut:
     return MemberOut(
         id=member.id,
         member_no=member.member_no,

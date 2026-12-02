@@ -28,6 +28,11 @@ MEMBERSHIP_TYPES: dict[str, MembershipType] = {
 }
 
 
+def get_membership_type(name: str) -> MembershipType:
+    """The membership type called ``name`` (``KeyError`` for an unknown name)."""
+    return MEMBERSHIP_TYPES[name]
+
+
 def initial_valid_until(membership_type: str, start: datetime.date) -> datetime.date:
     """LIB-MEM-03: the membership covers the validity period including the first day."""
-    return start + datetime.timedelta(days=MEMBERSHIP_TYPES[membership_type].validity_days - 1)
+    return start + datetime.timedelta(days=get_membership_type(membership_type).validity_days - 1)
