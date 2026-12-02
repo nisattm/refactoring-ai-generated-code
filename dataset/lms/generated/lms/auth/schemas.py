@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StrictBool, StringConstraints, field_validator
+from pydantic import AfterValidator, BaseModel, Field, StrictBool, StringConstraints, field_validator
+from pydantic_core import PydanticCustomError
 
 from lms.auth.models import User
 from lms.auth.passwords import password_problem
@@ -42,48 +44,39 @@ class LoginIn(RequestModel):
     password: Annotated[RawPassword, Field(min_length=1)]
 
 
+NewPassword = Annotated[RawPassword, AfterValidator(_check_policy)]
+EmailAddress = Annotated[str, AfterValidator(_check_email)]
+
+
 class ChangePasswordIn(RequestModel):
     current_password: Annotated[RawPassword, Field(min_length=1)]
-    new_password: RawPassword
-
-    @field_validator("new_password")
-    @classmethod
-    def _policy(cls, value: str) -> str:
-        return _check_policy(value)
+    new_password: NewPassword
 
 
 class ResetPasswordIn(RequestModel):
-    new_password: RawPassword
-
-    @field_validator("new_password")
-    @classmethod
-    def _policy(cls, value: str) -> str:
-        return _check_policy(value)
+    new_password: NewPassword
 
 
 class UserCreateIn(RequestModel):
-    email: str
+    email: EmailAddress
     full_name: FullName
     role: StaffRole
-    password: RawPassword
-
-    @field_validator("email")
-    @classmethod
-    def _email(cls, value: str) -> str:
-        return _check_email(value)
-
-    @field_validator("password")
-    @classmethod
-    def _policy(cls, value: str) -> str:
-        return _check_policy(value)
+    password: NewPassword
 
 
 class UserPatchIn(RequestModel):
     """Any subset of the fields; ``null`` is not accepted for any of them."""
 
-    full_name: FullName = None  # type: ignore[assignment]
-    role: StaffRole = None  # type: ignore[assignment]
-    is_active: StrictBool = None  # type: ignore[assignment]
+    full_name: FullName | None = None
+    role: StaffRole | None = None
+    is_active: StrictBool | None = None
+
+    @field_validator("full_name", "role", "is_active", mode="before")
+    @classmethod
+    def _reject_null(cls, value: object) -> object:
+        if value is None:
+            raise PydanticCustomError("null_not_allowed", "null is not allowed for this field")
+        return value
 
 
 class UserOut(BaseModel):
@@ -97,6 +90,10 @@ class UserOut(BaseModel):
     last_login_at: str | None
 
 
+def _format_optional(value: datetime.datetime | None) -> str | None:
+    return format_datetime(value) if value is not None else None
+
+
 def user_out(user: User) -> UserOut:
     return UserOut(
         id=user.id,
@@ -106,7 +103,7 @@ def user_out(user: User) -> UserOut:
         is_active=user.is_active,
         member_id=user.member_id,
         created_at=format_datetime(user.created_at),
-        last_login_at=format_datetime(user.last_login_at) if user.last_login_at else None,
+        last_login_at=_format_optional(user.last_login_at),
     )
 
 

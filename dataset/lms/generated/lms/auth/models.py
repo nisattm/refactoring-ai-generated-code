@@ -8,6 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Mapped, mapped_column
 
 from lms.core.db import Base
+from lms.core.text import normalize
 from lms.core.timeutil import TZDateTime
 
 
@@ -29,6 +30,32 @@ class User(Base):
     member_id: Mapped[int | None] = mapped_column(default=None)
     created_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
     last_login_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
+
+
+def canonical_email(email: str) -> str:
+    """Trim and lower-case an e-mail address as typed by a person."""
+    return email.strip().lower()
+
+
+def new_user(
+    *,
+    email: str,
+    full_name: str,
+    role: str,
+    password_hash: str,
+    created_at: datetime.datetime,
+) -> User:
+    """Build an active user with a fresh failed-login counter; ``email_key`` is derived from ``email``."""
+    return User(
+        email=email,
+        email_key=normalize(email),
+        full_name=full_name,
+        role=role,
+        password_hash=password_hash,
+        is_active=True,
+        failed_login_count=0,
+        created_at=created_at,
+    )
 
 
 class AuthSession(Base):

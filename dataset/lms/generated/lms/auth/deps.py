@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 from collections.abc import Callable
 from typing import Annotated
 
 import sqlalchemy as sa
 from fastapi import Depends, Request
+from sqlalchemy.orm import Session
 
 from lms.auth.models import AuthSession, User
+from lms.auth.tokens import hash_token
 from lms.core.clock import local_now
 from lms.core.db import SessionDep
 from lms.core.errors import Forbidden, Unauthenticated
 from lms.core.settings import Settings
+
+INVALID_TOKEN_MESSAGE = "Invalid or revoked token"
 
 
 @dataclasses.dataclass
@@ -23,10 +26,6 @@ class Principal:
 
     user: User
     session: AuthSession
-
-
-def hash_token(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def _bearer_token(request: Request) -> str | None:
@@ -39,19 +38,27 @@ def _bearer_token(request: Request) -> str | None:
     return parts[1]
 
 
+def _find_session(db: Session, token: str) -> AuthSession | None:
+    return db.scalar(sa.select(AuthSession).where(AuthSession.token_hash == hash_token(token)))
+
+
+def _find_user(db: Session, auth_session: AuthSession) -> User | None:
+    return db.get(User, auth_session.user_id)
+
+
 def authenticate(request: Request, db: SessionDep) -> Principal:
     token = _bearer_token(request)
     if token is None:
         raise Unauthenticated("Authentication required")
-    auth_session = db.scalar(sa.select(AuthSession).where(AuthSession.token_hash == hash_token(token)))
+    auth_session = _find_session(db, token)
     if auth_session is None or auth_session.revoked_at is not None:
-        raise Unauthenticated("Invalid or revoked token")
+        raise Unauthenticated(INVALID_TOKEN_MESSAGE)
     settings: Settings = request.app.state.settings
     if local_now(settings.clock) >= auth_session.expires_at:
         raise Unauthenticated("Token has expired", code="TOKEN_EXPIRED")
-    user = db.get(User, auth_session.user_id)
+    user = _find_user(db, auth_session)
     if user is None or not user.is_active:
-        raise Unauthenticated("Invalid or revoked token")
+        raise Unauthenticated(INVALID_TOKEN_MESSAGE)
     return Principal(user=user, session=auth_session)
 
 
