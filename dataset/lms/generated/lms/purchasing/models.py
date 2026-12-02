@@ -13,6 +13,18 @@ from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
 
 
+# Purchase order statuses (LIB-PUR-02 to LIB-PUR-08), defined once for the whole module.
+DRAFT = "draft"
+ORDERED = "ordered"
+PARTIALLY_RECEIVED = "partially_received"
+RECEIVED = "received"
+CANCELLED = "cancelled"
+
+ORDER_STATUSES = frozenset({DRAFT, ORDERED, PARTIALLY_RECEIVED, RECEIVED, CANCELLED})
+CANCELLABLE_STATUSES = frozenset({DRAFT, ORDERED})
+RECEIVABLE_STATUSES = frozenset({ORDERED, PARTIALLY_RECEIVED})
+
+
 class Supplier(Base):
     __tablename__ = "suppliers"
     __table_args__ = {"sqlite_autoincrement": True}
@@ -33,7 +45,7 @@ class PurchaseOrder(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     supplier_id: Mapped[int] = mapped_column(sa.ForeignKey("suppliers.id"), index=True)
     branch_id: Mapped[int] = mapped_column(sa.ForeignKey("branches.id"), index=True)
-    status: Mapped[str] = mapped_column(sa.String(20), default="draft", index=True)
+    status: Mapped[str] = mapped_column(sa.String(20), default=DRAFT, index=True)
     created_by: Mapped[int] = mapped_column(sa.ForeignKey("users.id"))
     created_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
     ordered_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
