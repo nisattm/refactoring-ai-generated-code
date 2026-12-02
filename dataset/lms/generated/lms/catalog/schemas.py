@@ -4,13 +4,22 @@ from __future__ import annotations
 
 import datetime
 import re
+from collections.abc import Sequence
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, ClassVar
 
-from pydantic import BaseModel, BeforeValidator, Field, StrictInt, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    Field,
+    StrictInt,
+    ValidationInfo,
+    field_validator,
+)
 
 from lms.catalog.isbn import normalize_isbn
-from lms.catalog.models import Copy
+from lms.catalog.models import Book, Copy
 from lms.core.money import Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime, parse_date
@@ -23,22 +32,14 @@ MIN_PUBLICATION_YEAR = 1450
 MIN_PRICE = Decimal("0.01")
 MAX_PRICE = Decimal("100000.00")
 
-Name = Annotated[str, Field(min_length=1, max_length=200)]
-Subtitle = Annotated[str, Field(max_length=200)]
-ShelfLocation = Annotated[str, Field(max_length=50)]
+
+# --- field checks and the types built from them ---------------------------------------
 
 
 def _date(value: object) -> object:
     if isinstance(value, str):
         return parse_date(value.strip())
     raise ValueError("expected a date in the form YYYY-MM-DD")
-
-
-DateField = Annotated[datetime.date, BeforeValidator(_date)]
-
-
-def _isbn(value: str) -> str:
-    return normalize_isbn(value)
 
 
 def _unique_authors(value: list[int]) -> list[int]:
@@ -65,7 +66,66 @@ def _price(value: Decimal) -> Decimal:
     return value
 
 
+def check_barcode(value: str) -> str:
+    value = value.upper()
+    if not _BARCODE_RE.match(value):
+        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
+    return value
+
+
+Name = Annotated[str, Field(min_length=1, max_length=200)]
+Subtitle = Annotated[str, Field(max_length=200)]
+ShelfLocation = Annotated[str, Field(max_length=50)]
 AuthorIds = Annotated[list[StrictInt], Field(min_length=1, max_length=10)]
+PublicationYear = Annotated[StrictInt, Field(ge=MIN_PUBLICATION_YEAR)]
+
+DateField = Annotated[datetime.date, BeforeValidator(_date)]
+Isbn = Annotated[str, AfterValidator(normalize_isbn)]
+Language = Annotated[str, AfterValidator(_language)]
+Classification = Annotated[str, AfterValidator(_classification)]
+UniqueAuthorIds = Annotated[AuthorIds, AfterValidator(_unique_authors)]
+PriceAmount = Annotated[Money, AfterValidator(_price)]
+Barcode = Annotated[str, AfterValidator(check_barcode)]
+
+
+class _BookChecks:
+    """Mixin for models that declare the book fields with plain types (used by the dataset import).
+
+    The catalog's own request models use the annotated types above instead.
+    """
+
+    @field_validator("isbn", check_fields=False)
+    @classmethod
+    def _validate_isbn(cls, value: str) -> str:
+        return normalize_isbn(value)
+
+    @field_validator("author_ids", check_fields=False)
+    @classmethod
+    def _validate_author_ids(cls, value: list[int]) -> list[int]:
+        return _unique_authors(value)
+
+    @field_validator("language", check_fields=False)
+    @classmethod
+    def _validate_language(cls, value: str) -> str:
+        return _language(value)
+
+    @field_validator("classification", check_fields=False)
+    @classmethod
+    def _validate_classification(cls, value: str) -> str:
+        return _classification(value)
+
+
+class _PatchModel(RequestModel):
+    """Base of the patch bodies: a field may be omitted, but ``null`` is only allowed for ``nullable_fields``."""
+
+    nullable_fields: ClassVar[frozenset[str]] = frozenset()
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _reject_null(cls, value: object, info: ValidationInfo) -> object:
+        if value is None and info.field_name not in cls.nullable_fields:
+            raise ValueError(f"{info.field_name} must not be null")
+        return value
 
 
 # --- authors and publishers ---------------------------------------------------
@@ -75,8 +135,8 @@ class NameIn(RequestModel):
     name: Name
 
 
-class NamePatchIn(RequestModel):
-    name: Name = None  # type: ignore[assignment]
+class NamePatchIn(_PatchModel):
+    name: Name | None = None
 
 
 class AuthorOut(BaseModel):
@@ -92,50 +152,30 @@ class PublisherOut(BaseModel):
 # --- books ------------------------------------------------------------------------
 
 
-class _BookChecks:
-    @field_validator("isbn", check_fields=False)
-    @classmethod
-    def _isbn(cls, value: str) -> str:
-        return _isbn(value)
-
-    @field_validator("author_ids", check_fields=False)
-    @classmethod
-    def _authors(cls, value: list[int]) -> list[int]:
-        return _unique_authors(value)
-
-    @field_validator("language", check_fields=False)
-    @classmethod
-    def _language(cls, value: str) -> str:
-        return _language(value)
-
-    @field_validator("classification", check_fields=False)
-    @classmethod
-    def _classification(cls, value: str) -> str:
-        return _classification(value)
-
-
-class BookCreateIn(_BookChecks, RequestModel):
-    isbn: str
+class BookCreateIn(RequestModel):
+    isbn: Isbn
     title: Name
     subtitle: Subtitle | None = None
-    author_ids: AuthorIds
+    author_ids: UniqueAuthorIds
     publisher_id: StrictInt
-    publication_year: Annotated[StrictInt, Field(ge=MIN_PUBLICATION_YEAR)]
-    language: str
-    classification: str
+    publication_year: PublicationYear
+    language: Language
+    classification: Classification
 
 
-class BookPatchIn(_BookChecks, RequestModel):
+class BookPatchIn(_PatchModel):
     """Any subset of the create fields. Only ``subtitle`` may be ``null``."""
 
-    isbn: str = None  # type: ignore[assignment]
-    title: Name = None  # type: ignore[assignment]
+    nullable_fields: ClassVar[frozenset[str]] = frozenset({"subtitle"})
+
+    isbn: Isbn | None = None
+    title: Name | None = None
     subtitle: Subtitle | None = None
-    author_ids: AuthorIds = None  # type: ignore[assignment]
-    publisher_id: StrictInt = None  # type: ignore[assignment]
-    publication_year: Annotated[StrictInt, Field(ge=MIN_PUBLICATION_YEAR)] = None  # type: ignore[assignment]
-    language: str = None  # type: ignore[assignment]
-    classification: str = None  # type: ignore[assignment]
+    author_ids: UniqueAuthorIds | None = None
+    publisher_id: StrictInt | None = None
+    publication_year: PublicationYear | None = None
+    language: Language | None = None
+    classification: Classification | None = None
 
 
 class AvailabilityOut(BaseModel):
@@ -158,49 +198,47 @@ class BookOut(BaseModel):
     availability: list[AvailabilityOut]
 
 
+def book_out(
+    book: Book, authors: Sequence[AuthorOut], publisher: PublisherOut, availability: list[AvailabilityOut]
+) -> BookOut:
+    return BookOut(
+        id=book.id,
+        isbn=book.isbn,
+        title=book.title,
+        subtitle=book.subtitle,
+        authors=list(authors),
+        publisher=publisher,
+        publication_year=book.publication_year,
+        language=book.language,
+        classification=book.classification,
+        created_at=format_datetime(book.created_at),
+        availability=availability,
+    )
+
+
 # --- copies -----------------------------------------------------------------------
 
 
 class CopyCreateIn(RequestModel):
-    barcode: str
+    barcode: Barcode
     home_branch_id: StrictInt
-    price: Money
+    price: PriceAmount
     acquired_on: DateField | None = None
     shelf_location: ShelfLocation | None = None
 
-    @field_validator("barcode")
-    @classmethod
-    def _barcode(cls, value: str) -> str:
-        return check_barcode(value)
 
-    @field_validator("price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _price(value)
-
-
-class CopyPatchIn(RequestModel):
+class CopyPatchIn(_PatchModel):
     """Any subset of the fields. Only ``shelf_location`` may be ``null``."""
 
-    price: Money = None  # type: ignore[assignment]
-    shelf_location: ShelfLocation | None = None
-    home_branch_id: StrictInt = None  # type: ignore[assignment]
+    nullable_fields: ClassVar[frozenset[str]] = frozenset({"shelf_location"})
 
-    @field_validator("price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _price(value)
+    price: PriceAmount | None = None
+    shelf_location: ShelfLocation | None = None
+    home_branch_id: StrictInt | None = None
 
 
 class WithdrawIn(RequestModel):
     reason: Annotated[str, Field(min_length=5, max_length=500)]
-
-
-def check_barcode(value: str) -> str:
-    value = value.upper()
-    if not _BARCODE_RE.match(value):
-        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
-    return value
 
 
 class CopyOut(BaseModel):
@@ -229,5 +267,3 @@ def copy_out(copy: Copy) -> CopyOut:
         shelf_location=copy.shelf_location,
         withdrawn_reason=copy.withdrawn_reason,
     )
-
-

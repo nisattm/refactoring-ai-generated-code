@@ -2,27 +2,43 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Final, Literal, get_args
 
 from lms.catalog.models import Copy
 from lms.core.errors import Conflict
 
+# The Literal is the one definition of the status names; everything below is checked against it.
 CopyStatus = Literal["available", "on_loan", "on_hold", "in_transfer", "damaged", "lost", "withdrawn"]
 
+AVAILABLE: Final = "available"
+ON_LOAN: Final = "on_loan"
+ON_HOLD: Final = "on_hold"
+IN_TRANSFER: Final = "in_transfer"
+DAMAGED: Final = "damaged"
+LOST: Final = "lost"
+WITHDRAWN: Final = "withdrawn"
+
 ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
-    "available": frozenset({"on_loan", "on_hold", "in_transfer", "withdrawn"}),
+    AVAILABLE: frozenset({ON_LOAN, ON_HOLD, IN_TRANSFER, WITHDRAWN}),
     # on_hold -> on_hold and in_transfer -> in_transfer: the release procedure and transfer arrival
     # may keep a copy held or start a new transfer.
-    "on_hold": frozenset({"on_loan", "available", "in_transfer", "on_hold"}),
-    "on_loan": frozenset({"available", "on_hold", "in_transfer", "damaged", "lost"}),
-    "in_transfer": frozenset({"available", "on_hold", "in_transfer"}),
-    "damaged": frozenset({"available", "on_hold", "in_transfer", "withdrawn"}),
-    "lost": frozenset({"withdrawn"}),
-    "withdrawn": frozenset(),
+    ON_HOLD: frozenset({ON_LOAN, AVAILABLE, IN_TRANSFER, ON_HOLD}),
+    ON_LOAN: frozenset({AVAILABLE, ON_HOLD, IN_TRANSFER, DAMAGED, LOST}),
+    IN_TRANSFER: frozenset({AVAILABLE, ON_HOLD, IN_TRANSFER}),
+    DAMAGED: frozenset({AVAILABLE, ON_HOLD, IN_TRANSFER, WITHDRAWN}),
+    LOST: frozenset({WITHDRAWN}),
+    WITHDRAWN: frozenset(),
 }
 
+# The table and the Literal must list the same statuses.
+if set(ALLOWED_TRANSITIONS) != set(get_args(CopyStatus)):  # pragma: no cover
+    raise RuntimeError("ALLOWED_TRANSITIONS and CopyStatus list different statuses")
+
 # Statuses that do not count towards a book's lendability or availability totals (LIB-CAT-12).
-GONE_STATUSES = ("lost", "withdrawn")
+GONE_STATUSES = (LOST, WITHDRAWN)
+
+# Statuses from which a copy may be withdrawn (LIB-CAT-10); derived from the transition table.
+WITHDRAWABLE_STATUSES = frozenset(status for status, targets in ALLOWED_TRANSITIONS.items() if WITHDRAWN in targets)
 
 
 def invalid_status(copy: Copy, action: str) -> Conflict:
