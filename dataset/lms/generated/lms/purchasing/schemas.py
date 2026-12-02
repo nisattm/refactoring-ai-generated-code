@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
+from pydantic_core import PydanticCustomError
 
 from lms.catalog.schemas import check_barcode
-from lms.core.money import Money, format_amount
+from lms.core.money import ZERO, Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime
 from lms.members.schemas import check_email, check_phone
@@ -19,6 +21,27 @@ MIN_UNIT_PRICE = Decimal("0.01")
 MAX_UNIT_PRICE = Decimal("100000.00")
 
 SupplierName = Annotated[str, Field(min_length=1, max_length=200)]
+
+
+def _not_null(error_type: str, message: str) -> AfterValidator:
+    """Reject an explicit ``null`` for a patch field that is typed ``X | None``.
+
+    A patch field defaults to ``None`` meaning "absent"; an explicit ``null`` is
+    reported like a value of the wrong type, as it would be for ``X``.
+    """
+
+    def check(value: Any) -> Any:
+        if value is None:
+            raise PydanticCustomError(error_type, message)
+        return value
+
+    return AfterValidator(check)
+
+
+_NOT_NULL_STR = _not_null("string_type", "Input should be a valid string")
+_NOT_NULL_BOOL = _not_null("bool_type", "Input should be a valid boolean")
+_NOT_NULL_INT = _not_null("int_type", "Input should be a valid integer")
+_NOT_NULL_LIST = _not_null("list_type", "Input should be a valid list")
 
 
 class _SupplierChecks:
@@ -42,10 +65,10 @@ class SupplierCreateIn(_SupplierChecks, RequestModel):
 class SupplierPatchIn(_SupplierChecks, RequestModel):
     """Any subset of the fields. ``email`` and ``phone`` may be ``null``; the others may not."""
 
-    name: SupplierName = None  # type: ignore[assignment]
+    name: Annotated[SupplierName | None, _NOT_NULL_STR] = None
     email: str | None = None
     phone: str | None = None
-    is_active: StrictBool = None  # type: ignore[assignment]
+    is_active: Annotated[StrictBool | None, _NOT_NULL_BOOL] = None
 
 
 class SupplierOut(BaseModel):
@@ -84,7 +107,7 @@ def _distinct_books(lines: list[LineIn]) -> list[LineIn]:
     return lines
 
 
-Lines = Annotated[list[LineIn], Field(max_length=MAX_LINES)]
+Lines = Annotated[list[LineIn], Field(max_length=MAX_LINES), AfterValidator(_distinct_books)]
 
 
 class OrderCreateIn(RequestModel):
@@ -92,21 +115,13 @@ class OrderCreateIn(RequestModel):
     branch_id: StrictInt
     lines: Lines = Field(default_factory=list)
 
-    @field_validator("lines")
-    @classmethod
-    def _lines(cls, value: list[LineIn]) -> list[LineIn]:
-        return _distinct_books(value)
-
 
 class OrderPatchIn(RequestModel):
-    supplier_id: StrictInt = None  # type: ignore[assignment]
-    branch_id: StrictInt = None  # type: ignore[assignment]
-    lines: Lines = None  # type: ignore[assignment]
+    """Any subset of the fields; none of them may be ``null``."""
 
-    @field_validator("lines")
-    @classmethod
-    def _lines(cls, value: list[LineIn]) -> list[LineIn]:
-        return _distinct_books(value)
+    supplier_id: Annotated[StrictInt | None, _NOT_NULL_INT] = None
+    branch_id: Annotated[StrictInt | None, _NOT_NULL_INT] = None
+    lines: Annotated[Lines | None, _NOT_NULL_LIST] = None
 
 
 class ReceiveLineIn(RequestModel):
@@ -160,8 +175,15 @@ def line_out(line: PurchaseOrderLine) -> LineOut:
     )
 
 
+def _order_total(lines: list[PurchaseOrderLine]) -> Decimal:
+    return sum((line.quantity * line.unit_price for line in lines), ZERO)
+
+
+def _format_optional_date(value: datetime.date | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
 def order_out(order: PurchaseOrder, lines: list[PurchaseOrderLine]) -> OrderOut:
-    total = sum((line.quantity * line.unit_price for line in lines), Decimal("0"))
     return OrderOut(
         id=order.id,
         supplier_id=order.supplier_id,
@@ -170,6 +192,6 @@ def order_out(order: PurchaseOrder, lines: list[PurchaseOrderLine]) -> OrderOut:
         lines=[line_out(line) for line in lines],
         created_by=order.created_by,
         created_at=format_datetime(order.created_at),
-        ordered_on=order.ordered_on.isoformat() if order.ordered_on is not None else None,
-        total=format_amount(total),
+        ordered_on=_format_optional_date(order.ordered_on),
+        total=format_amount(_order_total(lines)),
     )
