@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import datetime
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator
 
 from lms.auth.passwords import password_problem
 from lms.auth.schemas import RawPassword
@@ -50,7 +51,25 @@ def check_university_id(value: str | None) -> str | None:
     return value
 
 
+def _check_new_password(value: str) -> str:
+    problem = password_problem(value)
+    if problem is not None:
+        raise ValueError(problem)
+    return value
+
+
+Email = Annotated[str, AfterValidator(check_email)]
+Phone = Annotated[str | None, AfterValidator(check_phone)]
+UniversityId = Annotated[str | None, AfterValidator(check_university_id)]
+NewPassword = Annotated[RawPassword, AfterValidator(_check_new_password)]
+
+
 class _MemberFieldChecks:
+    """Mixin for models that declare plain ``str`` fields (e.g. the import records) but need the member rules.
+
+    Used by ``lms.audit.exchange_schemas.MemberRecord``; the request models use the annotated types above.
+    """
+
     @field_validator("email", check_fields=False)
     @classmethod
     def _email(cls, value: str) -> str:
@@ -67,33 +86,32 @@ class _MemberFieldChecks:
         return check_university_id(value)
 
 
-class MemberCreateIn(_MemberFieldChecks, RequestModel):
+class MemberCreateIn(RequestModel):
     full_name: FullName
-    email: str
-    phone: str | None = None
+    email: Email
+    phone: Phone = None
     membership_type: MembershipTypeName
-    university_id: str | None = None
+    university_id: UniversityId = None
     home_branch_id: int
-    password: RawPassword
-
-    @field_validator("password")
-    @classmethod
-    def _policy(cls, value: str) -> str:
-        problem = password_problem(value)
-        if problem is not None:
-            raise ValueError(problem)
-        return value
+    password: NewPassword
 
 
-class MemberPatchIn(_MemberFieldChecks, RequestModel):
+class MemberPatchIn(RequestModel):
     """Any subset of the fields. ``phone`` and ``university_id`` may be ``null``; the others may not."""
 
-    full_name: FullName = None  # type: ignore[assignment]
-    email: str = None  # type: ignore[assignment]
-    phone: str | None = None
-    membership_type: MembershipTypeName = None  # type: ignore[assignment]
-    university_id: str | None = None
-    home_branch_id: int = None  # type: ignore[assignment]
+    full_name: FullName | None = None
+    email: Email | None = None
+    phone: Phone = None
+    membership_type: MembershipTypeName | None = None
+    university_id: UniversityId = None
+    home_branch_id: int | None = None
+
+    @field_validator("full_name", "email", "membership_type", "home_branch_id", mode="before")
+    @classmethod
+    def _null_not_allowed(cls, value: object) -> object:
+        if value is None:
+            raise ValueError("null is not allowed")
+        return value
 
 
 class MemberOut(BaseModel):
@@ -112,7 +130,7 @@ class MemberOut(BaseModel):
     membership_valid: bool
 
 
-def member_out(member: Member, today) -> MemberOut:  # noqa: ANN001
+def member_out(member: Member, today: datetime.date) -> MemberOut:
     return MemberOut(
         id=member.id,
         member_no=member.member_no,
