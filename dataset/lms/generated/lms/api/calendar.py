@@ -4,45 +4,25 @@ from __future__ import annotations
 
 import datetime
 import re
-from typing import Annotated
+from collections.abc import Iterator
+from contextlib import contextmanager
+from typing import Annotated, TypeVar, overload
 
 from fastapi import APIRouter, Query, Request
-from pydantic import BaseModel
 
+from lms.api.calendar_schemas import DateOut, DayOut, HolidayOut, HolidaysOut, WorkingDaysOut
+from lms.api.common import parse_date_query, settings_of
 from lms.core import calendar as cal
 from lms.core.errors import ValidationFailed
 from lms.core.holidays import holiday_name
-from lms.core.settings import Settings
-from lms.core.timeutil import parse_date
 
 router = APIRouter(prefix="/calendar", tags=["calendar"])
 
 MAX_SPAN_DAYS = 3660
 _INT_RE = re.compile(r"^[+-]?\d+$")
 
-
-class HolidayOut(BaseModel):
-    date: str
-    name: str
-
-
-class HolidaysOut(BaseModel):
-    year: int
-    holidays: list[HolidayOut]
-
-
-class DayOut(BaseModel):
-    date: str
-    working_day: bool
-    reason: str | None
-
-
-class DateOut(BaseModel):
-    date: str
-
-
-class WorkingDaysOut(BaseModel):
-    working_days: int
+_First = TypeVar("_First")
+_Second = TypeVar("_Second")
 
 
 class _Params:
@@ -52,14 +32,7 @@ class _Params:
         self.problems: list[dict[str, str]] = []
 
     def date(self, name: str, raw: str | None) -> datetime.date | None:
-        if raw is None:
-            self.problems.append({"field": name, "problem": "field required"})
-            return None
-        try:
-            return parse_date(raw.strip())
-        except ValueError:
-            self.problems.append({"field": name, "problem": "expected a valid date in the form YYYY-MM-DD"})
-            return None
+        return parse_date_query(name, raw, self.problems)
 
     def integer(self, name: str, raw: str | None, low: int, high: int) -> int | None:
         if raw is None:
@@ -71,49 +44,50 @@ class _Params:
             return None
         return int(text)
 
-    def check(self) -> None:
+    @overload
+    def check(self, first: _First | None, /) -> _First: ...
+
+    @overload
+    def check(self, first: _First | None, second: _Second | None, /) -> tuple[_First, _Second]: ...
+
+    def check(self, *values: object) -> object:
+        """Raise if any parameter was invalid; otherwise return the parsed value(s), all present."""
         if self.problems:
             raise ValidationFailed(self.problems)
+        return values[0] if len(values) == 1 else values
 
 
-def _settings(request: Request) -> Settings:
-    return request.app.state.settings
-
-
-def _overflow() -> ValidationFailed:
-    return ValidationFailed.single("date", "date is outside the supported range")
+@contextmanager
+def _overflow_as_validation_error() -> Iterator[None]:
+    """Report a date calculation running past the supported range as a validation error."""
+    try:
+        yield
+    except OverflowError:
+        raise ValidationFailed.single("date", "date is outside the supported range") from None
 
 
 @router.get("/holidays", response_model=HolidaysOut)
 def holidays(request: Request, year: Annotated[str | None, Query()] = None) -> HolidaysOut:
     p = _Params()
-    value = p.integer("year", year, 1900, 2100)
-    p.check()
-    assert value is not None
-    days = sorted(d for d in _settings(request).holidays if d.year == value)
+    value = p.check(p.integer("year", year, 1900, 2100))
+    days = sorted(d for d in settings_of(request).holidays if d.year == value)
     return HolidaysOut(year=value, holidays=[HolidayOut(date=d.isoformat(), name=holiday_name(d)) for d in days])
 
 
 @router.get("/days/{date}", response_model=DayOut)
 def day_info(request: Request, date: str) -> DayOut:
     p = _Params()
-    value = p.date("date", date)
-    p.check()
-    assert value is not None
-    reason = cal.day_reason(value, _settings(request).holidays)
+    value = p.check(p.date("date", date))
+    reason = cal.day_reason(value, settings_of(request).holidays)
     return DayOut(date=value.isoformat(), working_day=reason is None, reason=reason)
 
 
 @router.get("/next-working-day", response_model=DateOut)
 def next_working_day(request: Request, date: Annotated[str | None, Query()] = None) -> DateOut:
     p = _Params()
-    value = p.date("date", date)
-    p.check()
-    assert value is not None
-    try:
-        result = cal.next_working_day(value, _settings(request).holidays)
-    except OverflowError:
-        raise _overflow() from None
+    value = p.check(p.date("date", date))
+    with _overflow_as_validation_error():
+        result = cal.next_working_day(value, settings_of(request).holidays)
     return DateOut(date=result.isoformat())
 
 
@@ -124,14 +98,9 @@ def add_working_days(
     days: Annotated[str | None, Query()] = None,
 ) -> DateOut:
     p = _Params()
-    value = p.date("date", date)
-    count = p.integer("days", days, 1, 365)
-    p.check()
-    assert value is not None and count is not None
-    try:
-        result = cal.add_working_days(value, count, _settings(request).holidays)
-    except OverflowError:
-        raise _overflow() from None
+    value, count = p.check(p.date("date", date), p.integer("days", days, 1, 365))
+    with _overflow_as_validation_error():
+        result = cal.add_working_days(value, count, settings_of(request).holidays)
     return DateOut(date=result.isoformat())
 
 
@@ -142,10 +111,7 @@ def working_days_between(
     end: Annotated[str | None, Query()] = None,
 ) -> WorkingDaysOut:
     p = _Params()
-    first = p.date("start", start)
-    last = p.date("end", end)
-    p.check()
-    assert first is not None and last is not None
+    first, last = p.check(p.date("start", start), p.date("end", end))
     if (last - first).days > MAX_SPAN_DAYS:
         raise ValidationFailed.single("end", f"end must be at most {MAX_SPAN_DAYS} days after start")
-    return WorkingDaysOut(working_days=cal.working_days_between(first, last, _settings(request).holidays))
+    return WorkingDaysOut(working_days=cal.working_days_between(first, last, settings_of(request).holidays))
