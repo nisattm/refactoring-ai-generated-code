@@ -5,13 +5,22 @@ from __future__ import annotations
 import re
 from typing import Annotated
 
-from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator
+from pydantic import BaseModel, Field, StrictBool, StrictInt, ValidationInfo, field_validator
+from pydantic_core import PydanticCustomError
 
+from lms.branches._common import format_optional_date
 from lms.branches.models import Branch, Transfer
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime
 
 _CODE_RE = re.compile(r"^[A-Z0-9]{2,10}$")
+
+# (error type, message) of a ``null`` for each patch field; the same as for a value of the wrong type.
+_NULL_ERRORS = {
+    "name": ("string_type", "Input should be a valid string"),
+    "address": ("string_type", "Input should be a valid string"),
+    "is_active": ("bool_type", "Input should be a valid boolean"),
+}
 
 BranchName = Annotated[str, Field(min_length=1, max_length=200)]
 BranchAddress = Annotated[str, Field(max_length=300)]
@@ -34,9 +43,17 @@ class BranchCreateIn(RequestModel):
 class BranchPatchIn(RequestModel):
     """Any subset of the fields; ``null`` is not accepted for any of them."""
 
-    name: BranchName = None  # type: ignore[assignment]
-    address: BranchAddress = None  # type: ignore[assignment]
-    is_active: StrictBool = None  # type: ignore[assignment]
+    name: BranchName | None = None
+    address: BranchAddress | None = None
+    is_active: StrictBool | None = None
+
+    @field_validator("name", "address", "is_active", mode="before")
+    @classmethod
+    def _null_not_allowed(cls, value: object, info: ValidationInfo) -> object:
+        """An absent field is left out of the update, but an explicit ``null`` is an error."""
+        if value is None:
+            raise PydanticCustomError(*_NULL_ERRORS[info.field_name or ""])
+        return value
 
 
 class BranchOut(BaseModel):
@@ -92,5 +109,5 @@ def transfer_out(transfer: Transfer) -> TransferOut:
         started_on=transfer.started_on.isoformat(),
         expected_on=transfer.expected_on.isoformat(),
         status=transfer.status,
-        received_on=transfer.received_on.isoformat() if transfer.received_on is not None else None,
+        received_on=format_optional_date(transfer.received_on),
     )
