@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import datetime
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, TypeAdapter, ValidationError, field_validator
+from pydantic_core import PydanticCustomError
 
 from lms.auth.passwords import password_problem
 from lms.auth.schemas import RawPassword
@@ -67,6 +69,35 @@ class _MemberFieldChecks:
         return check_university_id(value)
 
 
+def _check_password_policy(value: str) -> str:
+    problem = password_problem(value)
+    if problem is not None:
+        raise ValueError(problem)
+    return value
+
+
+NewPassword = Annotated[RawPassword, AfterValidator(_check_password_policy)]
+
+
+def _not_null(field_type: Any) -> AfterValidator:
+    """Reject an explicit ``null`` for a PATCH field that is optional only in the sense of "may be absent".
+
+    The error is the one pydantic reports for ``None`` against ``field_type`` itself.
+    """
+    adapter: TypeAdapter[Any] = TypeAdapter(field_type)
+
+    def check(value: Any) -> Any:
+        if value is None:
+            try:
+                adapter.validate_python(None)
+            except ValidationError as exc:
+                error = exc.errors()[0]
+                raise PydanticCustomError(error["type"], error["msg"]) from None
+        return value
+
+    return AfterValidator(check)
+
+
 class MemberCreateIn(_MemberFieldChecks, RequestModel):
     full_name: FullName
     email: str
@@ -74,26 +105,18 @@ class MemberCreateIn(_MemberFieldChecks, RequestModel):
     membership_type: MembershipTypeName
     university_id: str | None = None
     home_branch_id: int
-    password: RawPassword
-
-    @field_validator("password")
-    @classmethod
-    def _policy(cls, value: str) -> str:
-        problem = password_problem(value)
-        if problem is not None:
-            raise ValueError(problem)
-        return value
+    password: NewPassword
 
 
 class MemberPatchIn(_MemberFieldChecks, RequestModel):
     """Any subset of the fields. ``phone`` and ``university_id`` may be ``null``; the others may not."""
 
-    full_name: FullName = None  # type: ignore[assignment]
-    email: str = None  # type: ignore[assignment]
+    full_name: Annotated[FullName | None, _not_null(FullName)] = None
+    email: Annotated[str | None, _not_null(str)] = None
     phone: str | None = None
-    membership_type: MembershipTypeName = None  # type: ignore[assignment]
+    membership_type: Annotated[MembershipTypeName | None, _not_null(MembershipTypeName)] = None
     university_id: str | None = None
-    home_branch_id: int = None  # type: ignore[assignment]
+    home_branch_id: Annotated[int | None, _not_null(int)] = None
 
 
 class MemberOut(BaseModel):
@@ -112,7 +135,7 @@ class MemberOut(BaseModel):
     membership_valid: bool
 
 
-def member_out(member: Member, today) -> MemberOut:  # noqa: ANN001
+def member_out(member: Member, today: datetime.date) -> MemberOut:
     return MemberOut(
         id=member.id,
         member_no=member.member_no,
