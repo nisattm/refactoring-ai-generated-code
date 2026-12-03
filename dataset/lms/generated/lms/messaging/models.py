@@ -41,6 +41,22 @@ class Announcement(Base):
             and (self.expires_at is None or now < self.expires_at)
         )
 
+    # SQL counterparts of the Python predicates, so that queries and objects agree.
+
+    @classmethod
+    def unexpired_clause(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
+        return sa.or_(cls.expires_at.is_(None), cls.expires_at > now)
+
+    @classmethod
+    def live_clause(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
+        """SQL form of :meth:`is_live`."""
+        return sa.and_(cls.status == "published", cls.publish_at <= now, cls.unexpired_clause(now))
+
+    @classmethod
+    def scheduled_clause(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
+        """``published`` but ``publish_at`` is still in the future."""
+        return sa.and_(cls.status == "published", cls.publish_at > now)
+
 
 class ReadMark(Base):
     __tablename__ = "announcement_reads"
