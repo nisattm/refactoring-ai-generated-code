@@ -14,14 +14,17 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.core.money import ZERO, format_amount
-from lms.donations.models import OPEN_STATUSES, Donation, DonationItem, Donor, Receiving
+from lms.donations.models import OPEN_STATUSES, PENDING_RECEIVE_STATUSES, Donation, DonationItem, Donor, Receiving
 from lms.donations.rules import level_of
 from lms.donations.summary import DonationSummaryOut
 
-PENDING_RECEIVE_STATUSES = ("accepted", "partially_received")
-
 
 # --- values and levels ----------------------------------------------------------------------
+
+
+def received_in_year(year: int) -> sa.ColumnElement[bool]:
+    """The condition "the receiving took place in ``year``"."""
+    return sa.and_(Receiving.received_on >= datetime.date(year, 1, 1), Receiving.received_on <= datetime.date(year, 12, 31))
 
 
 def year_values(db: Session, year: int, donor_ids: list[int] | None = None) -> dict[int, Decimal]:
@@ -29,7 +32,7 @@ def year_values(db: Session, year: int, donor_ids: list[int] | None = None) -> d
     stmt = (
         sa.select(Donation.donor_id, Receiving.value)
         .join(Donation, Donation.id == Receiving.donation_id)
-        .where(Receiving.received_on >= datetime.date(year, 1, 1), Receiving.received_on <= datetime.date(year, 12, 31))
+        .where(received_in_year(year))
     )
     if donor_ids is not None:
         stmt = stmt.where(Donation.donor_id.in_(donor_ids))

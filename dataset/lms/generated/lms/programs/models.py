@@ -14,6 +14,16 @@ from lms.core.timeutil import TZDateTime
 
 LEVELS = ("none", "bronze", "silver", "gold")
 BOOK_SOURCES = ("loan", "manual")
+# Participations that count towards a program (places, ranking, report).
+COUNTED_STATUSES = ("active", "completed")
+# Program statuses that members may see (LIB-RDP-07) and in which a program can still be changed.
+MEMBER_VISIBLE_STATUSES = ("published", "closed")
+OPEN_STATUSES = ("draft", "published")
+
+
+def running_clause(day: datetime.date) -> sa.ColumnElement[bool]:
+    """SQL form of :meth:`Program.is_running`."""
+    return sa.and_(Program.status == "published", Program.starts_on <= day, Program.ends_on >= day)
 
 
 class Program(Base):
@@ -73,6 +83,11 @@ class Participation(Base):
     completion_no: Mapped[int | None] = mapped_column(default=None)
     top_level: Mapped[str] = mapped_column(sa.String(6), default="none")
     reminded_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
+
+    def mark_left(self, now: datetime.datetime, reason: str) -> None:
+        self.status = "left"
+        self.left_at = now
+        self.leave_reason = reason
 
 
 class Entry(Base):

@@ -4,19 +4,19 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Container
+from decimal import Decimal
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.auth.models import User
-from lms.branches.models import Branch
 from lms.catalog.models import Book, Copy
 from lms.catalog.service import add_copy
 from lms.core.errors import Conflict, NotFound
 from lms.core.money import ZERO, format_amount
-from lms.donations import offers, usage
-from lms.donations.models import Donation, Donor, Receiving
+from lms.donations import donors, offers, usage
+from lms.donations.models import PENDING_RECEIVE_STATUSES, Donation, DonationItem, Donor, Receiving
 from lms.donations.rules import LEVEL_RANK, level_of
 from lms.donations.schemas import (
     ReceiptDonorOut,
@@ -24,7 +24,6 @@ from lms.donations.schemas import (
     ReceiptOut,
     ReceiveItemIn,
 )
-from lms.notifications.service import notify_donation
 
 
 def _next_receipt_no(db: Session, year: int) -> str:
@@ -33,31 +32,18 @@ def _next_receipt_no(db: Session, year: int) -> str:
     return f"{prefix}{(count or 0) + 1:04d}"
 
 
-def receive(
-    db: Session,
-    now: datetime.datetime,
-    actor: User,
-    holidays: Container[datetime.date],
-    donation: Donation,
-    entries: list[ReceiveItemIn],
-) -> Donation:
-    """LIB-DON-19 to LIB-DON-22, LIB-DON-28, LIB-DON-33."""
-    items = {i.id: i for i in offers.items_of(db, donation.id)}
+def _check_receivable(
+    db: Session, donation: Donation, items: dict[int, DonationItem], entries: list[ReceiveItemIn]
+) -> None:
+    """The checks of a receiving request, in the order of LIB-COM-28."""
     for index, entry in enumerate(entries):
         if entry.item_id not in items:
             raise NotFound(
                 f"item_id {entry.item_id} is not an item of this donation",
                 details={"field": f"items.{index}.item_id", "id": entry.item_id},
             )
-    branch = db.get(Branch, donation.branch_id)
-    assert branch is not None
-    if not branch.is_active:  # LIB-BR-04
-        raise Conflict(
-            f"Branch {branch.code} is inactive",
-            code="BRANCH_INACTIVE",
-            details={"field": "branch_id", "id": branch.id},
-        )
-    if donation.status not in ("accepted", "partially_received"):
+    offers.check_branch_active(db, donation)  # LIB-BR-04
+    if donation.status not in PENDING_RECEIVE_STATUSES:
         raise offers.invalid_status(donation, "receive")
     for entry in entries:
         item = items[entry.item_id]
@@ -84,10 +70,18 @@ def receive(
     if stored is not None:
         raise Conflict("A copy with this barcode already exists", details={"field": "barcodes", "value": stored})
 
-    donor = db.get(Donor, donation.donor_id)
-    assert donor is not None
+
+def _create_copies(
+    db: Session,
+    now: datetime.datetime,
+    actor: User,
+    holidays: Container[datetime.date],
+    donation: Donation,
+    items: dict[int, DonationItem],
+    entries: list[ReceiveItemIn],
+) -> tuple[int, Decimal, list[dict[str, object]]]:
+    """Adds the copies and the receivings; returns the copies, the value and the created copies."""
     today = now.date()
-    level_before = level_of(usage.donor_year_value(db, donor.id, today.year))
     copies_total = 0
     value_total = ZERO
     created: list[dict[str, object]] = []
@@ -118,10 +112,29 @@ def receive(
         copies_total += count
         value_total += value
     db.flush()
+    return copies_total, value_total, created
+
+
+def receive(
+    db: Session,
+    now: datetime.datetime,
+    actor: User,
+    holidays: Container[datetime.date],
+    donation: Donation,
+    entries: list[ReceiveItemIn],
+) -> Donation:
+    """LIB-DON-19 to LIB-DON-22, LIB-DON-28, LIB-DON-33."""
+    items = {i.id: i for i in offers.items_of(db, donation.id)}
+    _check_receivable(db, donation, items, entries)
+
+    donor = db.get(Donor, donation.donor_id)
+    assert donor is not None
+    today = now.date()
+    level_before = level_of(usage.donor_year_value(db, donor.id, today.year))
+    copies_total, value_total, created = _create_copies(db, now, actor, holidays, donation, items, entries)
 
     donation.received_at = now
-    first_receiving = donation.receipt_no is None
-    if first_receiving:
+    if donation.receipt_no is None:
         donation.receipt_no = _next_receipt_no(db, today.year)
     old = donation.status
     done = all(i.received_quantity == i.accepted_quantity for i in items.values() if i.decision == "accepted")
@@ -141,23 +154,23 @@ def receive(
         },
     )
     if donor.member_id is not None:
-        notify_donation(
+        donors.notify_donor(
             db,
             now,
-            donor.member_id,
+            donor,
             "donation_received",
             f"Your donation {donation.id}: {copies_total} copy(ies) received. Thank you!",
-            donation_id=donation.id,
+            donation,
         )
         level_after = level_of(usage.donor_year_value(db, donor.id, today.year))
         if LEVEL_RANK[level_after] > LEVEL_RANK[level_before]:
-            notify_donation(
+            donors.notify_donor(
                 db,
                 now,
-                donor.member_id,
+                donor,
                 "donor_level_reached",
                 f"Thank you! You reached the {level_after} donor level for {today.year}.",
-                donation_id=donation.id,
+                donation,
             )
     return donation
 
@@ -205,22 +218,20 @@ def process(db: Session, now: datetime.datetime, actor: User) -> int:
     """LIB-DON-27."""
     late = db.scalars(
         sa.select(Donation)
-        .where(Donation.status.in_(usage.PENDING_RECEIVE_STATUSES), Donation.expected_by < now.date())
+        .where(Donation.status.in_(PENDING_RECEIVE_STATUSES), Donation.expected_by < now.date())
         .order_by(Donation.id)
     ).all()
     for donation in late:
         donation.status = "expired"
-        donor = db.get(Donor, donation.donor_id)
-        if donor is not None and donor.member_id is not None:
-            notify_donation(
-                db,
-                now,
-                donor.member_id,
-                "donation_expired",
-                f"Your donation {donation.id} expired because it was not received by "
-                f"{donation.expected_by.isoformat() if donation.expected_by is not None else 'the expected date'}.",
-                donation_id=donation.id,
-            )
+        expected = donation.expected_by.isoformat() if donation.expected_by is not None else "the expected date"
+        donors.notify_donor(
+            db,
+            now,
+            db.get(Donor, donation.donor_id),
+            "donation_expired",
+            f"Your donation {donation.id} expired because it was not received by {expected}.",
+            donation,
+        )
     record(
         db,
         at=now,

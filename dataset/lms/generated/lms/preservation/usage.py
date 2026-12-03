@@ -17,6 +17,8 @@ from lms.core.errors import Conflict
 from lms.core.money import ZERO
 from lms.preservation.models import OPEN_STATUSES, Budget, RepairJob
 
+COMMITTED_STATUSES = ("approved", "sent")
+
 
 # --- budgets (LIB-PRE-02) ------------------------------------------------------------------
 
@@ -40,7 +42,7 @@ def committed_and_spent(jobs: list[RepairJob]) -> tuple[Decimal, Decimal]:
     committed = ZERO
     spent = ZERO
     for job in jobs:
-        if job.status in ("approved", "sent"):
+        if job.status in COMMITTED_STATUSES:
             committed += job.estimated_cost
         elif job.status == "returned":
             spent += job.actual_cost if job.actual_cost is not None else ZERO
@@ -51,6 +53,11 @@ def committed_and_spent(jobs: list[RepairJob]) -> tuple[Decimal, Decimal]:
 
 def budget_totals(db: Session, branch_id: int, year: int) -> tuple[Decimal, Decimal]:
     return committed_and_spent(jobs_of_budget_year(db, branch_id, year))
+
+
+def available_amount(budget: Budget, committed: Decimal, spent: Decimal) -> Decimal:
+    """``available`` of LIB-PRE-02."""
+    return budget.amount - committed - spent
 
 
 # --- effects on other modules ---------------------------------------------------------------
