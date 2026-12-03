@@ -87,3 +87,7 @@ Details: [`docs/plan.md`](docs/plan.md)
 | Şevval Sıla Çelik | [@sevvalsilacelik](https://github.com/sevvalsilacelik) | C – Sustainable software engineering; research questions; presentation |
 | Aslınur İlay Tekin | [@aslnurilay](https://github.com/aslnurilay) | D – Code quality metrics and tools |
 | Fatima Zehra Öktem | [@fatimazhroktem](https://github.com/fatimazhroktem) | E – Correctness, performance and cost metrics |
+
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
