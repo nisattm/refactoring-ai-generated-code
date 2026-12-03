@@ -5,15 +5,23 @@ from __future__ import annotations
 from typing import Annotated
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Path, Query, Request
+from fastapi import APIRouter, Query, Request
 from sqlalchemy.orm import Session
 
-from lms.auth.deps import CurrentPrincipal, Principal, StaffOnly
+from lms.api.common import (
+    PositiveId,
+    acting_member_id,
+    apply_filters,
+    cancel_reason,
+    not_found,
+    now_of,
+    require_own,
+    settings_of,
+)
+from lms.auth.deps import CurrentPrincipal, StaffOnly
 from lms.catalog.models import Book
-from lms.core.clock import local_now
 from lms.core.db import SessionDep
-from lms.core.errors import Forbidden, NotFound, ValidationFailed
-from lms.core.pagination import Page, PageDep, paginate
+from lms.core.pagination import Page, PageDep, PageParams, paginate
 from lms.members.service import get_member_or_404
 from lms.reservations import service
 from lms.reservations.models import ACTIVE_STATUSES, Reservation
@@ -27,42 +35,60 @@ from lms.reservations.schemas import (
 
 router = APIRouter(tags=["reservations"])
 
-ReservationId = Annotated[int, Path(ge=1)]
-MemberId = Annotated[int, Path(ge=1)]
-BookId = Annotated[int, Path(ge=1)]
+ReservationId = PositiveId
+MemberId = PositiveId
+BookId = PositiveId
+
+OWN_RESERVATIONS_ONLY = "Only your own reservations can be accessed"
 
 
-def _own_or_staff(principal: Principal, member_id: int) -> None:
-    """LIB-AUTH-25: a member may only address their own reservations."""
-    if principal.user.role == "member" and principal.user.member_id != member_id:
-        raise Forbidden("Only your own reservations can be accessed")
-
-
-def _page_out(db: Session, stmt: sa.Select[tuple[Reservation]], page) -> Page[ReservationOut]:  # noqa: ANN001
+def _page_out(db: Session, stmt: sa.Select[tuple[Reservation]], page: PageParams) -> Page[ReservationOut]:
     return paginate(db, stmt, page, lambda r: reservation_out(r, service.queue_position(db, r)))
+
+
+def _reservation_filters(
+    stmt: sa.Select[tuple[Reservation]],
+    *,
+    member_id: int | None = None,
+    book_id: int | None = None,
+    pickup_branch_id: int | None = None,
+    status: str | None = None,
+) -> sa.Select[tuple[Reservation]]:
+    return apply_filters(
+        stmt,
+        (Reservation.member_id, member_id),
+        (Reservation.book_id, book_id),
+        (Reservation.pickup_branch_id, pickup_branch_id),
+        (Reservation.status, status),
+    )
+
+
+def _active_book_reservations_stmt(book_id: int) -> sa.Select[tuple[Reservation]]:
+    """The active reservations of a book in queue order."""
+    return (
+        sa.select(Reservation)
+        .where(Reservation.book_id == book_id, Reservation.status.in_(ACTIVE_STATUSES))
+        .order_by(Reservation.created_at, Reservation.id)
+    )
 
 
 @router.post("/reservations", response_model=ReservationOut, status_code=201)
 def create_reservation(
     body: ReservationCreateIn, request: Request, db: SessionDep, principal: CurrentPrincipal
 ) -> ReservationOut:
-    user = principal.user
-    if user.role == "member":
-        if body.member_id is not None:
-            raise ValidationFailed.single("member_id", "a member reserves for themselves and must not send member_id")
-        if user.member_id is None:
-            raise Forbidden("The user has no member record")
-        member_id = user.member_id
-    else:
-        if body.member_id is None:
-            raise ValidationFailed.single("member_id", "member_id is required")
-        member_id = body.member_id
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+    member_id = acting_member_id(
+        principal,
+        body.member_id,
+        member_sent="a member reserves for themselves and must not send member_id",
+        staff_missing="member_id is required",
+        no_record="The user has no member record",
+    )
+    settings = settings_of(request)
+    now = now_of(request)
     reservation = service.create_reservation(
         db,
         now,
-        user,
+        principal.user,
         settings.holidays,
         member_id=member_id,
         book_id=body.book_id,
@@ -81,29 +107,25 @@ def list_reservations(
     pickup_branch_id: Annotated[int | None, Query()] = None,
     status: Annotated[ReservationStatus | None, Query()] = None,
 ) -> Page[ReservationOut]:
-    stmt = sa.select(Reservation).order_by(Reservation.id)
-    for column, value in (
-        (Reservation.member_id, member_id),
-        (Reservation.book_id, book_id),
-        (Reservation.pickup_branch_id, pickup_branch_id),
-        (Reservation.status, status),
-    ):
-        if value is not None:
-            stmt = stmt.where(column == value)
+    stmt = _reservation_filters(
+        sa.select(Reservation).order_by(Reservation.id),
+        member_id=member_id,
+        book_id=book_id,
+        pickup_branch_id=pickup_branch_id,
+        status=status,
+    )
     return _page_out(db, stmt, page)
 
 
 @router.post("/reservations/process-expired", response_model=ExpiredOut)
 def process_expired(request: Request, db: SessionDep, staff: StaffOnly) -> ExpiredOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
-    return ExpiredOut(expired=service.process_expired(db, now, staff.user, settings.holidays))
+    return ExpiredOut(expired=service.process_expired(db, now_of(request), staff.user, settings_of(request).holidays))
 
 
 @router.get("/reservations/{reservation_id}", response_model=ReservationOut)
 def get_reservation(reservation_id: ReservationId, db: SessionDep, principal: CurrentPrincipal) -> ReservationOut:
     reservation = service.get_reservation_or_404(db, reservation_id)
-    _own_or_staff(principal, reservation.member_id)
+    require_own(principal, reservation.member_id, OWN_RESERVATIONS_ONLY)
     return reservation_out(reservation, service.queue_position(db, reservation))
 
 
@@ -118,38 +140,31 @@ def list_member_reservations(
     status: Annotated[ReservationStatus | None, Query()] = None,
 ) -> Page[ReservationOut]:
     member = get_member_or_404(db, member_id)
-    _own_or_staff(principal, member.id)
-    stmt = sa.select(Reservation).where(Reservation.member_id == member.id).order_by(Reservation.id)
-    for column, value in (
-        (Reservation.book_id, book_id),
-        (Reservation.pickup_branch_id, pickup_branch_id),
-        (Reservation.status, status),
-    ):
-        if value is not None:
-            stmt = stmt.where(column == value)
+    require_own(principal, member.id, OWN_RESERVATIONS_ONLY)
+    stmt = _reservation_filters(
+        sa.select(Reservation).where(Reservation.member_id == member.id).order_by(Reservation.id),
+        book_id=book_id,
+        pickup_branch_id=pickup_branch_id,
+        status=status,
+    )
     return _page_out(db, stmt, page)
 
 
 @router.get("/books/{book_id}/reservations", response_model=Page[ReservationOut])
 def list_book_reservations(book_id: BookId, db: SessionDep, _: StaffOnly, page: PageDep) -> Page[ReservationOut]:
     if db.get(Book, book_id) is None:
-        raise NotFound(f"Book {book_id} does not exist", details={"resource": "book", "id": book_id})
-    stmt = (
-        sa.select(Reservation)
-        .where(Reservation.book_id == book_id, Reservation.status.in_(ACTIVE_STATUSES))
-        .order_by(Reservation.created_at, Reservation.id)
-    )
-    return _page_out(db, stmt, page)
+        raise not_found("book", book_id)
+    return _page_out(db, _active_book_reservations_stmt(book_id), page)
 
 
 @router.post("/reservations/{reservation_id}/cancel", response_model=ReservationOut)
 def cancel_reservation(
     reservation_id: ReservationId, request: Request, db: SessionDep, principal: CurrentPrincipal
 ) -> ReservationOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+    now = now_of(request)
     reservation = service.get_reservation_or_404(db, reservation_id)
-    _own_or_staff(principal, reservation.member_id)
-    reason = "member_request" if principal.user.role == "member" else "staff_request"
-    service.cancel_reservation(db, now, principal.user, settings.holidays, reservation, reason)
+    require_own(principal, reservation.member_id, OWN_RESERVATIONS_ONLY)
+    service.cancel_reservation(
+        db, now, principal.user, settings_of(request).holidays, reservation, cancel_reason(principal)
+    )
     return reservation_out(reservation, service.queue_position(db, reservation))

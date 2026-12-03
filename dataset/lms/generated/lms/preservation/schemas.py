@@ -1,49 +1,58 @@
-"""Request and response schemas of module 23 (section 31)."""
+"""Request and response schemas of the preservation module.
+
+The value sets (conditions, kinds, providers, priorities, statuses, outcomes) and the numeric limits live in
+``lms.preservation.rules``; they are re-exported here for the API layer."""
 
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated
 
-from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, StrictInt, field_validator, model_validator
 
-from lms.core.money import Money
+from lms.core.money import ZERO, Money
 from lms.core.schemas import RequestModel
-
-Condition = Literal["good", "worn", "fragile"]
-JobKind = Literal["repair", "rebinding", "conservation"]
-Provider = Literal["in_house", "supplier"]
-Priority = Literal["normal", "urgent"]
-JobStatus = Literal["requested", "approved", "sent", "returned", "cancelled", "lost"]
-Outcome = Literal["repaired", "unrepairable"]
-
-MIN_YEAR = 2000
-MAX_YEAR = 2100
-MAX_BUDGET = Decimal("1000000.00")
-MAX_COST = Decimal("100000.00")
-ZERO = Decimal("0.00")
+from lms.preservation.rules import (
+    BUDGET_RANGE_MESSAGE,
+    COST_RANGE_MESSAGE,
+    MAX_BUDGET,
+    MAX_COST,
+    PRIORITY_NORMAL,
+    Condition,
+    JobKind,
+    Outcome,
+    Priority,
+    Provider,
+    check_supplier_rule,
+)
+from lms.preservation.rules import MAX_YEAR as MAX_YEAR
+from lms.preservation.rules import MIN_YEAR as MIN_YEAR
+from lms.preservation.rules import JobStatus as JobStatus
 
 Note = Annotated[str, Field(max_length=500)]
 
 
-def _cost(value: Decimal) -> Decimal:
+def _check_cost(value: Decimal) -> Decimal:
     if not ZERO <= value <= MAX_COST:
-        raise ValueError("the cost must be between 0.00 and 100000.00")
+        raise ValueError(COST_RANGE_MESSAGE)
     return value
+
+
+def _check_budget(value: Decimal) -> Decimal:
+    if not ZERO <= value <= MAX_BUDGET:
+        raise ValueError(BUDGET_RANGE_MESSAGE)
+    return value
+
+
+CostValue = Annotated[Money, AfterValidator(_check_cost)]
+BudgetValue = Annotated[Money, AfterValidator(_check_budget)]
 
 
 # --- budgets -------------------------------------------------------------------------------
 
 
 class BudgetIn(RequestModel):
-    amount: Money
-
-    @field_validator("amount")
-    @classmethod
-    def _amount(cls, value: Decimal) -> Decimal:
-        if not ZERO <= value <= MAX_BUDGET:
-            raise ValueError("amount must be between 0.00 and 1000000.00")
-        return value
+    amount: BudgetValue
 
 
 class BudgetOut(BaseModel):
@@ -80,14 +89,9 @@ class JobCreateIn(RequestModel):
     kind: JobKind
     provider: Provider
     supplier_id: StrictInt | None = None
-    priority: Priority = "normal"
-    estimated_cost: Money
+    priority: Priority = PRIORITY_NORMAL
+    estimated_cost: CostValue
     note: Note = ""
-
-    @field_validator("estimated_cost")
-    @classmethod
-    def _estimated(cls, value: Decimal) -> Decimal:
-        return _cost(value)
 
     @model_validator(mode="after")
     def _supplier(self) -> JobCreateIn:
@@ -95,39 +99,25 @@ class JobCreateIn(RequestModel):
         return self
 
 
-def check_supplier_rule(provider: str, supplier_id: int | None) -> None:
-    """LIB-PRE-08: ``supplier_id`` is required for ``supplier`` and null for ``in_house``."""
-    if provider == "supplier" and supplier_id is None:
-        raise ValueError("supplier_id is required for a supplier job")
-    if provider == "in_house" and supplier_id is not None:
-        raise ValueError("supplier_id must be null for an in-house job")
-
-
 class JobPatchIn(RequestModel):
-    """Any subset of the fields; ``supplier_id`` may be ``null``."""
+    """Any subset of the fields; ``supplier_id`` may be ``null``.
 
-    kind: JobKind = None  # type: ignore[assignment]
-    provider: Provider = None  # type: ignore[assignment]
+    A field that is not sent has the default ``None`` and is left out of the update (the API reads only the sent
+    fields). The fields other than ``supplier_id`` are declared without ``None``, so an explicit ``null`` is rejected
+    like any other invalid value."""
+
+    kind: JobKind = Field(default=None)
+    provider: Provider = Field(default=None)
     supplier_id: StrictInt | None = None
-    priority: Priority = None  # type: ignore[assignment]
-    estimated_cost: Money = None  # type: ignore[assignment]
-    note: Note = None  # type: ignore[assignment]
-
-    @field_validator("estimated_cost")
-    @classmethod
-    def _estimated(cls, value: Decimal) -> Decimal:
-        return _cost(value)
+    priority: Priority = Field(default=None)
+    estimated_cost: CostValue = Field(default=None)
+    note: Note = Field(default=None)
 
 
 class ReturnIn(RequestModel):
     outcome: Outcome
-    actual_cost: Money
+    actual_cost: CostValue
     cost_note: Note = ""
-
-    @field_validator("actual_cost")
-    @classmethod
-    def _actual(cls, value: Decimal) -> Decimal:
-        return _cost(value)
 
 
 class JobOut(BaseModel):
@@ -188,20 +178,26 @@ class ShipmentOut(BaseModel):
 # --- processing, suggestions, reports ----------------------------------------------------------
 
 
-class ProcessOut(BaseModel):
+class PreservationProcessOut(BaseModel):
     overdue: int
     newly_overdue: int
     expired_requests: int
 
 
-class SuggestionOut(BaseModel):
+class RepairSuggestionOut(BaseModel):
     copy_id: int
     barcode: str
     reason: str
 
 
-class SuggestionsOut(BaseModel):
-    items: list[SuggestionOut]
+class RepairSuggestionsOut(BaseModel):
+    items: list[RepairSuggestionOut]
+
+
+# Names under which the API layer imports these classes.
+ProcessOut = PreservationProcessOut
+SuggestionOut = RepairSuggestionOut
+SuggestionsOut = RepairSuggestionsOut
 
 
 class PreservationReportOut(BaseModel):

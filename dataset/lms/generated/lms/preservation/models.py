@@ -1,4 +1,4 @@
-"""Inspection, budget, repair job and shipment models (section 31.1)."""
+"""Inspection, budget, repair job and shipment models."""
 
 from __future__ import annotations
 
@@ -11,8 +11,15 @@ from sqlalchemy.orm import Mapped, mapped_column
 from lms.core.db import Base
 from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
+from lms.preservation.rules import (
+    CANCELLABLE_STATUSES,
+    OPEN_STATUSES,
+    PRIORITY_NORMAL,
+    STATUS_REQUESTED,
+    STATUS_SENT,
+)
 
-OPEN_STATUSES = ("requested", "approved", "sent")
+__all__ = ["OPEN_STATUSES", "Budget", "Inspection", "RepairJob", "Shipment"]
 
 
 class Inspection(Base):
@@ -58,10 +65,10 @@ class RepairJob(Base):
     kind: Mapped[str] = mapped_column(sa.String(15))
     provider: Mapped[str] = mapped_column(sa.String(10))
     supplier_id: Mapped[int | None] = mapped_column(sa.ForeignKey("suppliers.id"), index=True, default=None)
-    priority: Mapped[str] = mapped_column(sa.String(10), default="normal")
+    priority: Mapped[str] = mapped_column(sa.String(10), default=PRIORITY_NORMAL)
     estimated_cost: Mapped[Decimal] = mapped_column(MoneyType)
     actual_cost: Mapped[Decimal | None] = mapped_column(MoneyType, default=None)
-    status: Mapped[str] = mapped_column(sa.String(10), default="requested", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=STATUS_REQUESTED, index=True)
     outcome: Mapped[str | None] = mapped_column(sa.String(15), default=None)
     loan_id: Mapped[int | None] = mapped_column(sa.ForeignKey("loans.id"), default=None)
     shipment_id: Mapped[int | None] = mapped_column(sa.ForeignKey("repair_shipments.id"), index=True, default=None)
@@ -80,5 +87,18 @@ class RepairJob(Base):
     def is_open(self) -> bool:
         return self.status in OPEN_STATUSES
 
+    @property
+    def is_requested(self) -> bool:
+        return self.status == STATUS_REQUESTED
+
+    @property
+    def is_cancellable(self) -> bool:
+        return self.status in CANCELLABLE_STATUSES
+
     def is_overdue(self, today: datetime.date) -> bool:
-        return self.status == "sent" and self.due_back is not None and today > self.due_back
+        return self.status == STATUS_SENT and self.due_back is not None and today > self.due_back
+
+    @classmethod
+    def overdue_clause(cls, today: datetime.date) -> sa.ColumnElement[bool]:
+        """The SQL form of ``is_overdue``: sent and due back before ``today``."""
+        return sa.and_(cls.status == STATUS_SENT, cls.due_back < today)
