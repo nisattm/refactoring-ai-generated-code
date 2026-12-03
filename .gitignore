@@ -66,3 +66,6 @@ results/experiments/**/pyexamine.csv
 
 # Resource measurement (scripts/resources): exported code and databases, removed after each run
 .work/
+
+# W1-W3 inputs: built by dataset/lms/inputs/generate_inputs.py (checksums.sha256)
+dataset/lms/inputs/*.json
