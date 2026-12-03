@@ -146,7 +146,11 @@ the stopper's rule (tests, API, measurable metrics), not by the metrics (decisio
 the Week 5 rule is recorded as `metric_rule` and decides nothing); a rejected round reverted to the last accepted
 version with the W2 feedback; `prompts/iterative-module-round-1.md`, `-round-n.md`; tags `m<no>-a<k>-r<n>`); the
 module ends on its last accepted version and the stopper checks it.
-Multi-Agent provides `MODULE_HOOKS` in `run_multiagent.py`.
+Multi-Agent provides `MODULE_HOOKS` in `run_multiagent.py`. Its Analyzer runs once before the loop; a module whose
+section is missing, incomplete or empty is asked for once more in a call of its own (`analyzer-retry-mNN`, listed in
+`findings.retries` of `run.json`) and skipped as `analyzer_missing` if that gives no section either. If no module at all
+has a usable section, nothing is asked again and the run is invalid. The Reviewer's verdict is read behind the hand-back
+frame of Claude Code (`reviewer_verdicts`).
 
 ## Dashboard
 

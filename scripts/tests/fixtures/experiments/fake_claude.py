@@ -84,6 +84,9 @@ def main() -> int:
             for n, command in enumerate(step.get("bash", [])):      # a shell command of the subagent
                 emit({"type": "assistant", "parent_tool_use_id": call_id, "message": {"content": [
                     {"type": "tool_use", "id": f"{call_id}-sh{n}", "name": "Bash", "input": {"command": command}}]}})
+            if "result" in step:            # the answer of the subagent, as the main conversation gets it
+                emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": call_id,
+                                                               "content": [{"type": "text", "text": step["result"]}]}]}})
             if step.get("interrupted"):     # scale-m01: the usage limit cut the subagent; the result is not is_error
                 emit({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": call_id, "content": [
                     {"type": "text", "text": "  Agent terminated early due to an API error: You've hit your session limit "

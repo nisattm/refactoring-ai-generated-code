@@ -37,8 +37,9 @@ Exit code: 0 valid run · 1 invalid run, repeat it · 2 usage error · 3 run loc
 
 **Module mode (Week 7, K1-K11)** is run with ``run_modules.py --approach multiagent``; this file only adds the two
 steps of the approach (``MODULE_HOOKS``, near the end): ``prepare`` is one read-only Analyzer call from which the
-engine writes one findings file per module, ``module_call`` is one new session per module attempt with an orchestrator
-and the Refactoring and Reviewer subagents. The prompts are in ``prompts/multiagent-module/``.
+engine writes one findings file per module (a module whose section is missing or empty is asked for once more, alone),
+``module_call`` is one new session per module attempt with an orchestrator and the Refactoring and Reviewer subagents.
+The prompts are in ``prompts/multiagent-module/``.
 """
 
 from __future__ import annotations
@@ -647,6 +648,11 @@ FINDINGS_DIR = "findings"                # in the run's work folder, outside lms
 FINDINGS_MOUNT = "/exp-findings"         # read-only in a module call; outside the folders closed by M4
 SECTION_START = re.compile(r"^## MODULE: (.+?)\s*$")
 SECTION_END = re.compile(r"^## END MODULE: (.+?)\s*$")
+USABLE_SECTIONS = ("findings", "none")   # any other status of a section: the Analyzer is asked once more
+# Claude Code 2.1.308 puts this frame in front of a subagent's answer; the answer follows the second marker
+HAND_BACK = re.compile(r"^\[Subagent hand-back\]", re.MULTILINE)
+HAND_BACK_REPORT = "The report follows:"
+VERDICT_PREFIX = re.compile(r"(?:[\s*_`#>:-]+|\[[^\]\n]*\]|(?:verdict|decision)\b(?=[\s*_]*:))", re.IGNORECASE)
 USAGE_FIELDS = ("invocations", "calls", "input", "cache_write", "cache_read", "max_context", "reads", "distinct_files")
 # A module without findings gets no call (decision of 29 November): (reason in run.json, the note written with it)
 SKIP_NONE = ("analyzer_none", "Analyzer: sorun yok, atlandı")                       # the Analyzer wrote NONE
@@ -746,14 +752,41 @@ def outside_module_reads(uses: list[dict], role_of: dict, module_paths: list[str
     return out
 
 
+def full_tool_results(stream: str) -> dict:
+    """Every tool result of a stream with its whole text. ``common.parse_stream`` keeps the first 500 characters,
+    and the frame in front of a subagent's answer takes almost all of them."""
+    events, _ = diagnose_stream.parse_lines(stream)
+    results = {}
+    for e in events:
+        content = (e.get("message") or {}).get("content") if e.get("type") == "user" else None
+        for block in content if isinstance(content, list) else []:
+            if isinstance(block, dict) and block.get("type") == "tool_result":
+                inner = block.get("content")
+                text = inner if isinstance(inner, str) else "\n".join(
+                    str(c.get("text") or "") for c in inner or [] if isinstance(c, dict))
+                results[block.get("tool_use_id")] = {"is_error": bool(block.get("is_error")), "text": text}
+    return results
+
+
+def reviewer_verdict(answer: str) -> str:
+    """APPROVE or REJECT, the first word of a Reviewer answer after what stands in front of it (the hand-back frame,
+    ``[labels]``, Markdown marks, "Verdict:"); ``?`` if the answer starts with neither."""
+    frame = HAND_BACK.search(answer)
+    if frame:
+        _, marker, report = answer[frame.start():].partition(HAND_BACK_REPORT)
+        answer = report if marker else answer[frame.end():]
+    while prefix := VERDICT_PREFIX.match(answer):
+        answer = answer[prefix.end():]
+    return next((v for v in ("APPROVE", "REJECT") if answer.upper().startswith(v)), "?")
+
+
 def reviewer_verdicts(uses: list[dict], tool_results: dict) -> list[str]:
-    """The first word of every Reviewer answer (APPROVE or REJECT); ``?`` if it starts with neither."""
+    """The verdict of every Reviewer answer (``reviewer_verdict``), in the order of the calls."""
     verdicts = []
     for use in uses:
         if (use["name"] in common.SUBAGENT_TOOLS and not use.get("parent")
                 and use["input"].get("subagent_type") == "reviewer" and use.get("id") in tool_results):
-            first = tool_results[use["id"]]["text"].lstrip(" \n*_`#>").upper()
-            verdicts.append(next((v for v in ("APPROVE", "REJECT") if first.startswith(v)), "?"))
+            verdicts.append(reviewer_verdict(tool_results[use["id"]]["text"]))
     return verdicts
 
 
@@ -776,17 +809,58 @@ class MultiAgentModuleHooks:
     # --- before the loop: the Analyzer ---------------------------------------------------------------------------
     def prepare(self, run: Run) -> list[str]:
         """One call of the Analyzer alone (read-only tools, no subagent, no tests, so the run lock is free); the
-        engine writes ``findings/mNN.md`` from its answer. A usage-limit cut waits (``--auto-resume``) or stops the
-        run as ``limit_cut``; the call is then made again from the start."""
+        engine writes ``findings/mNN.md`` from its answer. A module whose section is missing, incomplete or empty is
+        asked for once more, in a call of its own (``analyzer-retry-mNN``, listed in ``findings.retries``); not when
+        no module at all has a usable section. A usage-limit cut waits (``--auto-resume``) or stops the run as
+        ``limit_cut``; the cut call is then made again from the start, the calls before it are not."""
         modules = sorted(run.state["modules"], key=lambda m: m["no"])
+        if "findings" not in run.record:        # there after --resume-run when the cut call was a repeated one
+            run.record["prompts_sha256"] = module_prompts_sha(run.prompts)
+            call, invalid, blocked = self._analyzer_call(run, modules, "analyzer-prep")
+            if invalid:
+                return invalid
+            found, unexpected, usage = self._sections(run, call, modules)
+            records = [self._write_findings(run, m, found[m["name"]]) for m in modules]
+            run.record["findings"] = {"call": call["number"], "modules": records, "unexpected": unexpected,
+                                      "blocked": blocked, "usage_by_role": usage, "retries": []}
+            run.save()
+        findings = run.record["findings"]
+        if any(r["status"] in USABLE_SECTIONS for r in findings["modules"]):
+            asked = {r["module"] for r in findings["retries"]}
+            for index, m in enumerate(modules):
+                first = findings["modules"][index]["status"]
+                if first in USABLE_SECTIONS or m["no"] in asked:
+                    continue
+                run.event(f"module {m['no']}: Analyzer section {first}, asking once more for this module")
+                call, invalid, blocked = self._analyzer_call(run, [m], f"analyzer-retry-m{m['no']:02d}")
+                if invalid:
+                    return invalid
+                found, unexpected, usage = self._sections(run, call, [m])
+                findings["modules"][index] = self._write_findings(run, m, found[m["name"]])
+                findings["retries"].append({"module": m["no"], "name": m["name"], "call": call["number"],
+                                            "first_status": first, "status": found[m["name"]]["status"],
+                                            "unexpected": unexpected, "blocked": blocked, "usage_by_role": usage})
+                run.save()
+        statuses = [r["status"] for r in findings["modules"]]
+        findings["counts"] = {s: statuses.count(s) for s in sorted(set(statuses))}
+        run.record["analyzer_skips"] = []                              # filled by module_call, one entry per module
+        run.record["analyzer_skip_counts"] = {SKIP_NONE[0]: 0, SKIP_MISSING[0]: 0}
+        run.event(f"findings of {len(statuses)} module(s): " +
+                  ", ".join(f"{n} {s}" for s, n in findings["counts"].items()))
+        if not any(s in USABLE_SECTIONS for s in statuses):
+            return ["the Analyzer wrote no complete section for any module"]
+        return []
+
+    def _analyzer_call(self, run: Run, modules: list[dict], kind: str) -> tuple[dict, list[str], list]:
+        """One Analyzer session for ``modules``: the call, the reasons that make the run invalid and the blocked
+        attempts. ``kind`` starts with "analyzer": run_modules.py does not count such a call as part of a module."""
         listing = "\n".join(f"- {m['name']}: {', '.join(m['paths'])}" for m in modules)     # names and paths only
         prompt = fill_module_prompt(common.load_prompt(run.prompts / MODULE_PROMPTS, "analyzer-prep.md"),
                                     module_list=listing)
-        run.record["prompts_sha256"] = module_prompts_sha(run.prompts)
         args = common.claude_args(prompt, run.settings["effort"], None, tools=READ_TOOLS, allowed=READ_TOOLS)
         setup = {"args": args, "tools": READ_TOOLS, "denials_invalid": False}
         while True:
-            call = run.call(prompt, "analyzer-prep", None, setup)
+            call = run.call(prompt, kind, None, setup)
             if call["status"] != "limit":
                 break
             self._limit_in_prepare(run, call)
@@ -796,34 +870,26 @@ class MultiAgentModuleHooks:
             invalid.append(f"Analyzer call status {call['status']}")
         if run.ws.lms_changed():
             invalid.append("the Analyzer call changed lms/")
-        if invalid:
-            return invalid
+        return call, invalid, blocked
+
+    def _sections(self, run: Run, call: dict, modules: list[dict]) -> tuple[dict, list[str], dict]:
+        """The sections of ``modules`` in the answer of the Analyzer call just made, the names it wrote that were not
+        asked for, and its use of tokens."""
         stream = call_stream(run, call["number"])
         final = (run.last_parsed["result"] or {}).get("result") or ""
         found, unexpected = parse_findings(main_texts(stream) + [final], [m["name"] for m in modules])
-        folder = run.ws.root / FINDINGS_DIR
-        folder.mkdir(exist_ok=True)
-        records = []
-        for m in modules:
-            section = found[m["name"]]
-            content = "".join(f"{x}\n" for x in section["lines"]) or ("NONE\n" if section["status"] == "none" else "")
-            name = f"m{m['no']:02d}.md"
-            for target in (folder / name, run.out / FINDINGS_DIR / name):      # the run folder keeps a copy
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8")
-            records.append({"no": m["no"], "name": m["name"], "status": section["status"],
-                            "lines": len(section["lines"]), "sha256": common.sha256_file(folder / name)})
-        statuses = [r["status"] for r in records]
-        run.record["findings"] = {"call": call["number"], "modules": records, "unexpected": unexpected,
-                                  "counts": {s: statuses.count(s) for s in sorted(set(statuses))}, "blocked": blocked,
-                                  "usage_by_role": usage_by_role(stream)}
-        run.record["analyzer_skips"] = []                              # filled by module_call, one entry per module
-        run.record["analyzer_skip_counts"] = {SKIP_NONE[0]: 0, SKIP_MISSING[0]: 0}
-        run.event(f"findings of {len(records)} module(s): " +
-                  ", ".join(f"{n} {s}" for s, n in run.record["findings"]["counts"].items()))
-        if not any(s in ("findings", "none") for s in statuses):
-            return ["the Analyzer wrote no complete section for any module"]
-        return []
+        return found, unexpected, usage_by_role(stream)
+
+    def _write_findings(self, run: Run, module: dict, section: dict) -> dict:
+        """``findings/mNN.md`` of one module and its entry in ``findings.modules``."""
+        content = "".join(f"{x}\n" for x in section["lines"]) or ("NONE\n" if section["status"] == "none" else "")
+        name = f"m{module['no']:02d}.md"
+        written = run.ws.root / FINDINGS_DIR / name
+        for target in (written, run.out / FINDINGS_DIR / name):          # the run folder keeps a copy
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        return {"no": module["no"], "name": module["name"], "status": section["status"],
+                "lines": len(section["lines"]), "sha256": common.sha256_file(written)}
 
     def _limit_in_prepare(self, run: Run, call: dict) -> None:
         """The shared loop handles a usage-limit cut only inside a module, so ``prepare`` handles its own: wait for
@@ -996,6 +1062,7 @@ class MultiAgentModuleHooks:
             snapshots.append(meta)
         refactorings = roles["subagent_calls"].get("refactoring", 0)
         findings = next(r for r in run.record["findings"]["modules"] if r["no"] == module["no"])
+        stream = call_stream(run, call["number"])
         call.update({"module": module["no"], "attempt": module["attempt"], "subagent_calls": roles["subagent_calls"],
                      "test_runs": roles["test_runs"], "blocked": roles["blocked"]})
         run.record.setdefault("module_calls", []).append({
@@ -1003,11 +1070,12 @@ class MultiAgentModuleHooks:
             "status": call["status"], "wall_s": call["wall_s"], "usd": call["usd_diff"], "tokens": call["tokens"],
             "refactoring_calls": refactorings, "returns": max(refactorings - 1, 0),
             "reviewer_calls": roles["subagent_calls"].get("reviewer", 0),
-            "reviewer_verdicts": reviewer_verdicts(uses, results), "test_runs": roles["test_runs"],
+            "reviewer_verdicts": reviewer_verdicts(uses, full_tool_results(stream)),
+            "test_runs": roles["test_runs"],
             "test_snapshots": snapshots, "findings_status": findings["status"], "findings_read": bool(findings_reads),
             "outside_module_reads": outside_module_reads(ran, role_of, module["paths"], prepared["findings_path"],
                                                          prepared["work"]),
-            "usage_by_role": usage_by_role(call_stream(run, call["number"])), "blocked": roles["blocked"],
+            "usage_by_role": usage_by_role(stream), "blocked": roles["blocked"],
             "read_only_shell_by_role": roles["read_only_shell_by_role"],
             "interrupted_by_limit": roles["interrupted_by_limit"], "invalid": roles["invalid"]})
         run.save()
