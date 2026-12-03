@@ -52,6 +52,11 @@ Claude Code can write to files, so a model could make tests pass by editing them
     - Requirement, property and scenario tests are written before the code as black-box tests, so 90% branch coverage of the generated code is not realistic for them alone. **In Week 4 their coverage is reported without a target** and does not enter the success decision.
     - The 90% target applies to the full suite: requirement tests plus the characterization tests. **Both the characterization tests and the target are not part of Week 4** ([`decisions/003`](decisions/003-analyzer-and-success-rule.md), D26): they are written after the final baseline measurement and before the first refactoring experiment, tracked in issue #115.
 - Mutation score (mutmut) is reported. Because a full run on about 40,000 lines may take very long (not yet measured), mutation testing runs on **one module per complexity level** (simple, medium, complex), chosen before generation and recorded. The target is set in the pilot.
+    - **Sampled modules** (recorded 3 December 2026, before any result of the main runs): simple **9 Search**, medium **10 Reports**, complex **5 Loans**. Reasons: each is small within its level and has its own feedback tests; 1 Core is not used although it is simple, because 28 modules import it, so almost every test would run for each mutant. Loans belongs to the complex group of modules 2–7 and 13; it does not represent the added modules 15–29.
+    - **Backup** if Loans takes too long: **6 Reservations** (imported by 9 modules, Loans by 12), then **7 Fines and payments** (imported by 21 modules, so probably slower).
+    - Test set: feedback + held-out tests. The run time is measured first on `v0-ai-baseline-ct`, then the score is measured on the tag of every valid run.
+    - **Deviation:** the modules were not chosen before generation, as written above; they were chosen before the results of the main runs were seen.
+    - mutmut does not run on a computer that is running an experiment at the same time.
 - Tests are written by the team before code generation, so they are not influenced by the generated code.
 
 ## When the generated code has bugs
