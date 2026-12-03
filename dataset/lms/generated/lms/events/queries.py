@@ -15,6 +15,7 @@ from lms.events.models import (
     EventBan,
     EventRegistration,
 )
+from lms.events.rules import BAN_WINDOW_DAYS
 from lms.staff.models import COUNTING_STATUSES, Shift
 
 OPEN_STATUSES = ("draft", "published")
@@ -105,6 +106,35 @@ def count_with_status(db: Session, event_id: int, *statuses: str) -> int:
     return db.scalar(stmt) or 0
 
 
+def active_registrations(db: Session, event_id: int) -> list[EventRegistration]:
+    """``registered`` and ``waitlisted`` registrations of the event, ordered by id."""
+    stmt = (
+        sa.select(EventRegistration)
+        .where(EventRegistration.event_id == event_id, EventRegistration.status.in_(ACTIVE_REGISTRATION_STATUSES))
+        .order_by(EventRegistration.id)
+    )
+    return list(db.scalars(stmt))
+
+
+def registered_for(db: Session, event_id: int) -> list[EventRegistration]:
+    """``registered`` registrations of the event, ordered by id."""
+    stmt = (
+        sa.select(EventRegistration)
+        .where(EventRegistration.event_id == event_id, EventRegistration.status == "registered")
+        .order_by(EventRegistration.id)
+    )
+    return list(db.scalars(stmt))
+
+
+def has_active_registration(db: Session, event_id: int, member_id: int) -> bool:
+    stmt = sa.select(EventRegistration.id).where(
+        EventRegistration.event_id == event_id,
+        EventRegistration.member_id == member_id,
+        EventRegistration.status.in_(ACTIVE_REGISTRATION_STATUSES),
+    )
+    return bool(db.scalar(stmt))
+
+
 def has_registration(db: Session, event_id: int) -> bool:
     return db.scalar(sa.select(EventRegistration.id).where(EventRegistration.event_id == event_id).limit(1)) is not None
 
@@ -172,3 +202,23 @@ def latest_ban(db: Session, member_id: int) -> EventBan | None:
         .limit(1)
     )
     return db.scalar(stmt)
+
+
+def no_shows_in_window(db: Session, member_id: int, today: datetime.date, *, after: datetime.date | None = None) -> int:
+    """No-shows for events dated in the ``BAN_WINDOW_DAYS`` days ending ``today`` (only events after ``after``
+    if given)."""
+    first = today - datetime.timedelta(days=BAN_WINDOW_DAYS - 1)
+    stmt = (
+        sa.select(sa.func.count())
+        .select_from(EventRegistration)
+        .join(Event, Event.id == EventRegistration.event_id)
+        .where(
+            EventRegistration.member_id == member_id,
+            EventRegistration.status == "no_show",
+            Event.date >= first,
+            Event.date <= today,
+        )
+    )
+    if after is not None:
+        stmt = stmt.where(Event.date > after)
+    return db.scalar(stmt) or 0

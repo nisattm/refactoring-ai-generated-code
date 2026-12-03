@@ -14,6 +14,15 @@ from lms.core.timeutil import TZDateTime
 
 # Statuses of an open incoming request (26.2).
 OPEN_STATUSES = ("requested", "sent", "rejected", "received", "on_loan")
+# Incoming requests that can still be cancelled or (re)sent: the book has not arrived yet.
+CANCELLABLE_STATUSES = ("requested", "sent", "rejected")
+SENDABLE_STATUSES = ("requested", "rejected")
+# Incoming requests whose book is at the library, bound to a pickup branch.
+RECEIVED_STATUSES = ("received", "on_loan")
+# Incoming requests that count as open for a partner (LIB-ILL-04).
+PARTNER_OPEN_STATUSES = ("sent", "received", "on_loan")
+# Outgoing requests that count as open for a partner (LIB-ILL-04, LIB-ILL-24).
+OUTGOING_OPEN_STATUSES = ("requested", "shipped")
 
 
 class IllPartner(Base):
@@ -93,3 +102,16 @@ class IllOutgoing(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
     # Not part of the API: the date it was reported lost, for the activity report (LIB-ILL-38).
     lost_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
+
+
+# --- overdue predicates (SQL side; the Python side is in lms.ill.accrual) ---------------
+
+
+def request_overdue_clause(today: datetime.date) -> sa.ColumnElement[bool]:
+    """An incoming request on loan whose due date has passed (LIB-ILL-15)."""
+    return sa.and_(IllRequest.status == "on_loan", IllRequest.due_on < today)
+
+
+def outgoing_overdue_clause(today: datetime.date) -> sa.ColumnElement[bool]:
+    """A shipped outgoing request whose due date has passed (LIB-ILL-25)."""
+    return sa.and_(IllOutgoing.status == "shipped", IllOutgoing.due_on < today)

@@ -13,8 +13,10 @@ from lms.auth.models import User
 from lms.core.errors import Conflict, NotFound, reference_not_found
 from lms.core.money import format_amount
 from lms.core.text import normalize
-from lms.ill.models import IllOutgoing, IllPartner, IllRequest
+from lms.ill.models import OUTGOING_OPEN_STATUSES, PARTNER_OPEN_STATUSES, IllOutgoing, IllPartner, IllRequest
 from lms.ill.schemas import PartnerOut, partner_out
+
+_AMOUNT_FIELDS = ("request_fee", "daily_late_fee")
 
 
 def get_partner_or_404(db: Session, partner_id: int) -> IllPartner:
@@ -40,8 +42,21 @@ def require_active(partner: IllPartner) -> None:
         )
 
 
-def _shown(fields: dict[str, Any]) -> dict[str, Any]:
-    return {k: (format_amount(v) if k in ("request_fee", "daily_late_fee") else v) for k, v in fields.items()}
+def _shown(field: str, value: Any) -> Any:
+    """A field value as it appears in an audit entry: amounts are formatted."""
+    return format_amount(value) if field in _AMOUNT_FIELDS else value
+
+
+def _event(db: Session, now: datetime.datetime, actor: User, event: str, partner: IllPartner, details: dict[str, Any]) -> None:
+    record(
+        db,
+        at=now,
+        event=event,
+        actor_user_id=actor.id,
+        entity_type="ill_partner",
+        entity_id=partner.id,
+        details=details,
+    )
 
 
 def create_partner(
@@ -59,35 +74,18 @@ def create_partner(
     """LIB-ILL-01."""
     if db.scalar(sa.select(IllPartner.id).where(IllPartner.code == code)) is not None:
         raise Conflict("A partner with this code already exists", details={"field": "code"})
-    partner = IllPartner(
-        code=code,
-        name=name,
-        email=email,
-        request_fee=request_fee,
-        daily_late_fee=daily_late_fee,
-        max_outgoing=max_outgoing,
-        is_active=True,
-    )
+    fields = {
+        "code": code,
+        "name": name,
+        "email": email,
+        "request_fee": request_fee,
+        "daily_late_fee": daily_late_fee,
+        "max_outgoing": max_outgoing,
+    }
+    partner = IllPartner(**fields, is_active=True)
     db.add(partner)
     db.flush()
-    record(
-        db,
-        at=now,
-        event="ill_partner_created",
-        actor_user_id=actor.id,
-        entity_type="ill_partner",
-        entity_id=partner.id,
-        details=_shown(
-            {
-                "code": code,
-                "name": name,
-                "email": email,
-                "request_fee": request_fee,
-                "daily_late_fee": daily_late_fee,
-                "max_outgoing": max_outgoing,
-            }
-        ),
-    )
+    _event(db, now, actor, "ill_partner_created", partner, {k: _shown(k, v) for k, v in fields.items()})
     return partner
 
 
@@ -99,32 +97,32 @@ def update_partner(
     for name, value in fields.items():
         setattr(partner, name, value)
     if diff:
-        shown = {k: {f: (format_amount(v) if k in ("request_fee", "daily_late_fee") else v) for f, v in d.items()} for k, d in diff.items()}
-        record(
-            db,
-            at=now,
-            event="ill_partner_updated",
-            actor_user_id=actor.id,
-            entity_type="ill_partner",
-            entity_id=partner.id,
-            details=shown,
-        )
+        shown = {k: {side: _shown(k, v) for side, v in d.items()} for k, d in diff.items()}
+        _event(db, now, actor, "ill_partner_updated", partner, shown)
     return partner
+
+
+def open_incoming_count(db: Session, partner_id: int) -> int:
+    stmt = (
+        sa.select(sa.func.count())
+        .select_from(IllRequest)
+        .where(IllRequest.partner_id == partner_id, IllRequest.status.in_(PARTNER_OPEN_STATUSES))
+    )
+    return db.scalar(stmt) or 0
+
+
+def open_outgoing_count(db: Session, partner_id: int) -> int:
+    stmt = (
+        sa.select(sa.func.count())
+        .select_from(IllOutgoing)
+        .where(IllOutgoing.partner_id == partner_id, IllOutgoing.status.in_(OUTGOING_OPEN_STATUSES))
+    )
+    return db.scalar(stmt) or 0
 
 
 def counts(db: Session, partner_id: int) -> tuple[int, int]:
     """``open_incoming`` and ``open_outgoing`` (LIB-ILL-04)."""
-    incoming = db.scalar(
-        sa.select(sa.func.count()).select_from(IllRequest).where(
-            IllRequest.partner_id == partner_id, IllRequest.status.in_(("sent", "received", "on_loan"))
-        )
-    )
-    outgoing = db.scalar(
-        sa.select(sa.func.count()).select_from(IllOutgoing).where(
-            IllOutgoing.partner_id == partner_id, IllOutgoing.status.in_(("requested", "shipped"))
-        )
-    )
-    return incoming or 0, outgoing or 0
+    return open_incoming_count(db, partner_id), open_outgoing_count(db, partner_id)
 
 
 def to_out(db: Session, partner: IllPartner) -> PartnerOut:

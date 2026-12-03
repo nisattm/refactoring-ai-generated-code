@@ -17,12 +17,8 @@ from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_
 from lms.core.money import format_amount
 from lms.core.text import normalize
 from lms.events import queries
-from lms.events.lifecycle import (
-    active_registrations,
-    cancel_event,
-    event_label,
-    promote_waiting,
-)
+from lms.events.errors import rule_violation as _error
+from lms.events.lifecycle import cancel_event, event_label, promote_waiting
 from lms.events.models import Event, EventSeries
 from lms.events.rules import (
     MAX_DURATION_MINUTES,
@@ -36,10 +32,6 @@ from lms.rooms.queries import active_bookings_of_room
 from lms.rooms.schemas import format_time, minutes_of
 from lms.staff.models import StaffProfile
 from lms.staff.schedule import load_schedule
-
-
-def _error(code: str, message: str, **details: Any) -> Conflict:
-    return Conflict(message, code=code, details=details)
 
 
 def get_event_or_404(db: Session, event_id: int) -> Event:
@@ -254,6 +246,22 @@ def create_event(
 # --- update, publish, cancel -----------------------------------------------------------------------------
 
 
+_UPDATABLE_FIELDS = ("title", "description", "room_id", "date", "start_time", "end_time", "capacity", "fee", "staff_id")
+_SCHEDULE_FIELDS = ("date", "start_time", "end_time", "room_id")  # a change notifies the registered members
+
+
+def _notify_changed(db: Session, now: datetime.datetime, event: Event) -> None:
+    for reg in queries.active_registrations(db, event.id):
+        notify_event(
+            db,
+            now,
+            reg.member_id,
+            "event_changed",
+            f"The event {event_label(event)} was changed.",
+            event_id=event.id,
+        )
+
+
 def _require_open(event: Event, now: datetime.datetime) -> None:
     if not (event.status == "draft" or event.is_upcoming(now)):
         raise _error("INVALID_EVENT_STATUS", "The event cannot be changed in its status", status=event.status)
@@ -268,10 +276,7 @@ def update_event(
     fields: dict[str, Any],
 ) -> Event:
     """LIB-EVT-04 to LIB-EVT-07."""
-    new = {
-        name: fields.get(name, getattr(event, name))
-        for name in ("title", "description", "room_id", "date", "start_time", "end_time", "capacity", "fee", "staff_id")
-    }
+    new = {name: fields.get(name, getattr(event, name)) for name in _UPDATABLE_FIELDS}
     problems, room, staff = shape_problems(
         db,
         branch_id=event.branch_id,
@@ -319,16 +324,8 @@ def update_event(
         record(
             db, at=now, event="event_updated", actor_user_id=actor.id, entity_type="event", entity_id=event.id, details=diff
         )
-    if event.status == "published" and any(k in diff for k in ("date", "start_time", "end_time", "room_id")):
-        for reg in active_registrations(db, event.id):
-            notify_event(
-                db,
-                now,
-                reg.member_id,
-                "event_changed",
-                f"The event {event_label(event)} was changed.",
-                event_id=event.id,
-            )
+    if event.status == "published" and any(k in diff for k in _SCHEDULE_FIELDS):
+        _notify_changed(db, now, event)
     if event.capacity > old_capacity:
         db.flush()
         promote_waiting(db, now, actor, event)
@@ -491,5 +488,3 @@ def list_events(
     if not needle:
         return stmt
     return [e for e in db.scalars(stmt) if needle in normalize(e.title)]
-
-

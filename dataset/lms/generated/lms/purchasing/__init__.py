@@ -1,1 +1,1 @@
-"""Module placeholder; implemented in a later step."""
+"""Module 12: purchasing (suppliers, purchase orders and receiving)."""

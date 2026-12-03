@@ -33,6 +33,11 @@ class Card(Base):
         """``"LC"`` followed by the id padded to 8 digits, so numbers are given in order."""
         return f"LC{self.id:08d}"
 
+    def end(self, status: str, on: datetime.date) -> None:
+        """Leave the ``active`` state with the given end status (``expired``, ``revoked``, ``lost``, ...)."""
+        self.status = status
+        self.ended_on = on
+
 
 class AccessSettings(Base):
     __tablename__ = "access_settings"
@@ -77,6 +82,11 @@ class Visit(Base):
         if self.left_at is None:
             return None
         return int((self.left_at - self.entered_at).total_seconds() // 60)
+
+    def close(self, at: datetime.datetime, closed_by: str) -> None:
+        """End the visit at ``at``; ``closed_by`` is ``exit``, ``staff`` or ``closing``."""
+        self.left_at = at
+        self.closed_by = closed_by
 
 
 class AccessBan(Base):

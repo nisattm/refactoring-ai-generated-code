@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Container
-from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.auth.models import User
-from lms.core.errors import Conflict, NotFound
+from lms.core.errors import NotFound
 from lms.core.money import format_amount
 from lms.events import queries
+from lms.events.errors import rule_violation as _error
 from lms.events.lifecycle import issue_fee, mark_cancelled, promote_waiting, waive_fee
 from lms.events.models import Event, EventRegistration
 from lms.events.rules import (
@@ -25,13 +25,9 @@ from lms.events.rules import (
     WAIVE_TIMELY,
 )
 from lms.events.schemas import RegistrationOut, registration_out
-from lms.programs import entries as program_entries
 from lms.fines import service as fines
 from lms.members.models import Member
-
-
-def _error(code: str, message: str, **details: Any) -> Conflict:
-    return Conflict(message, code=code, details=details)
+from lms.programs import entries as program_entries
 
 
 def get_registration_or_404(db: Session, registration_id: int) -> EventRegistration:
@@ -96,13 +92,7 @@ def register(
         raise _error("REGISTRATION_CLOSED", "Registration closes 1 hour before the start")
     _check_member(db, now, holidays, event, member)
 
-    if db.scalar(
-        sa.select(EventRegistration.id).where(
-            EventRegistration.event_id == event.id,
-            EventRegistration.member_id == member.id,
-            EventRegistration.status.in_(("registered", "waitlisted")),
-        )
-    ):
+    if queries.has_active_registration(db, event.id, member.id):
         raise _error("ALREADY_REGISTERED", "The member is already registered for this event")
     upcoming = queries.active_upcoming_registrations(db, member.id, now)
     clashing = sorted(

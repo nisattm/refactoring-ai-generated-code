@@ -5,6 +5,7 @@ Imports only models, schemas and the audit log, so that the other modules can us
 from __future__ import annotations
 
 import datetime
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -36,11 +37,7 @@ def audience_members(db: Session, announcement: Announcement) -> list[Member]:
 
 
 def live_stmt(now: datetime.datetime) -> sa.Select[tuple[Announcement]]:
-    return sa.select(Announcement).where(
-        Announcement.status == "published",
-        Announcement.publish_at <= now,
-        sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
-    )
+    return sa.select(Announcement).where(Announcement.live_clause(now))
 
 
 def live_for_member(db: Session, now: datetime.datetime, member: Member) -> list[Announcement]:
@@ -51,6 +48,28 @@ def live_for_member(db: Session, now: datetime.datetime, member: Member) -> list
 
 def read_ids(db: Session, member_id: int) -> set[int]:
     return set(db.scalars(sa.select(ReadMark.announcement_id).where(ReadMark.member_id == member_id)))
+
+
+# --- threads: shared queries --------------------------------------------------------------------
+
+
+def open_thread_count(db: Session, member_id: int) -> int:
+    """The number of threads of the member that are not ``closed``."""
+    return (
+        db.scalar(
+            sa.select(sa.func.count()).select_from(Thread).where(Thread.member_id == member_id, Thread.status != "closed")
+        )
+        or 0
+    )
+
+
+def unread_conditions(staff: bool) -> list[Any]:
+    """Messages of the other side that were not read yet; internal notes never count."""
+    return [
+        Message.author == ("member" if staff else "staff"),
+        Message.internal.is_(False),
+        Message.read_at.is_(None),
+    ]
 
 
 # --- hooks --------------------------------------------------------------------------------------
@@ -64,7 +83,7 @@ def branch_has_open_items(db: Session, branch_id: int, now: datetime.datetime) -
     announcement = sa.select(Announcement.id).where(
         Announcement.branch_id == branch_id,
         Announcement.status == "published",
-        sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
+        Announcement.unexpired_clause(now),
     )
     return db.scalar(announcement.limit(1)) is not None
 
@@ -108,20 +127,14 @@ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> Messa
     if member is not None:
         seen = read_ids(db, member_id)
         unread_announcements = sum(1 for a in live_for_member(db, now, member) if a.id not in seen)
-    open_threads = db.scalar(
-        sa.select(sa.func.count()).select_from(Thread).where(Thread.member_id == member_id, Thread.status != "closed")
-    )
     unread_replies = db.scalar(
         sa.select(sa.func.count())
         .select_from(Message)
         .join(Thread, Thread.id == Message.thread_id)
-        .where(
-            Thread.member_id == member_id,
-            Message.author == "staff",
-            Message.internal.is_(False),
-            Message.read_at.is_(None),
-        )
+        .where(Thread.member_id == member_id, *unread_conditions(staff=False))
     )
     return MessagesSummaryOut(
-        unread_announcements=unread_announcements, open_threads=open_threads or 0, unread_replies=unread_replies or 0
+        unread_announcements=unread_announcements,
+        open_threads=open_thread_count(db, member_id),
+        unread_replies=unread_replies or 0,
     )

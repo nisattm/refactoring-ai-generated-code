@@ -13,6 +13,7 @@ from lms.auth.models import User
 from lms.branches.service import require_active_branch
 from lms.core.errors import Conflict, NotFound
 from lms.notifications.service import notify_printing
+from lms.printing.checks import require_printer_not_retired
 from lms.printing.models import Printer, PrintJob
 from lms.printing.rules import LOW_PAPER, MAX_PAPER
 from lms.printing.usage import cancel_job
@@ -81,8 +82,8 @@ def _cancel_reason(printer: Printer, job: PrintJob) -> str | None:
 
 def update_printer(db: Session, now: datetime.datetime, actor: User, printer: Printer, fields: dict[str, Any]) -> Printer:
     """LIB-PRT-03, LIB-PRT-04."""
-    if printer.status == "retired" and fields:
-        raise Conflict("The printer is retired", code="PRINTER_RETIRED")
+    if fields:
+        require_printer_not_retired(printer)
     old = _snapshot(printer)
     for name, value in fields.items():
         setattr(printer, name, value)
@@ -97,6 +98,12 @@ def update_printer(db: Session, now: datetime.datetime, actor: User, printer: Pr
             entity_id=printer.id,
             details=diff,
         )
+    _cancel_unprintable_jobs(db, now, actor, printer)
+    return printer
+
+
+def _cancel_unprintable_jobs(db: Session, now: datetime.datetime, actor: User, printer: Printer) -> None:
+    """LIB-PRT-04: queued jobs the printer can no longer print are cancelled and their members notified."""
     queued = db.scalars(
         sa.select(PrintJob).where(PrintJob.printer_id == printer.id, PrintJob.status == "queued").order_by(PrintJob.id)
     )
@@ -113,13 +120,11 @@ def update_printer(db: Session, now: datetime.datetime, actor: User, printer: Pr
             f'Your print job "{job.title}" was cancelled: {reason}.',
             print_job_id=job.id,
         )
-    return printer
 
 
 def refill(db: Session, now: datetime.datetime, actor: User, printer: Printer, sheets: int) -> Printer:
     """LIB-PRT-05."""
-    if printer.status == "retired":
-        raise Conflict("The printer is retired", code="PRINTER_RETIRED")
+    require_printer_not_retired(printer)
     if printer.paper_left + sheets > MAX_PAPER:
         raise Conflict(
             "The printer cannot hold that much paper",

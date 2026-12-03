@@ -6,6 +6,8 @@ import datetime
 from decimal import Decimal
 from typing import Literal
 
+from lms.core.clock import LOCAL_TZ
+
 OFFER_LIMIT = 3
 EXPECTED_DAYS = 14
 KEEP_DAYS = 180
@@ -31,6 +33,11 @@ def level_of(value: Decimal) -> Level:
     if value >= BRONZE:
         return "bronze"
     return "none"
+
+
+def day_start(day: datetime.date) -> datetime.datetime:
+    """The first instant of a local day."""
+    return datetime.datetime.combine(day, datetime.time.min, LOCAL_TZ)
 
 
 def keep_until(acquired_on: datetime.date) -> datetime.date:
