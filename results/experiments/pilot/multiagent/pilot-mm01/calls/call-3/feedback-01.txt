@@ -1,0 +1,6 @@
+These feedback tests passed before your changes and fail now:
+- T-API-03-a, T-BR-03-a, T-BR-04-a, T-BR-05-a, T-BR-06-a, T-BR-07-a, T-BR-07-c, T-BR-09-a, T-CAT-07-a, T-CAT-07-c, T-CAT-09-a, T-CAT-10-a, T-CAT-11-a, T-COM-11-a, T-COM-13-a
+  ValueError: Unknown format code 'f' for object of type 'str'
+  at lms/catalog/service.py:348
+127 more failing feedback tests are not shown.
+
