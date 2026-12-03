@@ -4,24 +4,24 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Path, Query, Request
+from fastapi import APIRouter, Query, Request
 
+from lms.api.common import PathId, app_settings, request_now
 from lms.auth.deps import StaffOnly
 from lms.branches import transfers as service
 from lms.branches.schemas import ReceivedOut, TransferCreateIn, TransferOut, transfer_out
-from lms.core.clock import local_now
 from lms.core.db import SessionDep
 from lms.core.pagination import Page, PageDep, paginate
 
 router = APIRouter(prefix="/transfers", tags=["transfers"])
 
-TransferId = Annotated[int, Path(ge=1)]
+TransferId = PathId
 
 
 @router.post("", response_model=TransferOut, status_code=201)
 def create_transfer(body: TransferCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> TransferOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+    settings = app_settings(request)
+    now = request_now(request)
     transfer = service.relocate(
         db, now, staff.user, settings.holidays, copy_id=body.copy_id, to_branch_id=body.to_branch_id
     )
@@ -30,8 +30,8 @@ def create_transfer(body: TransferCreateIn, request: Request, db: SessionDep, st
 
 @router.post("/process-arrivals", response_model=ReceivedOut)
 def process_arrivals(request: Request, db: SessionDep, staff: StaffOnly) -> ReceivedOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+    settings = app_settings(request)
+    now = request_now(request)
     return ReceivedOut(received=service.process_arrivals(db, now, staff.user, settings.holidays))
 
 
