@@ -1,4 +1,4 @@
-"""Request and response schemas of module 17 (section 25)."""
+"""Request and response schemas of digital resources (section 25)."""
 
 from __future__ import annotations
 
@@ -6,12 +6,13 @@ import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, Field, StrictBool, StrictInt, field_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, StrictBool, StrictInt
 
 from lms.core.money import Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime, parse_date
 from lms.digital.models import DigitalHold, DigitalLicense, DigitalLoan, DigitalResource, DigitalSession
+from lms.digital.rules import MAX_COST, MAX_LOAN_DAYS, MIN_COST, MIN_LOAN_DAYS
 
 ResourceKind = Literal["ebook", "database"]
 LicenseModel = Literal["perpetual", "subscription"]
@@ -23,7 +24,9 @@ Id = StrictInt
 Title = Annotated[str, Field(min_length=1, max_length=200)]
 Provider = Annotated[str, Field(min_length=1, max_length=100)]
 
-MAX_COST = Decimal("1000000.00")
+# Default of a field of a patch body that was not sent. The field type does not allow ``null``, so a sent
+# ``null`` is rejected; the default itself is never validated, and ``model_fields_set`` tells sent from not sent.
+NOT_SENT: Any = None
 
 
 def _parse_date_value(value: Any) -> datetime.date:
@@ -32,19 +35,30 @@ def _parse_date_value(value: Any) -> datetime.date:
     return parse_date(value)
 
 
-DateValue = Annotated[datetime.date, BeforeValidator(_parse_date_value)]
-
-
 def _check_loan_days(value: int | None) -> int | None:
-    if value is not None and not 1 <= value <= 21:
-        raise ValueError("loan_days must be between 1 and 21")
+    if value is not None and not MIN_LOAN_DAYS <= value <= MAX_LOAN_DAYS:
+        raise ValueError(f"loan_days must be between {MIN_LOAN_DAYS} and {MAX_LOAN_DAYS}")
     return value
 
 
 def _check_cost(value: Decimal) -> Decimal:
-    if not Decimal("0.00") <= value <= MAX_COST:
-        raise ValueError("cost must be between 0.00 and 1000000.00")
+    if not MIN_COST <= value <= MAX_COST:
+        raise ValueError(f"cost must be between {format_amount(MIN_COST)} and {format_amount(MAX_COST)}")
     return value
+
+
+DateValue = Annotated[datetime.date, BeforeValidator(_parse_date_value)]
+LoanDays = Annotated[Id | None, AfterValidator(_check_loan_days)]
+LicenseCost = Annotated[Money, AfterValidator(_check_cost)]
+
+
+def _opt(value: datetime.date | None) -> str | None:
+    """A date as ISO text, a date-time as shown in responses; ``None`` stays ``None``."""
+    if value is None:
+        return None
+    if isinstance(value, datetime.datetime):
+        return format_datetime(value)
+    return value.isoformat()
 
 
 # --- resources -------------------------------------------------------------------------------
@@ -55,27 +69,17 @@ class ResourceCreateIn(RequestModel):
     title: Title
     provider: Provider
     book_id: Id | None = None
-    loan_days: Id | None = None
-
-    @field_validator("loan_days")
-    @classmethod
-    def _loan_days(cls, value: int | None) -> int | None:
-        return _check_loan_days(value)
+    loan_days: LoanDays = None
 
 
 class ResourcePatchIn(RequestModel):
     """Any subset of the fields; ``kind`` cannot be changed (unknown field, 422)."""
 
-    title: Title = None  # type: ignore[assignment]
-    provider: Provider = None  # type: ignore[assignment]
+    title: Title = NOT_SENT
+    provider: Provider = NOT_SENT
     book_id: Id | None = None
-    loan_days: Id | None = None
-    is_active: StrictBool = None  # type: ignore[assignment]
-
-    @field_validator("loan_days")
-    @classmethod
-    def _loan_days(cls, value: int | None) -> int | None:
-        return _check_loan_days(value)
+    loan_days: LoanDays = None
+    is_active: StrictBool = NOT_SENT
 
 
 class ResourceOut(BaseModel):
@@ -130,35 +134,20 @@ class LicenseCreateIn(RequestModel):
     copies: Id
     starts_on: DateValue
     ends_on: DateValue | None = None
-    cost: Money
+    cost: LicenseCost
     order_id: Id | None = None
-
-    @field_validator("cost")
-    @classmethod
-    def _cost(cls, value: Decimal) -> Decimal:
-        return _check_cost(value)
 
 
 class LicensePatchIn(RequestModel):
-    copies: Id = None  # type: ignore[assignment]
-    cost: Money = None  # type: ignore[assignment]
+    copies: Id = NOT_SENT
+    cost: LicenseCost = NOT_SENT
     ends_on: DateValue | None = None
-
-    @field_validator("cost")
-    @classmethod
-    def _cost(cls, value: Decimal) -> Decimal:
-        return _check_cost(value)
 
 
 class LicenseRenewIn(RequestModel):
     ends_on: DateValue
-    cost: Money
+    cost: LicenseCost
     order_id: Id | None = None
-
-    @field_validator("cost")
-    @classmethod
-    def _cost(cls, value: Decimal) -> Decimal:
-        return _check_cost(value)
 
 
 class LicenseOut(BaseModel):
@@ -178,27 +167,23 @@ class ExpiringLicenseOut(LicenseOut):
     resource_title: str
 
 
-def _license_fields(lic: DigitalLicense, today: datetime.date) -> dict[str, Any]:
-    return {
-        "id": lic.id,
-        "resource_id": lic.resource_id,
-        "model": lic.model,
-        "copies": lic.copies,
-        "starts_on": lic.starts_on.isoformat(),
-        "ends_on": lic.ends_on.isoformat() if lic.ends_on is not None else None,
-        "cost": format_amount(lic.cost),
-        "order_id": lic.order_id,
-        "cancelled_on": lic.cancelled_on.isoformat() if lic.cancelled_on is not None else None,
-        "status": lic.status_on(today),
-    }
-
-
 def license_out(lic: DigitalLicense, today: datetime.date) -> LicenseOut:
-    return LicenseOut(**_license_fields(lic, today))
+    return LicenseOut(
+        id=lic.id,
+        resource_id=lic.resource_id,
+        model=lic.model,
+        copies=lic.copies,
+        starts_on=lic.starts_on.isoformat(),
+        ends_on=_opt(lic.ends_on),
+        cost=format_amount(lic.cost),
+        order_id=lic.order_id,
+        cancelled_on=_opt(lic.cancelled_on),
+        status=lic.status_on(today),
+    )
 
 
 def expiring_license_out(lic: DigitalLicense, today: datetime.date, resource_title: str) -> ExpiringLicenseOut:
-    return ExpiringLicenseOut(**_license_fields(lic, today), resource_title=resource_title)
+    return ExpiringLicenseOut(**license_out(lic, today).model_dump(), resource_title=resource_title)
 
 
 # --- loans, holds, sessions ------------------------------------------------------------------
@@ -222,10 +207,6 @@ class LoanOut(BaseModel):
     renewed_at: str | None
     status: str
     ended_at: str | None
-
-
-def _opt(value: datetime.datetime | None) -> str | None:
-    return format_datetime(value) if value is not None else None
 
 
 def loan_out(loan: DigitalLoan, now: datetime.datetime) -> LoanOut:
