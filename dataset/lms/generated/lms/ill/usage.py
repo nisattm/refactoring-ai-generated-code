@@ -45,12 +45,7 @@ def ill_activity(db: Session, first: datetime.date, last: datetime.date) -> list
         c = counts[request.partner_id]
         if in_range(request.received_on):
             c["received"] += 1
-        if (
-            in_range(request.returned_on)
-            and request.due_on is not None
-            and request.returned_on is not None
-            and request.returned_on > request.due_on
-        ):
+        if in_range(request.returned_on) and request.due_on is not None and request.returned_on > request.due_on:
             c["late_returns"] += 1
     for outgoing in db.scalars(sa.select(IllOutgoing)):
         c = counts[outgoing.partner_id]
