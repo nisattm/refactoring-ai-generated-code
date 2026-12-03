@@ -7,6 +7,7 @@ from pathlib import Path
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from sqlalchemy import Engine
 from sqlalchemy.orm import sessionmaker
 
 from lms.api import (
@@ -42,15 +43,52 @@ from lms.api import (
     transfers,
     users,
 )
+from lms.api.common import today_of
 from lms.api.errors import register_error_handlers
 from lms.auth.bootstrap import ensure_bootstrap_admin
-from lms.core.clock import today
 from lms.core.db import create_schema, get_engine
 from lms.core.settings import Settings
 
+APP_TITLE = "Library Management System"
+APP_VERSION = "0.21"
 API_PREFIX = "/api/v1"
 WEB_DIR = Path(__file__).resolve().parents[2] / "web"
 UI_PREFIX = "/ui"
+
+# The order decides route matching (for example ``/members/me`` must come before ``/members/{id}``).
+ROUTERS = (
+    calendar.router,
+    auth.router,
+    users.router,
+    branches.router,
+    members.router,
+    catalog.router,
+    loans.router,
+    reservations.router,
+    fines.router,
+    transfers.router,
+    notifications.router,
+    search.router,
+    reports.router,
+    purchasing.router,
+    audit.router,
+    dataexchange.router,
+    rooms.router,
+    equipment.router,
+    digital.router,
+    ill.router,
+    staff.router,
+    events.router,
+    courses.router,
+    donations.router,
+    preservation.router,
+    inventory.router,
+    suggestions.router,
+    programs.router,
+    messaging.router,
+    access.router,
+    printing.router,
+)
 
 
 class HealthOut(BaseModel):
@@ -58,58 +96,47 @@ class HealthOut(BaseModel):
     today: str
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
-    settings = settings if settings is not None else Settings()
+health_router = APIRouter(tags=["health"])
 
+
+@health_router.get("/health", response_model=HealthOut)
+def health(request: Request) -> HealthOut:
+    return HealthOut(status="ok", today=today_of(request).isoformat())
+
+
+def _prepare_database(settings: Settings) -> tuple[Engine, sessionmaker]:
+    """Engine, schema, session factory and the bootstrap administrator."""
     engine = get_engine(settings)
     create_schema(engine)
     session_factory = sessionmaker(engine, expire_on_commit=False)
     with session_factory.begin() as session:
         ensure_bootstrap_admin(session, settings)
+    return engine, session_factory
 
-    app = FastAPI(title="Library Management System", version="0.21", docs_url=None, redoc_url=None)
+
+def _build_api_router() -> APIRouter:
+    api = APIRouter(prefix=API_PREFIX)
+    for router in ROUTERS:
+        api.include_router(router)
+    return api
+
+
+def _mount_ui(app: FastAPI) -> None:
+    if WEB_DIR.is_dir():  # LIB-UI-GEN-02: the web interface is optional
+        app.mount(UI_PREFIX, StaticFiles(directory=WEB_DIR, html=True), name="ui")
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings if settings is not None else Settings()
+    engine, session_factory = _prepare_database(settings)
+
+    app = FastAPI(title=APP_TITLE, version=APP_VERSION, docs_url=None, redoc_url=None)
     app.state.settings = settings
     app.state.engine = engine
     app.state.session_factory = session_factory
     register_error_handlers(app)
 
-    @app.get("/health", response_model=HealthOut, tags=["health"])
-    def health(request: Request) -> HealthOut:
-        return HealthOut(status="ok", today=today(request.app.state.settings.clock).isoformat())
-
-    api = APIRouter(prefix=API_PREFIX)
-    api.include_router(calendar.router)
-    api.include_router(auth.router)
-    api.include_router(users.router)
-    api.include_router(branches.router)
-    api.include_router(members.router)
-    api.include_router(catalog.router)
-    api.include_router(loans.router)
-    api.include_router(reservations.router)
-    api.include_router(fines.router)
-    api.include_router(transfers.router)
-    api.include_router(notifications.router)
-    api.include_router(search.router)
-    api.include_router(reports.router)
-    api.include_router(purchasing.router)
-    api.include_router(audit.router)
-    api.include_router(dataexchange.router)
-    api.include_router(rooms.router)
-    api.include_router(equipment.router)
-    api.include_router(digital.router)
-    api.include_router(ill.router)
-    api.include_router(staff.router)
-    api.include_router(events.router)
-    api.include_router(courses.router)
-    api.include_router(donations.router)
-    api.include_router(preservation.router)
-    api.include_router(inventory.router)
-    api.include_router(suggestions.router)
-    api.include_router(programs.router)
-    api.include_router(messaging.router)
-    api.include_router(access.router)
-    api.include_router(printing.router)
-    app.include_router(api)
-    if WEB_DIR.is_dir():  # LIB-UI-GEN-02: the web interface is optional
-        app.mount(UI_PREFIX, StaticFiles(directory=WEB_DIR, html=True), name="ui")
+    app.include_router(health_router)
+    app.include_router(_build_api_router())
+    _mount_ui(app)
     return app
