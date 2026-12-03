@@ -1,21 +1,23 @@
-"""Request and response schemas of module 24 (section 32)."""
+"""Request and response schemas of inventory counts."""
 
 from __future__ import annotations
 
+import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, Field, StrictInt, field_validator
 
 from lms.core.schemas import RequestModel
+from lms.core.timeutil import format_datetime
+from lms.inventory import rules
 
-CountStatus = Literal["open", "closed", "applied", "cancelled"]
-ScanResult = Literal[
-    "unknown", "duplicate", "expected", "found_lost", "withdrawn", "wrong_branch", "unexpected_status", "out_of_scope"
-]
-Outcome = Literal["found", "missing", "moved"]
+CountStatus = Literal[*rules.COUNT_STATUSES]
+ScanResult = Literal[*rules.SCAN_RESULTS]
+Outcome = Literal[*rules.OUTCOMES]
 
-MIN_YEAR = 2000
-MAX_YEAR = 2100
+# The range of the year of the inventory report; defined in ``rules`` and importable from here.
+MIN_YEAR = rules.MIN_YEAR
+MAX_YEAR = rules.MAX_YEAR
 
 
 class CountIn(RequestModel):
@@ -41,6 +43,11 @@ class SummaryOut(BaseModel):
 
 
 class ProblemsOut(BaseModel):
+    """One counter for each problem scan result.
+
+    The fields must be exactly ``rules.PROBLEM_RESULTS``, in that order; this is checked when the module is
+    imported."""
+
     unknown: int
     duplicate: int
     found_lost: int
@@ -48,6 +55,10 @@ class ProblemsOut(BaseModel):
     wrong_branch: int
     unexpected_status: int
     out_of_scope: int
+
+
+if tuple(ProblemsOut.model_fields) != rules.PROBLEM_RESULTS:
+    raise RuntimeError("ProblemsOut must have one field for each of rules.PROBLEM_RESULTS")
 
 
 class ProgressOut(BaseModel):
@@ -77,6 +88,8 @@ class CountDetailOut(CountOut):
 
 
 class ScanOut(BaseModel):
+    """A scan; it can be built from the model with ``from_attributes`` (the time is formatted here)."""
+
     id: int
     count_id: int
     barcode: str
@@ -84,6 +97,11 @@ class ScanOut(BaseModel):
     result: str
     scanned_at: str
     scanned_by: int
+
+    @field_validator("scanned_at", mode="before")
+    @classmethod
+    def _format_scanned_at(cls, value: object) -> object:
+        return format_datetime(value) if isinstance(value, datetime.datetime) else value
 
 
 class AddedScanOut(BaseModel):
