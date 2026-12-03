@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+import datetime
 from decimal import Decimal
 from typing import Annotated
 
-from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from lms.catalog.schemas import check_barcode
 from lms.core.money import Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime
+
+# The only dependency on the members schemas: a supplier's email and phone follow the members' rules.
 from lms.members.schemas import check_email, check_phone
-from lms.purchasing.models import PurchaseOrder, PurchaseOrderLine, Supplier
+from lms.purchasing.models import PurchaseOrder, PurchaseOrderLine, Supplier, order_total
 
 MAX_LINES = 50
 MIN_UNIT_PRICE = Decimal("0.01")
@@ -21,10 +24,26 @@ MAX_UNIT_PRICE = Decimal("100000.00")
 SupplierName = Annotated[str, Field(min_length=1, max_length=200)]
 
 
+def _check_unit_price(value: Decimal) -> Decimal:
+    if not MIN_UNIT_PRICE <= value <= MAX_UNIT_PRICE:
+        raise ValueError("unit_price must be between 0.01 and 100000.00")
+    return value
+
+
+UnitPrice = Annotated[Money, AfterValidator(_check_unit_price)]
+
+
+def _format_optional_date(value: datetime.date | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
 class _SupplierChecks:
+    """Validators of ``email`` and ``phone``; both may be ``null``."""
+
     @field_validator("email", check_fields=False)
     @classmethod
     def _email(cls, value: str | None) -> str | None:
+        # ``check_email`` does not accept ``None``; ``check_phone`` does.
         return None if value is None else check_email(value)
 
     @field_validator("phone", check_fields=False)
@@ -42,10 +61,12 @@ class SupplierCreateIn(_SupplierChecks, RequestModel):
 class SupplierPatchIn(_SupplierChecks, RequestModel):
     """Any subset of the fields. ``email`` and ``phone`` may be ``null``; the others may not."""
 
-    name: SupplierName = None  # type: ignore[assignment]
+    # An absent field keeps its default (``None``, not validated); an explicit ``null`` fails the
+    # non-nullable type. The service only looks at the fields that were sent.
+    name: SupplierName = Field(default=None)
     email: str | None = None
     phone: str | None = None
-    is_active: StrictBool = None  # type: ignore[assignment]
+    is_active: StrictBool = Field(default=None)
 
 
 class SupplierOut(BaseModel):
@@ -55,11 +76,15 @@ class SupplierOut(BaseModel):
     phone: str | None
     is_active: bool
 
+    @classmethod
+    def from_supplier(cls, supplier: Supplier) -> SupplierOut:
+        return cls(
+            id=supplier.id, name=supplier.name, email=supplier.email, phone=supplier.phone, is_active=supplier.is_active
+        )
+
 
 def supplier_out(supplier: Supplier) -> SupplierOut:
-    return SupplierOut(
-        id=supplier.id, name=supplier.name, email=supplier.email, phone=supplier.phone, is_active=supplier.is_active
-    )
+    return SupplierOut.from_supplier(supplier)
 
 
 # --- orders -------------------------------------------------------------------
@@ -68,14 +93,7 @@ def supplier_out(supplier: Supplier) -> SupplierOut:
 class LineIn(RequestModel):
     book_id: StrictInt
     quantity: Annotated[StrictInt, Field(ge=1, le=100)]
-    unit_price: Money
-
-    @field_validator("unit_price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        if not MIN_UNIT_PRICE <= value <= MAX_UNIT_PRICE:
-            raise ValueError("unit_price must be between 0.01 and 100000.00")
-        return value
+    unit_price: UnitPrice
 
 
 def _distinct_books(lines: list[LineIn]) -> list[LineIn]:
@@ -99,9 +117,10 @@ class OrderCreateIn(RequestModel):
 
 
 class OrderPatchIn(RequestModel):
-    supplier_id: StrictInt = None  # type: ignore[assignment]
-    branch_id: StrictInt = None  # type: ignore[assignment]
-    lines: Lines = None  # type: ignore[assignment]
+    # Absent fields keep the default ``None`` (not validated); an explicit ``null`` fails the type.
+    supplier_id: StrictInt = Field(default=None)
+    branch_id: StrictInt = Field(default=None)
+    lines: Lines = Field(default=None)
 
     @field_validator("lines")
     @classmethod
@@ -137,6 +156,16 @@ class LineOut(BaseModel):
     unit_price: str
     received_quantity: int
 
+    @classmethod
+    def from_line(cls, line: PurchaseOrderLine) -> LineOut:
+        return cls(
+            id=line.id,
+            book_id=line.book_id,
+            quantity=line.quantity,
+            unit_price=format_amount(line.unit_price),
+            received_quantity=line.received_quantity,
+        )
+
 
 class OrderOut(BaseModel):
     id: int
@@ -148,30 +177,39 @@ class OrderOut(BaseModel):
     created_at: str
     ordered_on: str | None
     total: str
-    suggestion_ids: list[int] = []
+    suggestion_ids: list[int] = Field(default_factory=list)
+
+    @classmethod
+    def from_order(
+        cls,
+        order: PurchaseOrder,
+        lines: list[PurchaseOrderLine],
+        suggestion_ids: list[int] | None = None,
+        total: Decimal | None = None,
+    ) -> OrderOut:
+        """``total`` is computed by the caller; it is derived from ``lines`` when omitted."""
+        return cls(
+            id=order.id,
+            supplier_id=order.supplier_id,
+            branch_id=order.branch_id,
+            status=order.status,
+            lines=[LineOut.from_line(line) for line in lines],
+            created_by=order.created_by,
+            created_at=format_datetime(order.created_at),
+            ordered_on=_format_optional_date(order.ordered_on),
+            total=format_amount(order_total(lines) if total is None else total),
+            suggestion_ids=suggestion_ids or [],
+        )
 
 
 def line_out(line: PurchaseOrderLine) -> LineOut:
-    return LineOut(
-        id=line.id,
-        book_id=line.book_id,
-        quantity=line.quantity,
-        unit_price=format_amount(line.unit_price),
-        received_quantity=line.received_quantity,
-    )
+    return LineOut.from_line(line)
 
 
-def order_out(order: PurchaseOrder, lines: list[PurchaseOrderLine], suggestion_ids: list[int] | None = None) -> OrderOut:
-    total = sum((line.quantity * line.unit_price for line in lines), Decimal("0"))
-    return OrderOut(
-        id=order.id,
-        supplier_id=order.supplier_id,
-        branch_id=order.branch_id,
-        status=order.status,
-        lines=[line_out(line) for line in lines],
-        created_by=order.created_by,
-        created_at=format_datetime(order.created_at),
-        ordered_on=order.ordered_on.isoformat() if order.ordered_on is not None else None,
-        total=format_amount(total),
-        suggestion_ids=suggestion_ids or [],
-    )
+def order_out(
+    order: PurchaseOrder,
+    lines: list[PurchaseOrderLine],
+    suggestion_ids: list[int] | None = None,
+    total: Decimal | None = None,
+) -> OrderOut:
+    return OrderOut.from_order(order, lines, suggestion_ids, total)
