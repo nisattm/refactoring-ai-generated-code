@@ -1,20 +1,46 @@
-"""Request and response schemas of module 29 (section 37)."""
+"""Request and response schemas of printing."""
 
 from __future__ import annotations
 
+import datetime
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, TypeVar
 
 from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator
 
 from lms.core.money import ZERO, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime
-from lms.printing.models import Printer, PrintJob, PrintPack
-from lms.printing.rules import MAX_PAPER
+from lms.printing.models import (
+    JOB_CANCELLED,
+    JOB_EXPIRED,
+    JOB_FAILED,
+    JOB_PRINTED,
+    JOB_QUEUED,
+    PRINTER_ACTIVE,
+    PRINTER_OUT_OF_SERVICE,
+    PRINTER_RETIRED,
+    Printer,
+    PrintJob,
+    PrintPack,
+)
+from lms.printing.rules import (
+    MAX_COPIES,
+    MAX_PAGES,
+    MAX_PAPER,
+    MIN_COPIES,
+    MIN_PAGES,
+    MIN_REFILL_SHEETS,
+    PRINTER_CODE_PATTERN,
+    REASON_MAX_LENGTH,
+    REASON_MIN_LENGTH,
+    TITLE_MAX_LENGTH,
+)
 
-PrinterStatus = Literal["active", "out_of_service", "retired"]
-JobStatus = Literal["queued", "printed", "cancelled", "expired", "failed"]
+PrinterStatus = Literal[PRINTER_ACTIVE, PRINTER_OUT_OF_SERVICE, PRINTER_RETIRED]
+JobStatus = Literal[JOB_QUEUED, JOB_PRINTED, JOB_CANCELLED, JOB_EXPIRED, JOB_FAILED]
+
+_Out = TypeVar("_Out", bound=BaseModel)
 
 
 # --- requests --------------------------------------------------------------------------------
@@ -30,18 +56,18 @@ class PrinterCreateIn(RequestModel):
     @field_validator("code")
     @classmethod
     def _code(cls, value: str) -> str:
-        if len(value) != 6 or not value.startswith("PR-") or not value[3:].isascii() or not value[3:].isdigit():
+        if PRINTER_CODE_PATTERN.fullmatch(value) is None:
             raise ValueError('code must be "PR-" followed by 3 digits')
         return value
 
 
 class PrinterPatchIn(RequestModel):
-    """Any subset of the fields; ``null`` is not accepted for any of them (LIB-PRT-03)."""
+    """Any subset of the fields; an explicit ``null`` is not accepted for any of them."""
 
-    name: Annotated[str, Field(min_length=1, max_length=200)] = None  # type: ignore[assignment]
-    color: StrictBool = None  # type: ignore[assignment]
-    duplex: StrictBool = None  # type: ignore[assignment]
-    status: PrinterStatus = None  # type: ignore[assignment]
+    name: Annotated[str, Field(min_length=1, max_length=200)] | None = None
+    color: StrictBool | None = None
+    duplex: StrictBool | None = None
+    status: PrinterStatus | None = None
 
     @field_validator("name", "color", "duplex", "status", mode="before")
     @classmethod
@@ -52,21 +78,21 @@ class PrinterPatchIn(RequestModel):
 
 
 class RefillIn(RequestModel):
-    sheets: Annotated[StrictInt, Field(ge=1, le=MAX_PAPER)]
+    sheets: Annotated[StrictInt, Field(ge=MIN_REFILL_SHEETS, le=MAX_PAPER)]
 
 
 class PrintJobIn(RequestModel):
     member_id: StrictInt | None = None
     printer_id: StrictInt
-    title: Annotated[str, Field(min_length=1, max_length=100)]
-    pages: Annotated[StrictInt, Field(ge=1, le=500)]
-    copies: Annotated[StrictInt, Field(ge=1, le=20)] = 1
+    title: Annotated[str, Field(min_length=1, max_length=TITLE_MAX_LENGTH)]
+    pages: Annotated[StrictInt, Field(ge=MIN_PAGES, le=MAX_PAGES)]
+    copies: Annotated[StrictInt, Field(ge=MIN_COPIES, le=MAX_COPIES)] = 1
     color: StrictBool = False
     duplex: StrictBool = False
 
 
 class FailIn(RequestModel):
-    reason: Annotated[str, Field(min_length=5, max_length=200)]
+    reason: Annotated[str, Field(min_length=REASON_MIN_LENGTH, max_length=REASON_MAX_LENGTH)]
 
 
 class ReleaseByCardIn(RequestModel):
@@ -75,6 +101,16 @@ class ReleaseByCardIn(RequestModel):
 
 
 # --- responses -------------------------------------------------------------------------------
+
+
+def _from_attributes(model: type[_Out], source: object, **overrides: Any) -> _Out:
+    """``model`` filled from the attributes of ``source`` with the same names; ``overrides`` replace or add fields."""
+    values = {name: getattr(source, name) for name in model.model_fields if name not in overrides}
+    return model.model_validate({**values, **overrides})
+
+
+def _datetime_or_none(value: datetime.datetime | None) -> str | None:
+    return format_datetime(value) if value is not None else None
 
 
 class PrinterOut(BaseModel):
@@ -90,17 +126,7 @@ class PrinterOut(BaseModel):
 
 
 def printer_out(printer: Printer) -> PrinterOut:
-    return PrinterOut(
-        id=printer.id,
-        branch_id=printer.branch_id,
-        code=printer.code,
-        name=printer.name,
-        color=printer.color,
-        duplex=printer.duplex,
-        paper_left=printer.paper_left,
-        status=printer.status,
-        low_paper=printer.low_paper,
-    )
+    return PrinterOut.model_validate(printer, from_attributes=True)
 
 
 class JobPrinterOut(BaseModel):
@@ -132,26 +158,13 @@ class PrintJobOut(BaseModel):
 
 
 def job_out(job: PrintJob, printer: Printer, amount: Decimal = ZERO) -> PrintJobOut:
-    return PrintJobOut(
-        id=job.id,
-        member_id=job.member_id,
-        printer_id=job.printer_id,
-        printer=JobPrinterOut(id=printer.id, code=printer.code, branch_id=printer.branch_id),
-        title=job.title,
-        pages=job.pages,
-        copies=job.copies,
-        color=job.color,
-        duplex=job.duplex,
-        status=job.status,
+    return _from_attributes(
+        PrintJobOut,
+        job,
+        printer=JobPrinterOut.model_validate(printer, from_attributes=True),
         submitted_at=format_datetime(job.submitted_at),
-        released_at=format_datetime(job.released_at) if job.released_at is not None else None,
-        sheets=job.sheets,
-        free_pages=job.free_pages,
-        pack_pages=job.pack_pages,
-        charged_pages=job.charged_pages,
-        fee_id=job.fee_id,
+        released_at=_datetime_or_none(job.released_at),
         amount=format_amount(amount),
-        failed_reason=job.failed_reason,
     )
 
 
@@ -175,14 +188,7 @@ class PackOut(BaseModel):
 
 
 def pack_out(pack: PrintPack) -> PackOut:
-    return PackOut(
-        id=pack.id,
-        member_id=pack.member_id,
-        pages=pack.pages,
-        pages_left=pack.pages_left,
-        bought_on=pack.bought_on.isoformat(),
-        fee_id=pack.fee_id,
-    )
+    return _from_attributes(PackOut, pack, bought_on=pack.bought_on.isoformat())
 
 
 class QuotaOut(BaseModel):
@@ -196,8 +202,11 @@ class QuotaOut(BaseModel):
     amount_charged: str
 
 
-class ProcessOut(BaseModel):
+class PrintingProcessOut(BaseModel):
     jobs_expired: int
+
+
+ProcessOut = PrintingProcessOut  # the name the API layer and ``jobs.py`` import
 
 
 class PrintingSummaryOut(BaseModel):
