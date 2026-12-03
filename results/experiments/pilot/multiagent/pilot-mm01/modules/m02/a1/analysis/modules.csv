@@ -1,0 +1,31 @@
+run_label,schema_version,module_no,module_name,level,status,valid,files,sloc,units,mean_cc,max_cc,share_cc_high,mean_cognitive,max_cognitive,share_cognitive_high,mi_weighted,mi_mean,smells,smells_per_ksloc,duplication_pct,duplicated_lines
+pilot-mm01-modules-m02-a1,1.0,1,Core,simple,generated,1,13,392,44,2.0000,5,0.0000,1.1429,5,0.0000,65.6758,70.1912,10,25.5102,0.0000,0
+pilot-mm01-modules-m02-a1,1.0,2,Identity and access,complex,generated,1,9,465,43,2.3023,7,0.0000,1.3333,6,0.0000,48.6906,68.4819,6,12.9032,0.0000,0
+pilot-mm01-modules-m02-a1,1.0,3,Members,complex,generated,1,5,408,22,3.1364,14,0.0455,2.0909,12,0.0000,40.7120,60.8979,4,9.8039,0.0000,0
+pilot-mm01-modules-m02-a1,1.0,4,Catalog,complex,generated,1,7,574,49,2.4490,16,0.0612,1.6531,18,0.0204,39.7565,67.8244,8,13.9373,3.0496,24
+pilot-mm01-modules-m02-a1,1.0,5,Loans and returns,complex,generated,1,4,469,32,2.5938,9,0.0000,1.7188,9,0.0000,37.3641,60.3415,9,19.1898,0.0000,0
+pilot-mm01-modules-m02-a1,1.0,6,Reservations,complex,generated,1,4,481,48,1.9583,6,0.0000,0.9792,5,0.0000,34.3418,57.9526,9,18.7110,0.0000,0
+pilot-mm01-modules-m02-a1,1.0,7,Fines and payments,complex,generated,1,4,322,21,1.7143,3,0.0000,0.7143,3,0.0000,52.1892,66.0659,4,12.4224,0.0000,0
+pilot-mm01-modules-m02-a1,1.0,8,Notifications,medium,generated,1,6,300,35,1.4857,5,0.0000,0.5429,5,0.0000,53.0493,77.7414,2,6.6667,0.0000,0
+pilot-mm01-modules-m02-a1,1.0,9,Search,simple,generated,1,3,178,14,2.9286,9,0.0000,1.7857,8,0.0000,45.0467,80.9324,1,5.6180,0.0000,0
+pilot-mm01-modules-m02-a1,1.0,10,Reports,medium,generated,1,3,289,25,1.6400,4,0.0000,0.8696,4,0.0000,45.9505,68.1408,3,10.3806,0.0000,0
+pilot-mm01-modules-m02-a1,1.0,11,Branches and transfers,medium,generated,1,5,318,13,3.3077,8,0.0000,2.3846,10,0.0000,50.8140,61.8288,3,9.4340,0.0000,0
+pilot-mm01-modules-m02-a1,1.0,12,Purchasing,medium,generated,1,4,477,30,3.1333,16,0.0667,2.3667,19,0.0667,37.0231,59.7399,4,8.3857,2.2989,14
+pilot-mm01-modules-m02-a1,1.0,13,"Audit log, import, export",complex,generated,1,8,735,38,4.2632,36,0.0789,4.4595,63,0.0811,38.4496,57.7566,11,14.9660,1.0965,10
+pilot-mm01-modules-m02-a1,1.0,14,API layer,medium,generated,1,25,1692,169,1.5562,9,0.0000,0.5799,8,0.0000,67.2433,73.4105,21,12.4113,1.7294,40
+pilot-mm01-modules-m02-a1,1.0,15,Study rooms,complex,not generated,1,0,0,0,,,,,,,,,,,,0
+pilot-mm01-modules-m02-a1,1.0,16,Equipment loans,complex,not generated,1,0,0,0,,,,,,,,,,,,0
+pilot-mm01-modules-m02-a1,1.0,17,Digital resources,complex,not generated,1,0,0,0,,,,,,,,,,,,0
+pilot-mm01-modules-m02-a1,1.0,18,Interlibrary loans,complex,not generated,1,0,0,0,,,,,,,,,,,,0
+pilot-mm01-modules-m02-a1,1.0,19,Staff and shifts,complex,not generated,1,0,0,0,,,,,,,,,,,,0
+pilot-mm01-modules-m02-a1,1.0,20,Events,complex,not generated,1,0,0,0,,,,,,,,,,,,0
+pilot-mm01-modules-m02-a1,1.0,21,Course reserves,complex,not generated,1,0,0,0,,,,,,,,,,,,0
+pilot-mm01-modules-m02-a1,1.0,22,Donations,complex,not generated,1,0,0,0,,,,,,,,,,,,0
+pilot-mm01-modules-m02-a1,1.0,23,Preservation,complex,not generated,1,0,0,0,,,,,,,,,,,,0
+pilot-mm01-modules-m02-a1,1.0,24,Inventory counts,complex,not generated,1,0,0,0,,,,,,,,,,,,0
+pilot-mm01-modules-m02-a1,1.0,25,Purchase suggestions,complex,not generated,1,0,0,0,,,,,,,,,,,,0
+pilot-mm01-modules-m02-a1,1.0,26,Reading programs,complex,not generated,1,0,0,0,,,,,,,,,,,,0
+pilot-mm01-modules-m02-a1,1.0,27,Announcements and messages,complex,not generated,1,0,0,0,,,,,,,,,,,,0
+pilot-mm01-modules-m02-a1,1.0,28,Member cards and building access,complex,not generated,1,0,0,0,,,,,,,,,,,,0
+pilot-mm01-modules-m02-a1,1.0,29,Printing and copying,complex,not generated,1,0,0,0,,,,,,,,,,,,0
+pilot-mm01-modules-m02-a1,1.0,unassigned,unassigned,,unassigned,1,0,0,0,,,,,,,,,0,,,0

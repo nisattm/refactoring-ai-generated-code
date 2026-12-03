@@ -1,0 +1,6 @@
+These feedback tests passed before your changes and fail now:
+- T-API-01-a, T-API-03-a, T-API-05-a, T-AUD-01-a, T-AUD-02-a, T-AUD-03-a, T-BR-01-a, T-BR-03-a, T-BR-04-a, T-BR-05-a, T-BR-06-a, T-BR-07-a, T-BR-07-c, T-BR-09-a, T-CAT-01-a
+  error during setup or teardown: failed on setup with "ImportError: cannot import name 'AuthorIds' from 'lms.catalog.schemas' lms/catalog/schemas.py)"
+  at lms/audit/exchange_schemas.py:10
+197 more failing feedback tests are not shown.
+

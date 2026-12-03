@@ -1,0 +1,5 @@
+These feedback tests passed before your changes and fail now:
+- T-BR-05-a, T-BR-06-a, T-BR-07-a, T-BR-09-a, T-RES-10-c
+  AttributeError: 'Transfer' object has no attribute '_format_optional_date'
+  at lms/branches/schemas.py:117
+

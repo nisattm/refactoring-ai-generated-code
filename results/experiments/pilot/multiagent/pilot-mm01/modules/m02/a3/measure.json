@@ -1,0 +1,26 @@
+{
+  "label": "pilot-mm01-modules-m02-a3",
+  "code_sha": "ee104c4a6a3fcabe92cdf432ebfc561d21c7b6bc",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 37.2
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 280.2
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 14.2
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": "real API change"
+}

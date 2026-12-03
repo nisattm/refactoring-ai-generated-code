@@ -1,0 +1,380 @@
+{
+  "after": {
+    "analyzer_sha": "def4e2de4ca3af21c4ab3b07d7f62da213126a26",
+    "code_content_hash": "198433c3e53a1c6ad2f7e0f3926cbf9c498e30c0dbcf0bdb754a4be0fef6f00b",
+    "code_sha": "23ad0f63dff0a768486e90eae8f70e5c71a2dd31",
+    "image_id": "sha256:11c96c1d6c9fda2ba3c585626911360f3babce08e39e50ea7a8810741b1f002d",
+    "label": "pilot-mm01-modules-m12-a3",
+    "schema_version": "1.0",
+    "tool_versions": {
+      "code-quality-analyzer": "0.2.3",
+      "complexipy": "8.3.0",
+      "jscpd": "jscpd 5.4.2",
+      "pylint": "4.1.3",
+      "python": "3.14.10",
+      "radon": "6.0.1",
+      "ruff": "0.17.3",
+      "vulture": "2.16"
+    }
+  },
+  "before": {
+    "analyzer_sha": "6e5ba22995dd857755c921080835d3bbf3a0a70c",
+    "code_content_hash": "ef1c8f40ecd5b27bb1480ea1f6f4cad16e77dbaf18206c724f726b7b3369a3d1",
+    "code_sha": "ce03f5420a2da697772c0441607f35a94d75c8f8",
+    "image_id": "sha256:213b052362ead0d70857b04c1380229671a50053a53a18a4ccf56028cd267128",
+    "label": "pilot-ce03f54-v2",
+    "schema_version": "1.0",
+    "tool_versions": {
+      "code-quality-analyzer": "0.2.3",
+      "complexipy": "8.3.0",
+      "jscpd": "jscpd 5.4.2",
+      "pylint": "4.1.3",
+      "python": "3.14.10",
+      "radon": "6.0.1",
+      "ruff": "0.17.3",
+      "vulture": "2.16"
+    }
+  },
+  "change_size": {
+    "files_added": 6,
+    "files_changed": 27,
+    "files_removed": 0,
+    "lines_added": 1819,
+    "lines_removed": 1122
+  },
+  "compare_version": "1.0",
+  "invalid": [],
+  "inventory": {
+    "added": [
+      "class SearchFilters",
+      "function _amount_totals",
+      "function _apply_scalar_fields",
+      "function _author_out",
+      "function _balance",
+      "function _book_list_stmt",
+      "function _book_queue_stmt",
+      "function _books_by_id",
+      "function _bootstrap",
+      "function _branch_list_stmt",
+      "function _build_conditions",
+      "function _build_session_factory",
+      "function _cancel_reason",
+      "function _check_barcodes_unique",
+      "function _check_editable",
+      "function _check_publication_year",
+      "function _check_quantities",
+      "function _check_receivable",
+      "function _check_references_active",
+      "function _checked_acquired_on",
+      "function _clean",
+      "function _copy_filter",
+      "function _copy_list_stmt",
+      "function _create_copies",
+      "function _date_in",
+      "function _datetime_in",
+      "function _ensure_not_after_current_month",
+      "function _error_code",
+      "function _export",
+      "function _fee_list_stmt",
+      "function _inventory_sort_key",
+      "function _is_open_and_overdue",
+      "function _items_csv",
+      "function _late_days_calculator",
+      "function _late_days_calculator.<locals>.late_days",
+      "function _load_page_items",
+      "function _load_reference",
+      "function _load_references",
+      "function _loan_counts_query",
+      "function _loan_out",
+      "function _loan_page",
+      "function _login_out",
+      "function _matches_needle",
+      "function _member_counts",
+      "function _member_list_stmt",
+      "function _member_page",
+      "function _name_page",
+      "function _order_clauses",
+      "function _order_response",
+      "function _order_total",
+      "function _overdue_csv",
+      "function _overdue_item",
+      "function _overdue_loans",
+      "function _overdue_page",
+      "function _overflow_as_validation_error",
+      "function _own_member",
+      "function _parse_range",
+      "function _payment_stmt",
+      "function _payment_with_allocations",
+      "function _publisher_out",
+      "function _record_order_event",
+      "function _record_supplier_event",
+      "function _register_routers",
+      "function _reject_null",
+      "function _replace_lines",
+      "function _require_active_branch",
+      "function _require_active_supplier",
+      "function _reservation_counts",
+      "function _reservation_counts.<locals>.closed_in_month",
+      "function _reservation_list_stmt",
+      "function _reservation_out",
+      "function _reserving_member_id",
+      "function _resolve_request_lines",
+      "function _score_expression",
+      "function _search",
+      "function _status_after_receive",
+      "function _summary_out",
+      "function _tokens_of",
+      "function _user_list_stmt",
+      "function _user_page",
+      "function _validate",
+      "function _with_branch",
+      "function csv_response",
+      "function ensure_own_or_staff",
+      "function ensure_own_user_or_admin",
+      "function health",
+      "function import_endpoint",
+      "function now_of",
+      "function parse_date_query",
+      "function patch_fields",
+      "function search_needle",
+      "function settings_of",
+      "function today_of"
+    ],
+    "added_by_id": 127,
+    "added_by_name": 93,
+    "removed": [
+      "function OrderCreateIn._lines",
+      "function OrderPatchIn._lines",
+      "function _check_branch_active",
+      "function _check_supplier_active",
+      "function _csv_response",
+      "function _due_before",
+      "function _fee_stmt",
+      "function _now",
+      "function _order",
+      "function _overdue_where",
+      "function _overflow",
+      "function _own_or_staff",
+      "function _required_date",
+      "function _settings",
+      "function _today",
+      "function create_app.<locals>.health",
+      "function monthly_summary.<locals>.at_in_month",
+      "function monthly_summary.<locals>.in_month",
+      "function tokens_of"
+    ],
+    "removed_by_id": 55,
+    "removed_by_name": 19,
+    "removed_share_pct": 3.6893,
+    "units_after": 589,
+    "units_before": 515
+  },
+  "openapi": {
+    "after_hash": "02e1363aca1ca0c0c30ac75e564018bedebf6be58064c8d741232275cd421c74",
+    "before_hash": "c2ea3e0693e351b8deacb53179390b056892c2a084920cf12d1791f79df7739d",
+    "changed": true,
+    "checked": true,
+    "error": null
+  },
+  "previous_best": null,
+  "primary": {
+    "duplication_pct": {
+      "after": 0.3295,
+      "before": 0.809,
+      "delta": -0.4795,
+      "direction": "lower",
+      "status": "improved",
+      "threshold": 0.05
+    },
+    "mean_cc": {
+      "after": 2.3677,
+      "before": 2.6795,
+      "delta": -0.3118,
+      "direction": "lower",
+      "status": "improved",
+      "threshold": 0.01
+    },
+    "mean_cognitive": {
+      "after": 1.5256,
+      "before": 1.8578,
+      "delta": -0.3322,
+      "direction": "lower",
+      "status": "improved",
+      "threshold": 0.01
+    },
+    "mi_weighted": {
+      "after": 49.3348,
+      "before": 45.8653,
+      "delta": 3.4695,
+      "direction": "higher",
+      "status": "improved",
+      "threshold": 0.1
+    },
+    "smell_count": {
+      "after": 89,
+      "before": 83,
+      "delta": 6.0,
+      "direction": "lower",
+      "status": "worse",
+      "threshold": 1.0
+    }
+  },
+  "primary_vs_previous_best": null,
+  "round_accepted": {
+    "criteria": [
+      {
+        "detail": "all primary metrics measured",
+        "name": "valid",
+        "ok": true
+      },
+      {
+        "detail": "no regression",
+        "name": "tests",
+        "ok": true
+      },
+      {
+        "detail": "worse: smell_count",
+        "name": "primary metrics not worse than the previous best",
+        "ok": false
+      },
+      {
+        "detail": "OpenAPI schema changed",
+        "name": "openapi",
+        "ok": false
+      }
+    ],
+    "reasons": [
+      "primary metrics not worse than the previous best: worse: smell_count",
+      "openapi: OpenAPI schema changed"
+    ],
+    "value": false
+  },
+  "run_successful": {
+    "criteria": [
+      {
+        "detail": "all primary metrics measured",
+        "name": "valid",
+        "ok": true
+      },
+      {
+        "detail": "no regression",
+        "name": "tests",
+        "ok": true
+      },
+      {
+        "detail": "worse: smell_count",
+        "name": "no primary metric worse",
+        "ok": false
+      },
+      {
+        "detail": "improved: mean_cc, mean_cognitive, mi_weighted, duplication_pct",
+        "name": "at least one primary metric improved",
+        "ok": true
+      },
+      {
+        "detail": "OpenAPI schema changed",
+        "name": "openapi",
+        "ok": false
+      }
+    ],
+    "reasons": [
+      "no primary metric worse: worse: smell_count",
+      "openapi: OpenAPI schema changed"
+    ],
+    "value": false
+  },
+  "sloc": {
+    "after": 6811,
+    "before": 6449,
+    "drop_pct": -5.6133,
+    "warning": false,
+    "warning_above_pct": 15.0
+  },
+  "smell_counts": {
+    "S01": {
+      "after": 12,
+      "before": 15
+    },
+    "S02": {
+      "after": 0,
+      "before": 0
+    },
+    "S03": {
+      "after": 45,
+      "before": 39
+    },
+    "S07": {
+      "after": 2,
+      "before": 3
+    },
+    "S09": {
+      "after": 1,
+      "before": 1
+    },
+    "S10": {
+      "after": 0,
+      "before": 0
+    },
+    "S11": {
+      "after": 9,
+      "before": 8
+    },
+    "S18": {
+      "after": 1,
+      "before": 1
+    },
+    "S19": {
+      "after": 0,
+      "before": 0
+    },
+    "S20": {
+      "after": 0,
+      "before": 0
+    },
+    "S21": {
+      "after": 0,
+      "before": 0
+    },
+    "S22": {
+      "after": 0,
+      "before": 0
+    },
+    "S23": {
+      "after": 19,
+      "before": 16
+    }
+  },
+  "status": "ok",
+  "tests": {
+    "excluded_flaky": [],
+    "lost_cases": [],
+    "new_passing": [],
+    "recovered_in_repeat": [],
+    "regression_count": 0,
+    "regressions": [],
+    "regressions_by_module": {},
+    "regressions_by_type": {},
+    "regressions_confirmed": 0,
+    "regressions_unconfirmed": 0,
+    "repetitions_given": 0,
+    "sets": {
+      "feedback": {
+        "after_passed": 75,
+        "baseline_failing": 0,
+        "baseline_failing_still": 0,
+        "before_passed": 75,
+        "lost": 0,
+        "new_cases": 0,
+        "new_passing": 0,
+        "regressions": 0
+      }
+    },
+    "sets_compared": [
+      "feedback"
+    ],
+    "sets_not_run": []
+  },
+  "warnings": [
+    "Docker image IDs differ between before and after"
+  ]
+}

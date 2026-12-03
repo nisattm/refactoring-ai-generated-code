@@ -1,0 +1,26 @@
+{
+  "label": "pilot-mm01-final",
+  "code_sha": "17f5901a1445af6c865fa1125f0db9a4018f0ccb",
+  "set": "both",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 31.4
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 520.1
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 14.6
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}
