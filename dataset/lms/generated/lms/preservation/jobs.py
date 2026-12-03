@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 from collections.abc import Container
 from decimal import Decimal
-from typing import Any
+from typing import Any, NamedTuple
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -16,22 +16,54 @@ from lms.branches.models import Branch
 from lms.catalog.models import Book, Copy
 from lms.catalog.release import release_copy
 from lms.catalog.status import invalid_status, set_status
-from lms.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
-from lms.core.money import format_amount
-from lms.core.timeutil import format_datetime
-from lms.loans.models import Loan
+from lms.core.errors import Conflict, Forbidden, ValidationFailed
+from lms.core.money import ZERO, format_amount
 from lms.preservation import rules, usage
-from lms.preservation.models import RepairJob
-from lms.preservation.schemas import JobOut, check_supplier_rule
+from lms.preservation.common import (
+    format_optional_date,
+    format_optional_datetime,
+    not_found,
+    optional_filters,
+    plain_fields,
+    require_active_supplier,
+)
+from lms.preservation.models import Budget, RepairJob
+from lms.preservation.rules import SENDABLE_COPY_STATUSES, check_supplier_rule  # also importable from here
+from lms.preservation.schemas import JobOut
 from lms.purchasing.models import Supplier
 
-SENDABLE_COPY_STATUSES = ("damaged", "available")
+_PLAIN_JOB_FIELDS = (
+    "id",
+    "copy_id",
+    "branch_id",
+    "kind",
+    "provider",
+    "supplier_id",
+    "priority",
+    "status",
+    "outcome",
+    "loan_id",
+    "shipment_id",
+    "note",
+    "cost_note",
+    "cost_overrun",
+    "cancel_reason",
+)
+_DATETIME_JOB_FIELDS = ("requested_at", "approved_at", "sent_at", "returned_at", "overdue_marked_at")
+
+
+class ProcessResult(NamedTuple):
+    """The counts of ``process``."""
+
+    overdue: int
+    newly_overdue: int
+    expired_requests: int
 
 
 def get_job_or_404(db: Session, job_id: int) -> RepairJob:
     job = db.get(RepairJob, job_id)
     if job is None:
-        raise NotFound(f"Repair job {job_id} does not exist", details={"resource": "repair_job", "id": job_id})
+        raise not_found("repair_job", "Repair job", job_id)
     return job
 
 
@@ -43,52 +75,51 @@ def invalid_job_status(job: RepairJob, action: str) -> Conflict:
     )
 
 
-def _date(value: datetime.date | None) -> str | None:
-    return value.isoformat() if value is not None else None
+def _copy_of(db: Session, job: RepairJob) -> Copy:
+    """The copy of a job (it always exists: the job refers to it by a foreign key)."""
+    copy = db.get(Copy, job.copy_id)
+    if copy is None:
+        raise LookupError(f"Copy {job.copy_id} of repair job {job.id} is missing")
+    return copy
 
 
-def _datetime(value: datetime.datetime | None) -> str | None:
-    return format_datetime(value) if value is not None else None
+def claim_amount(job: RepairJob, price: Decimal) -> str | None:
+    """The amount claimed from the supplier for a lost job: the price of the copy."""
+    if job.status == rules.STATUS_LOST and job.provider == rules.PROVIDER_SUPPLIER:
+        return format_amount(price)
+    return None
 
 
 def job_out(db: Session, job: RepairJob, today: datetime.date) -> JobOut:
-    copy = db.get(Copy, job.copy_id)
-    assert copy is not None
-    title = db.scalar(sa.select(Book.title).where(Book.id == copy.book_id)) or ""
-    claim = format_amount(copy.price) if job.status == "lost" and job.provider == "supplier" else None
+    barcode, price, title = db.execute(
+        sa.select(Copy.barcode, Copy.price, Book.title)
+        .outerjoin(Book, Book.id == Copy.book_id)
+        .where(Copy.id == job.copy_id)
+    ).one()
     return JobOut(
-        id=job.id,
-        copy_id=job.copy_id,
-        barcode=copy.barcode,
-        book_title=title,
-        branch_id=job.branch_id,
-        kind=job.kind,
-        provider=job.provider,
-        supplier_id=job.supplier_id,
-        priority=job.priority,
+        **plain_fields(job, _PLAIN_JOB_FIELDS),
+        **{name: format_optional_datetime(getattr(job, name)) for name in _DATETIME_JOB_FIELDS},
+        barcode=barcode,
+        book_title=title or "",
         estimated_cost=format_amount(job.estimated_cost),
         actual_cost=format_amount(job.actual_cost) if job.actual_cost is not None else None,
-        status=job.status,
-        outcome=job.outcome,
-        loan_id=job.loan_id,
-        shipment_id=job.shipment_id,
-        note=job.note,
-        cost_note=job.cost_note,
-        cost_overrun=job.cost_overrun,
-        requested_at=format_datetime(job.requested_at),
-        approved_at=_datetime(job.approved_at),
-        sent_at=_datetime(job.sent_at),
-        returned_at=_datetime(job.returned_at),
-        due_back=_date(job.due_back),
-        cancel_reason=job.cancel_reason,
-        overdue_marked_at=_datetime(job.overdue_marked_at),
+        due_back=format_optional_date(job.due_back),
         is_overdue=job.is_overdue(today),
-        claim_amount=claim,
+        claim_amount=claim_amount(job, price),
     )
 
 
+def _missing_text(what: str, value: int) -> str:
+    return f"{what} {value} does not exist"
+
+
+def _missing(field: str, what: str, value: int) -> dict[str, str]:
+    """The problem entry of a reference to a missing ``what``."""
+    return {"field": field, "problem": _missing_text(what, value)}
+
+
 def _unknown(field: str, what: str, value: int) -> ValidationFailed:
-    return ValidationFailed.single(field, f"{what} {value} does not exist")
+    return ValidationFailed.single(field, _missing_text(what, value))
 
 
 def _require_supplier(db: Session, supplier_id: int | None) -> Supplier | None:
@@ -98,25 +129,6 @@ def _require_supplier(db: Session, supplier_id: int | None) -> Supplier | None:
     if supplier is None:
         raise _unknown("supplier_id", "supplier", supplier_id)
     return supplier
-
-
-def _check_supplier_active(supplier: Supplier | None) -> None:
-    if supplier is not None and not supplier.is_active:
-        raise Conflict(
-            f"Supplier {supplier.id} is inactive",
-            code="SUPPLIER_INACTIVE",
-            details={"field": "supplier_id", "id": supplier.id},
-        )
-
-
-def _damage_loan_id(db: Session, copy: Copy) -> int | None:
-    """LIB-PRE-11."""
-    if copy.status != "damaged":
-        return None
-    loan = db.scalars(sa.select(Loan).where(Loan.copy_id == copy.id).order_by(Loan.id.desc()).limit(1)).first()
-    if loan is not None and loan.status == "returned" and loan.condition_on_return == "damaged":
-        return loan.id
-    return None
 
 
 def _details(job: RepairJob) -> dict[str, Any]:
@@ -145,6 +157,19 @@ def _emit(
     )
 
 
+def _require_active_branch_of(db: Session, copy: Copy) -> None:
+    """The branch where the copy is must be active."""
+    branch = db.get(Branch, copy.current_branch_id) if copy.current_branch_id is not None else None
+    if branch is None:
+        raise LookupError(f"Copy {copy.id} is not at an existing branch")
+    if not branch.is_active:
+        raise Conflict(
+            f"Branch {branch.code} is inactive",
+            code="BRANCH_INACTIVE",
+            details={"field": "copy_id", "id": branch.id},
+        )
+
+
 def create_job(
     db: Session,
     now: datetime.datetime,
@@ -159,34 +184,24 @@ def create_job(
     note: str,
 ) -> RepairJob:
     """LIB-PRE-08, LIB-PRE-09, LIB-PRE-11."""
-    problems: list[dict[str, str]] = []
     copy = db.get(Copy, copy_id)
-    if copy is None:
-        problems.append({"field": "copy_id", "problem": f"copy {copy_id} does not exist"})
     supplier = db.get(Supplier, supplier_id) if supplier_id is not None else None
-    if supplier_id is not None and supplier is None:
-        problems.append({"field": "supplier_id", "problem": f"supplier {supplier_id} does not exist"})
-    if problems:
+    problems = [
+        _missing(field, what, value)
+        for field, what, value, found in (
+            ("copy_id", "copy", copy_id, copy),
+            ("supplier_id", "supplier", supplier_id, supplier),
+        )
+        if value is not None and found is None
+    ]
+    if copy is None or problems:
         raise ValidationFailed(problems)
-    assert copy is not None
 
     if copy.status not in SENDABLE_COPY_STATUSES:
         raise invalid_status(copy, "a repair job")
-    job_id = usage.open_job_id(db, copy.id)
-    if job_id is not None:
-        raise Conflict(
-            f"Copy {copy.id} has an open repair job", code="COPY_HAS_REPAIR_JOB", details={"job_id": job_id}
-        )
-    _check_supplier_active(supplier)
-    assert copy.current_branch_id is not None
-    branch = db.get(Branch, copy.current_branch_id)
-    assert branch is not None
-    if not branch.is_active:
-        raise Conflict(
-            f"Branch {branch.code} is inactive",
-            code="BRANCH_INACTIVE",
-            details={"field": "copy_id", "id": branch.id},
-        )
+    usage.require_no_open_job(db, copy.id)
+    require_active_supplier(supplier)
+    _require_active_branch_of(db, copy)
 
     job = RepairJob(
         copy_id=copy.id,
@@ -196,8 +211,8 @@ def create_job(
         supplier_id=supplier_id,
         priority=priority,
         estimated_cost=estimated_cost,
-        status="requested",
-        loan_id=_damage_loan_id(db, copy),
+        status=rules.STATUS_REQUESTED,
+        loan_id=usage.damage_loan_id(db, copy),
         note=note,
         requested_at=now,
     )
@@ -207,36 +222,56 @@ def create_job(
     return job
 
 
-def update_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob, fields: dict[str, Any]) -> RepairJob:
-    """LIB-PRE-10."""
-    provider = fields.get("provider", job.provider)
-    supplier_id = fields["supplier_id"] if "supplier_id" in fields else job.supplier_id
+def _check_supplier_rule(provider: str, supplier_id: int | None) -> None:
+    """``check_supplier_rule`` with the error as a validation failure of ``supplier_id``."""
     try:
         check_supplier_rule(provider, supplier_id)
     except ValueError as exc:
         raise ValidationFailed.single("supplier_id", str(exc)) from None
-    supplier = _require_supplier(db, supplier_id)
-    if job.status != "requested":
-        raise invalid_job_status(job, "change")
-    _check_supplier_active(supplier)
 
-    values = dict(fields)
-    old = {k: getattr(job, k) for k in values}
-    diff = changes(old, values)
-    for name, value in values.items():
-        setattr(job, name, value)
-    shown = {
-        k: {f: (format_amount(v) if k == "estimated_cost" else v) for f, v in d.items()} for k, d in diff.items()
+
+def _format_change_value(field: str, value: Any) -> Any:
+    return format_amount(value) if field == "estimated_cost" else value
+
+
+def _format_diff(diff: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The diff of a job update as it is audited: money amounts as text."""
+    return {
+        field: {side: _format_change_value(field, value) for side, value in change.items()}
+        for field, change in diff.items()
     }
-    _emit(db, now, actor, "repair_job_updated", job, changes=shown)
+
+
+def update_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob, fields: dict[str, Any]) -> RepairJob:
+    """LIB-PRE-10."""
+    provider = fields.get("provider", job.provider)
+    supplier_id = fields["supplier_id"] if "supplier_id" in fields else job.supplier_id
+    _check_supplier_rule(provider, supplier_id)
+    supplier = _require_supplier(db, supplier_id)
+    if not job.is_requested:
+        raise invalid_job_status(job, "change")
+    require_active_supplier(supplier)
+
+    old = {k: getattr(job, k) for k in fields}
+    diff = changes(old, fields)
+    for name, value in fields.items():
+        setattr(job, name, value)
+    _emit(db, now, actor, "repair_job_updated", job, changes=_format_diff(diff))
     return job
+
+
+def _budget_limit(budget: Budget, committed: Decimal, spent: Decimal, priority: str) -> tuple[Decimal, Decimal]:
+    """The available amount of the budget and the highest estimated cost a job of this priority may have."""
+    available = budget.available(committed, spent)
+    margin = budget.amount * rules.URGENT_MARGIN if priority == rules.PRIORITY_URGENT else ZERO
+    return available, available + margin
 
 
 def approve_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob) -> RepairJob:
     """LIB-PRE-12, LIB-PRE-13."""
-    if job.estimated_cost > rules.APPROVAL_LIMIT and actor.role != "admin":
-        raise Forbidden("Only an admin approves a job above 500.00")
-    if job.status != "requested":
+    if job.estimated_cost > rules.APPROVAL_LIMIT and actor.role != rules.ROLE_ADMIN:
+        raise Forbidden(f"Only an admin approves a job above {format_amount(rules.APPROVAL_LIMIT)}")
+    if not job.is_requested:
         raise invalid_job_status(job, "approval")
     year = now.year
     budget = usage.budget_of(db, job.branch_id, year)
@@ -247,15 +282,14 @@ def approve_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob
             details={"branch_id": job.branch_id, "year": year},
         )
     committed, spent = usage.budget_totals(db, job.branch_id, year)
-    available = budget.amount - committed - spent
-    limit = available + (budget.amount * rules.URGENT_MARGIN if job.priority == "urgent" else 0)
+    available, limit = _budget_limit(budget, committed, spent, job.priority)
     if job.estimated_cost > limit:
         raise Conflict(
             "The estimated cost exceeds the available budget",
             code="BUDGET_EXCEEDED",
             details={"available": format_amount(available)},
         )
-    job.status = "approved"
+    job.status = rules.STATUS_APPROVED
     job.approved_at = now
     _emit(db, now, actor, "repair_job_approved", job, budget_year=year)
     return job
@@ -263,22 +297,21 @@ def approve_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob
 
 def cancel_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob) -> RepairJob:
     """LIB-PRE-15."""
-    if job.status not in ("requested", "approved"):
+    if not job.is_cancellable:
         raise invalid_job_status(job, "cancellation")
-    job.status = "cancelled"
-    job.cancel_reason = "staff_request"
-    _emit(db, now, actor, "repair_job_cancelled", job, cancel_reason="staff_request")
+    job.status = rules.STATUS_CANCELLED
+    job.cancel_reason = rules.CANCEL_STAFF
+    _emit(db, now, actor, "repair_job_cancelled", job, cancel_reason=rules.CANCEL_STAFF)
     return job
 
 
 def start_repair(db: Session, now: datetime.datetime, job: RepairJob, shipment_id: int | None = None) -> None:
     """The effects of LIB-PRE-16 on an ``approved`` job: it is sent and its copy goes to repair."""
-    copy = db.get(Copy, job.copy_id)
-    assert copy is not None
+    copy = _copy_of(db, job)
     if copy.status not in SENDABLE_COPY_STATUSES:
         raise invalid_status(copy, "repair")
-    set_status(copy, "in_repair")
-    job.status = "sent"
+    set_status(copy, rules.COPY_IN_REPAIR)
+    job.status = rules.STATUS_SENT
     job.sent_at = now
     job.shipment_id = shipment_id
     job.due_back = rules.due_back_for(now.date(), job.kind, job.provider, job.priority)
@@ -286,15 +319,42 @@ def start_repair(db: Session, now: datetime.datetime, job: RepairJob, shipment_i
 
 def send_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob) -> RepairJob:
     """LIB-PRE-16."""
-    if job.status != "approved":
+    if job.status != rules.STATUS_APPROVED:
         raise invalid_job_status(job, "sending")
-    if job.provider == "supplier":
+    if job.provider == rules.PROVIDER_SUPPLIER:
         raise Conflict(
             "A supplier job is sent in a shipment", code="SHIPMENT_REQUIRED", details={"id": job.id}
         )
     start_repair(db, now, job)
-    _emit(db, now, actor, "repair_job_sent", job, due_back=_date(job.due_back))
+    _emit(db, now, actor, "repair_job_sent", job, due_back=format_optional_date(job.due_back))
     return job
+
+
+def _apply_return(
+    job: RepairJob, now: datetime.datetime, outcome: str, actual_cost: Decimal, cost_note: str, overrun: bool
+) -> None:
+    job.status = rules.STATUS_RETURNED
+    job.returned_at = now
+    job.outcome = outcome
+    job.actual_cost = actual_cost
+    job.cost_note = cost_note
+    job.cost_overrun = overrun
+
+
+def _update_copy_after_return(
+    db: Session,
+    copy: Copy,
+    now: datetime.datetime,
+    actor: User,
+    holidays: Container[datetime.date],
+    outcome: str,
+) -> None:
+    """A repaired copy is in good condition and released; an unrepairable copy is damaged."""
+    if outcome == rules.OUTCOME_REPAIRED:
+        copy.condition = "good"
+        release_copy(db, copy, now, holidays, actor.id)
+    else:
+        set_status(copy, rules.COPY_DAMAGED)
 
 
 def return_job(
@@ -311,17 +371,14 @@ def return_job(
     """LIB-PRE-21, LIB-PRE-22."""
     overrun = actual_cost > job.estimated_cost * rules.OVERRUN_FACTOR
     if overrun and not cost_note:
-        raise ValidationFailed.single("cost_note", "cost_note is required when the actual cost is over 120 % of the estimate")
-    if job.status != "sent":
+        raise ValidationFailed.single(
+            "cost_note",
+            f"cost_note is required when the actual cost is over {rules.OVERRUN_PERCENT} % of the estimate",
+        )
+    if job.status != rules.STATUS_SENT:
         raise invalid_job_status(job, "return")
-    copy = db.get(Copy, job.copy_id)
-    assert copy is not None
-    job.status = "returned"
-    job.returned_at = now
-    job.outcome = outcome
-    job.actual_cost = actual_cost
-    job.cost_note = cost_note
-    job.cost_overrun = overrun
+    copy = _copy_of(db, job)
+    _apply_return(job, now, outcome, actual_cost, cost_note, overrun)
     _emit(
         db,
         now,
@@ -332,31 +389,19 @@ def return_job(
         actual_cost=format_amount(actual_cost),
         cost_overrun=overrun,
     )
-    if outcome == "repaired":
-        copy.condition = "good"
-        release_copy(db, copy, now, holidays, actor.id)
-    else:
-        set_status(copy, "damaged")
+    _update_copy_after_return(db, copy, now, actor, holidays, outcome)
     return job
 
 
 def lose_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob) -> RepairJob:
     """LIB-PRE-23."""
-    if job.status != "sent":
+    if job.status != rules.STATUS_SENT:
         raise invalid_job_status(job, "loss")
-    copy = db.get(Copy, job.copy_id)
-    assert copy is not None
-    job.status = "lost"
-    set_status(copy, "lost")
+    copy = _copy_of(db, job)
+    job.status = rules.STATUS_LOST
+    set_status(copy, rules.COPY_LOST)
     copy.current_branch_id = None
-    _emit(
-        db,
-        now,
-        actor,
-        "repair_job_lost",
-        job,
-        claim_amount=format_amount(copy.price) if job.provider == "supplier" else None,
-    )
+    _emit(db, now, actor, "repair_job_lost", job, claim_amount=claim_amount(job, copy.price))
     return job
 
 
@@ -372,41 +417,52 @@ def job_list_stmt(
     copy_id: int | None = None,
 ) -> sa.Select[tuple[RepairJob]]:
     """LIB-PRE-24."""
-    stmt = sa.select(RepairJob).order_by(RepairJob.id.desc())
-    for column, value in (
-        (RepairJob.status, status),
-        (RepairJob.branch_id, branch_id),
-        (RepairJob.provider, provider),
-        (RepairJob.supplier_id, supplier_id),
-        (RepairJob.kind, kind),
-        (RepairJob.copy_id, copy_id),
-    ):
-        if value is not None:
-            stmt = stmt.where(column == value)
+    stmt = optional_filters(
+        sa.select(RepairJob).order_by(RepairJob.id.desc()),
+        (
+            (RepairJob.status, status),
+            (RepairJob.branch_id, branch_id),
+            (RepairJob.provider, provider),
+            (RepairJob.supplier_id, supplier_id),
+            (RepairJob.kind, kind),
+            (RepairJob.copy_id, copy_id),
+        ),
+    )
     if overdue is not None:
-        is_overdue = sa.and_(RepairJob.status == "sent", RepairJob.due_back < today)
+        is_overdue = RepairJob.overdue_clause(today)
         stmt = stmt.where(is_overdue if overdue else sa.not_(is_overdue))
     return stmt
 
 
-def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int, int]:
-    """LIB-PRE-25: ``(overdue, newly_overdue, expired_requests)``."""
-    today = now.date()
-    overdue = db.scalars(
-        sa.select(RepairJob).where(RepairJob.status == "sent", RepairJob.due_back < today).order_by(RepairJob.id)
-    ).all()
+def _mark_overdue(db: Session, now: datetime.datetime, today: datetime.date) -> tuple[list[RepairJob], list[RepairJob]]:
+    """Mark the overdue jobs that are not marked yet; returns all overdue jobs and the newly marked ones."""
+    overdue = list(db.scalars(sa.select(RepairJob).where(RepairJob.overdue_clause(today)).order_by(RepairJob.id)))
     newly = [job for job in overdue if job.overdue_marked_at is None]
     for job in newly:
         job.overdue_marked_at = now
+    return overdue, newly
+
+
+def _expire_requests(db: Session, now: datetime.datetime) -> list[RepairJob]:
+    """Cancel the requests that were not approved within the expiry period; returns them."""
     cutoff = now - datetime.timedelta(days=rules.REQUEST_EXPIRY_DAYS)
-    stale = db.scalars(
-        sa.select(RepairJob)
-        .where(RepairJob.status == "requested", RepairJob.requested_at < cutoff)
-        .order_by(RepairJob.id)
-    ).all()
+    stale = list(
+        db.scalars(
+            sa.select(RepairJob)
+            .where(RepairJob.status == rules.STATUS_REQUESTED, RepairJob.requested_at < cutoff)
+            .order_by(RepairJob.id)
+        )
+    )
     for job in stale:
-        job.status = "cancelled"
-        job.cancel_reason = "expired"
+        job.status = rules.STATUS_CANCELLED
+        job.cancel_reason = rules.CANCEL_EXPIRED
+    return stale
+
+
+def process(db: Session, now: datetime.datetime, actor: User) -> ProcessResult:
+    """LIB-PRE-25: mark overdue jobs and cancel expired requests."""
+    overdue, newly = _mark_overdue(db, now, now.date())
+    stale = _expire_requests(db, now)
     record(
         db,
         at=now,
@@ -422,6 +478,4 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
             "expired_job_ids": [j.id for j in stale],
         },
     )
-    return len(overdue), len(newly), len(stale)
-
-
+    return ProcessResult(len(overdue), len(newly), len(stale))
