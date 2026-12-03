@@ -1,15 +1,32 @@
-"""Printer, print job and page pack models (section 37.1)."""
+"""Printer, print job and page pack models, with the status values they use."""
 
 from __future__ import annotations
 
 import datetime
+from typing import Final
 
 import sqlalchemy as sa
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column
 
 from lms.core.db import Base
 from lms.core.timeutil import TZDateTime
-from lms.printing.rules import LOW_PAPER
+from lms.printing.rules import LOW_PAPER, PACK_PAGES
+
+# printer statuses
+ACTIVE: Final = "active"
+OUT_OF_SERVICE: Final = "out_of_service"
+RETIRED: Final = "retired"
+
+# print job statuses
+QUEUED: Final = "queued"
+PRINTED: Final = "printed"
+CANCELLED: Final = "cancelled"
+EXPIRED: Final = "expired"
+FAILED: Final = "failed"
+
+# the statuses of a job that was released to the printer
+RELEASED_STATUSES: Final = (PRINTED, FAILED)
 
 
 class Printer(Base):
@@ -23,11 +40,16 @@ class Printer(Base):
     color: Mapped[bool] = mapped_column(default=False)
     duplex: Mapped[bool] = mapped_column(default=False)
     paper_left: Mapped[int] = mapped_column(default=0)
-    status: Mapped[str] = mapped_column(sa.String(20), default="active", index=True)
+    status: Mapped[str] = mapped_column(sa.String(20), default=ACTIVE, index=True)
 
     @property
     def low_paper(self) -> bool:
         return self.paper_left < LOW_PAPER
+
+    @classmethod
+    def low_paper_clause(cls) -> sa.ColumnElement[bool]:
+        """The SQL form of ``low_paper``."""
+        return cls.paper_left < LOW_PAPER
 
 
 class PrintJob(Base):
@@ -42,7 +64,7 @@ class PrintJob(Base):
     copies: Mapped[int] = mapped_column(default=1)
     color: Mapped[bool] = mapped_column(default=False)
     duplex: Mapped[bool] = mapped_column(default=False)
-    status: Mapped[str] = mapped_column(sa.String(10), default="queued", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=QUEUED, index=True)
     submitted_at: Mapped[datetime.datetime] = mapped_column(TZDateTime, index=True)
     released_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, index=True, default=None)
     sheets: Mapped[int]
@@ -52,8 +74,9 @@ class PrintJob(Base):
     fee_id: Mapped[int | None] = mapped_column(default=None)
     failed_reason: Mapped[str | None] = mapped_column(sa.String(200), default=None)
 
-    @property
+    @hybrid_property
     def printed_pages(self) -> int:
+        """``pages × copies``: a Python value on a job, an SQL expression on the class."""
         return self.pages * self.copies
 
 
@@ -63,19 +86,17 @@ class PrintPack(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     member_id: Mapped[int] = mapped_column(sa.ForeignKey("members.id"), index=True)
-    pages: Mapped[int] = mapped_column(default=50)
-    pages_left: Mapped[int] = mapped_column(default=50)
+    pages: Mapped[int] = mapped_column(default=PACK_PAGES)
+    pages_left: Mapped[int] = mapped_column(default=PACK_PAGES)
     bought_on: Mapped[datetime.date] = mapped_column(sa.Date)
     fee_id: Mapped[int | None] = mapped_column(default=None)
 
 
 class PrintJobPackUse(Base):
-    """The pages a released job took from a pack, so that a failed print can return them (LIB-PRT-24)."""
+    """The pages a released job took from a pack, so that a failed print can return them."""
 
     __tablename__ = "print_job_pack_uses"
 
     job_id: Mapped[int] = mapped_column(sa.ForeignKey("print_jobs.id"), primary_key=True)
     pack_id: Mapped[int] = mapped_column(sa.ForeignKey("print_packs.id"), primary_key=True)
     pages: Mapped[int]
-
-
