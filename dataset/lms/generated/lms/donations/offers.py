@@ -11,17 +11,18 @@ from sqlalchemy.orm import Session
 from lms.audit.service import record
 from lms.auth.models import User
 from lms.branches.models import Branch
-from lms.core.clock import LOCAL_TZ
 from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_found
 from lms.core.money import format_amount
 from lms.core.timeutil import format_datetime
 from lms.donations import donors, usage
 from lms.donations.models import Donation, DonationItem, Donor
-from lms.donations.rules import OFFER_LIMIT
+from lms.donations.rules import OFFER_LIMIT, day_start
 from lms.donations.schemas import DonationOut, ItemIn, ItemOut
 from lms.members.models import Member
 
 MIN_YEAR = 1450
+MEMBER_CANCELLABLE = ("offered",)
+STAFF_CANCELLABLE = ("offered", "accepted")
 
 
 def get_donation_or_404(db: Session, donation_id: int) -> Donation:
@@ -120,10 +121,18 @@ def _item_summary(item: DonationItem | ItemIn) -> dict[str, Any]:
     }
 
 
-def _inactive_branch(branch: Branch, field: str) -> Conflict:
+def inactive_branch(branch: Branch) -> Conflict:
     return Conflict(
-        f"Branch {branch.code} is inactive", code="BRANCH_INACTIVE", details={"field": field, "id": branch.id}
+        f"Branch {branch.code} is inactive", code="BRANCH_INACTIVE", details={"field": "branch_id", "id": branch.id}
     )
+
+
+def check_branch_active(db: Session, donation: Donation) -> None:
+    """The branch of an existing donation must still be active (LIB-BR-04)."""
+    branch = db.get(Branch, donation.branch_id)
+    assert branch is not None
+    if not branch.is_active:
+        raise inactive_branch(branch)
 
 
 # --- offers ---------------------------------------------------------------------------------
@@ -153,7 +162,7 @@ def offer(
     else:
         donor = donors.member_donor(db, now, actor, member)
     if not branch.is_active:
-        raise _inactive_branch(branch, "branch_id")
+        raise inactive_branch(branch)
     if not donor.is_active:
         raise Conflict("The donor is inactive", code="DONOR_INACTIVE", details={"id": donor.id})
     if member is not None and member.status == "passive":
@@ -194,7 +203,7 @@ def update_offer(
         if branch is None:
             raise reference_not_found("branch_id", fields["branch_id"])
         if not branch.is_active:
-            raise _inactive_branch(branch, "branch_id")
+            raise inactive_branch(branch)
     if donation.status != "offered":
         raise invalid_status(donation, "change")
     diff: dict[str, Any] = {}
@@ -221,8 +230,8 @@ def update_offer(
 
 def cancel(db: Session, now: datetime.datetime, actor: User, donation: Donation, *, by_member: bool) -> Donation:
     """LIB-DON-12, LIB-DON-45."""
-    allowed = ("offered",) if by_member else ("offered", "accepted")
-    if donation.status not in allowed:
+    cancellable = MEMBER_CANCELLABLE if by_member else STAFF_CANCELLABLE
+    if donation.status not in cancellable:
         raise invalid_status(donation, "cancel")
     old = donation.status
     donation.status = "cancelled"
@@ -240,10 +249,6 @@ def cancel(db: Session, now: datetime.datetime, actor: User, donation: Donation,
 
 
 # --- reading ----------------------------------------------------------------------------------
-
-
-def _day_start(day: datetime.date) -> datetime.datetime:
-    return datetime.datetime.combine(day, datetime.time.min, LOCAL_TZ)
 
 
 def list_stmt(
@@ -264,9 +269,9 @@ def list_stmt(
     if branch_id is not None:
         stmt = stmt.where(Donation.branch_id == branch_id)
     if first is not None:
-        stmt = stmt.where(Donation.offered_at >= _day_start(first))
+        stmt = stmt.where(Donation.offered_at >= day_start(first))
     if last is not None and last < datetime.date.max:
-        stmt = stmt.where(Donation.offered_at < _day_start(last + datetime.timedelta(days=1)))
+        stmt = stmt.where(Donation.offered_at < day_start(last + datetime.timedelta(days=1)))
     if member_id is not None:
         stmt = stmt.where(Donation.donor_id.in_(sa.select(Donor.id).where(Donor.member_id == member_id)))
     return stmt

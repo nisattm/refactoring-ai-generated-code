@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from lms.core.timeutil import format_datetime
 from lms.digital import state
 from lms.digital.models import DigitalHold, DigitalResource
-from lms.digital.rules import HOLD_KEEP
+from lms.digital.rules import HOLD_KEEP, LIVE_HOLD_STATUSES
 from lms.notifications.service import notify_digital
 
 
@@ -44,6 +44,22 @@ def cancel_hold(
             digital_hold_id=hold.id,
         )
     return hold
+
+
+def cancel_live_holds(
+    db: Session, now: datetime.datetime, actor_id: int | None, reason: str, *criteria: sa.ColumnElement[bool]
+) -> set[int]:
+    """Cancel every live (``waiting`` or ``ready``) hold matching ``criteria``; returns the resource ids affected."""
+    holds = db.scalars(
+        sa.select(DigitalHold)
+        .where(DigitalHold.status.in_(LIVE_HOLD_STATUSES), *criteria)
+        .order_by(DigitalHold.created_at, DigitalHold.id)
+    )
+    affected: set[int] = set()
+    for hold in list(holds):
+        cancel_hold(db, now, actor_id, hold, reason)
+        affected.add(hold.resource_id)
+    return affected
 
 
 def move_queue(db: Session, now: datetime.datetime, actor_id: int | None, resource: DigitalResource) -> int:
