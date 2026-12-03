@@ -14,6 +14,9 @@ DAILY_SESSIONS = 6
 DEFAULT_LOAN_DAYS = 14
 DEBT_BLOCK = Decimal("50.00")
 
+# A hold is live (can still be cancelled or fulfilled) while it is ``waiting`` or ``ready``.
+LIVE_HOLD_STATUSES = ("waiting", "ready")
+
 
 @dataclasses.dataclass(frozen=True)
 class DigitalRules:

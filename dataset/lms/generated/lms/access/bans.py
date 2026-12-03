@@ -24,6 +24,18 @@ def get_ban_or_404(db: Session, ban_id: int) -> AccessBan:
     return ban
 
 
+def _validate_period(today: datetime.date, start: datetime.date, ends_on: datetime.date) -> None:
+    problems: list[dict[str, str]] = []
+    if start < today:
+        problems.append({"field": "starts_on", "problem": "starts_on must not be in the past"})
+    if ends_on < start:
+        problems.append({"field": "ends_on", "problem": "ends_on must not be before starts_on"})
+    elif (ends_on - start).days > MAX_BAN_DAYS:
+        problems.append({"field": "ends_on", "problem": f"ends_on must be at most {MAX_BAN_DAYS} days after starts_on"})
+    if problems:
+        raise ValidationFailed(problems)
+
+
 def create_ban(
     db: Session,
     now: datetime.datetime,
@@ -36,15 +48,7 @@ def create_ban(
     """LIB-ACC-29, LIB-ACC-33."""
     today = now.date()
     start = starts_on if starts_on is not None else today
-    problems: list[dict[str, str]] = []
-    if start < today:
-        problems.append({"field": "starts_on", "problem": "starts_on must not be in the past"})
-    if ends_on < start:
-        problems.append({"field": "ends_on", "problem": "ends_on must not be before starts_on"})
-    elif (ends_on - start).days > MAX_BAN_DAYS:
-        problems.append({"field": "ends_on", "problem": "ends_on must be at most 365 days after starts_on"})
-    if problems:
-        raise ValidationFailed(problems)
+    _validate_period(today, start, ends_on)
     overlapping = db.scalar(
         sa.select(AccessBan.id)
         .where(
@@ -81,8 +85,7 @@ def create_ban(
     if start == today:
         visit = open_visit_of_member(db, member.id)
         if visit is not None:
-            visit.left_at = now
-            visit.closed_by = "staff"
+            visit.close(now, "staff")
     return ban
 
 

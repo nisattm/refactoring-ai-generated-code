@@ -13,6 +13,9 @@ from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
 
 OPEN_STATUSES = ("submitted", "approved", "ordered")
+REVIEWABLE_STATUSES = ("submitted", "approved")  # may still be rejected, merged into or withdrawn by staff
+AWAITING_DELIVERY_STATUSES = ("approved", "ordered")
+COMMITTED_STATUSES = ("approved", "ordered", "available")  # a book was chosen for the suggestion
 
 
 class Suggestion(Base):

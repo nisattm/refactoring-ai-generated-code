@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Container
+from decimal import Decimal
 
 from lms.core.calendar import is_working_day
 
@@ -15,6 +16,14 @@ MIN_PERIOD_DAYS = 7  # LIB-ILL-11
 OUTGOING_DAYS = 28  # LIB-ILL-25
 MAX_TRIED_PARTNERS = 3  # LIB-ILL-07
 LOCAL_BUFFER_WORKING_DAYS = 3  # LIB-ILL-12
+
+# Value ranges of 26.1 (partners) and LIB-ILL-10 (replacement cost).
+MAX_REQUEST_FEE = Decimal("50.00")
+MAX_DAILY_LATE_FEE = Decimal("10.00")
+MIN_OUTGOING_LIMIT = 1
+MAX_OUTGOING_LIMIT = 20
+MIN_REPLACEMENT_COST = Decimal("0.01")
+MAX_REPLACEMENT_COST = Decimal("100000.00")
 
 
 def member_due_on(partner_due_on: datetime.date, holidays: Container[datetime.date]) -> datetime.date:

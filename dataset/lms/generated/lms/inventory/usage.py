@@ -8,6 +8,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.core.errors import Conflict
+from lms.inventory import rules
 from lms.inventory.models import ExpectedCopy, InventoryCount
 
 
@@ -16,7 +17,7 @@ def open_count_id_of_copy(db: Session, copy_id: int) -> int | None:
     stmt = (
         sa.select(InventoryCount.id)
         .join(ExpectedCopy, ExpectedCopy.count_id == InventoryCount.id)
-        .where(ExpectedCopy.copy_id == copy_id, InventoryCount.status == "open")
+        .where(ExpectedCopy.copy_id == copy_id, InventoryCount.status == rules.OPEN)
         .order_by(InventoryCount.id)
         .limit(1)
     )

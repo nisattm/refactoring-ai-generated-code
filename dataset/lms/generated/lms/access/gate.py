@@ -10,10 +10,10 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.access.cards import expire_cards
-from lms.access.models import AccessAlert, AccessBan, Card, DayPass, DeniedScan, Visit
+from lms.access.models import AccessAlert, Card, DayPass, DeniedScan, Visit
 from lms.access.occupancy import occupancy, settings_of
 from lms.access.schemas import ProcessOut, ScanOut
-from lms.access.usage import find_card, open_visit_of_member
+from lms.access.usage import ban_in_force, find_card, open_visit_of_member, open_visit_of_pass
 from lms.audit.service import record
 from lms.auth.models import User
 from lms.branches.models import Branch
@@ -68,11 +68,6 @@ def branch_open_now(
     return desk_open(now, holidays, load_schedule(db, branch_id))
 
 
-def _open_visit_of_pass(db: Session, day_pass_id: int) -> Visit | None:
-    stmt = sa.select(Visit).where(Visit.day_pass_id == day_pass_id, Visit.left_at.is_(None))
-    return db.scalar(stmt.limit(1))
-
-
 def _scanned(
     db: Session, now: datetime.datetime, actor: User, direction: str, result: str, visit: Visit
 ) -> ScanOut:
@@ -103,8 +98,7 @@ def _leave(db: Session, now: datetime.datetime, branch: Branch, visit: Visit | N
         raise Conflict(
             "The person is inside another branch", code="WRONG_BRANCH", details={"branch_id": visit.branch_id}
         )
-    visit.left_at = now
-    visit.closed_by = "exit"
+    visit.close(now, "exit")
     return visit
 
 
@@ -125,25 +119,26 @@ def scan(
             raise NotFound(f"Card {card_no} does not exist", details={"resource": "card", "card_no": card_no})
         if direction == "out":
             visit = _leave(db, now, branch, open_visit_of_member(db, card.member_id))
-            return _scanned(db, now, actor, direction, "left", visit)
-        visit = _enter_member(db, now, holidays, branch, card)
-        return _scanned(db, now, actor, direction, "entered", visit)
+        else:
+            visit = _enter_member(db, now, holidays, branch, card)
+    else:
+        assert pass_code is not None
+        day_pass = db.scalar(sa.select(DayPass).where(DayPass.code == pass_code))
+        if day_pass is None:
+            raise NotFound(f"Day pass {pass_code} does not exist", details={"resource": "day_pass", "code": pass_code})
+        if direction == "out":
+            visit = _leave(db, now, branch, open_visit_of_pass(db, day_pass.id))
+        else:
+            visit = _enter_pass(db, now, holidays, branch, day_pass)
+    return _scanned(db, now, actor, direction, "left" if direction == "out" else "entered", visit)
 
-    assert pass_code is not None
-    day_pass = db.scalar(sa.select(DayPass).where(DayPass.code == pass_code))
-    if day_pass is None:
-        raise NotFound(f"Day pass {pass_code} does not exist", details={"resource": "day_pass", "code": pass_code})
-    if direction == "out":
-        visit = _leave(db, now, branch, _open_visit_of_pass(db, day_pass.id))
-        return _scanned(db, now, actor, direction, "left", visit)
-    visit = _enter_pass(db, now, holidays, branch, day_pass)
-    return _scanned(db, now, actor, direction, "entered", visit)
 
-
-def _check_capacity(db: Session, now: datetime.datetime, branch: Branch, **who: Any) -> None:
+def _check_capacity(
+    db: Session, now: datetime.datetime, branch: Branch, *, card: Card | None = None, day_pass: DayPass | None = None
+) -> None:
     capacity = settings_of(db, branch.id)["capacity"]
     if capacity is not None and occupancy(db, branch.id) >= capacity:
-        _deny(db, now, branch.id, "BRANCH_FULL", "The branch is full", {"capacity": capacity}, **who)
+        _deny(db, now, branch.id, "BRANCH_FULL", "The branch is full", {"capacity": capacity}, card=card, day_pass=day_pass)
 
 
 def _enter_member(
@@ -171,17 +166,7 @@ def _enter_member(
         )
     if not branch_open_now(db, now, holidays, branch.id):
         _deny(db, now, branch.id, "BRANCH_NOT_OPEN", "The branch is not open now", {"branch_id": branch.id}, card=card)
-    ban = db.scalar(
-        sa.select(AccessBan)
-        .where(
-            AccessBan.member_id == member.id,
-            AccessBan.lifted_at.is_(None),
-            AccessBan.starts_on <= today,
-            AccessBan.ends_on >= today,
-        )
-        .order_by(AccessBan.ends_on.desc(), AccessBan.id.desc())
-        .limit(1)
-    )
+    ban = ban_in_force(db, member.id, today)
     if ban is not None:
         _deny(
             db,
@@ -278,8 +263,7 @@ def close_by_hand(db: Session, now: datetime.datetime, actor: User, visit: Visit
     """LIB-ACC-20."""
     if visit.left_at is not None:
         raise Conflict("The visit is already ended", code="VISIT_NOT_OPEN")
-    visit.left_at = now
-    visit.closed_by = "staff"
+    visit.close(now, "staff")
     record(
         db,
         at=now,
@@ -304,8 +288,7 @@ def close_after_hours(db: Session, now: datetime.datetime, holidays: Container[d
             continue
         closes_at = load_schedule(db, visit.branch_id).closes_at
         closing = datetime.datetime.combine(visit.entered_at.astimezone(LOCAL_TZ).date(), closes_at, LOCAL_TZ)
-        visit.left_at = min(closing, now)
-        visit.closed_by = "closing"
+        visit.close(min(closing, now), "closing")
         closed += 1
     db.flush()
     return closed

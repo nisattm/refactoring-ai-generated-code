@@ -26,12 +26,7 @@ def settings_of(db: Session, branch_id: int) -> dict[str, Any]:
     row = db.get(AccessSettings, branch_id)
     if row is None:
         return dict(DEFAULTS)
-    return {
-        "capacity": row.capacity,
-        "guest_entry": row.guest_entry,
-        "day_passes": row.day_passes,
-        "day_pass_price": row.day_pass_price,
-    }
+    return {name: getattr(row, name) for name in DEFAULTS}
 
 
 def settings_out(db: Session, branch_id: int) -> SettingsOut:
@@ -45,24 +40,30 @@ def settings_out(db: Session, branch_id: int) -> SettingsOut:
     )
 
 
+def _count_open(db: Session, branch_id: int, *conditions: sa.ColumnElement[bool]) -> int:
+    stmt = (
+        sa.select(sa.func.count())
+        .select_from(Visit)
+        .where(Visit.branch_id == branch_id, Visit.left_at.is_(None), *conditions)
+    )
+    return db.scalar(stmt) or 0
+
+
 def count_inside(db: Session, branch_id: int) -> tuple[int, int]:
     """(members, visitors) with an open visit at the branch."""
-    members = db.scalar(
-        sa.select(sa.func.count())
-        .select_from(Visit)
-        .where(Visit.branch_id == branch_id, Visit.left_at.is_(None), Visit.member_id.is_not(None))
-    )
-    visitors = db.scalar(
-        sa.select(sa.func.count())
-        .select_from(Visit)
-        .where(Visit.branch_id == branch_id, Visit.left_at.is_(None), Visit.day_pass_id.is_not(None))
-    )
-    return members or 0, visitors or 0
+    members = _count_open(db, branch_id, Visit.member_id.is_not(None))
+    visitors = _count_open(db, branch_id, Visit.day_pass_id.is_not(None))
+    return members, visitors
 
 
 def occupancy(db: Session, branch_id: int) -> int:
     members, visitors = count_inside(db, branch_id)
     return members + visitors
+
+
+def _plain(values: dict[str, Any]) -> dict[str, Any]:
+    """The values as written to the audit log: amounts as strings with two decimal places."""
+    return {k: format_amount(v) if isinstance(v, Decimal) else v for k, v in values.items()}
 
 
 def update_settings(
@@ -84,15 +85,9 @@ def update_settings(
     if row is None:
         row = AccessSettings(branch_id=branch_id)
         db.add(row)
-    row.capacity = new["capacity"]
-    row.guest_entry = new["guest_entry"]
-    row.day_passes = new["day_passes"]
-    row.day_pass_price = new["day_pass_price"]
+    for name in DEFAULTS:
+        setattr(row, name, new[name])
     db.flush()
-
-    def plain(values: dict[str, Any]) -> dict[str, Any]:
-        return {k: format_amount(v) if isinstance(v, Decimal) else v for k, v in values.items()}
-
     record(
         db,
         at=now,
@@ -100,7 +95,7 @@ def update_settings(
         actor_user_id=actor.id,
         entity_type="access_settings",
         entity_id=branch_id,
-        details=changes(plain(old), plain(new)),
+        details=changes(_plain(old), _plain(new)),
     )
     return settings_out(db, branch_id)
 
