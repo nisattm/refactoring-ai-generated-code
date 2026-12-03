@@ -1,49 +1,90 @@
-"""Request and response schemas of module 23 (section 31)."""
+"""Request and response schemas of the preservation package."""
 
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated
 
-from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, StrictInt, field_validator, model_validator
 
-from lms.core.money import Money
+from lms.core.money import ZERO, Money, format_amount
 from lms.core.schemas import RequestModel
+from lms.preservation.rules import (
+    MAX_BUDGET,
+    MAX_COST,
+    MAX_YEAR,
+    MIN_YEAR,
+    PRIORITY_NORMAL,
+    Condition,
+    JobKind,
+    JobStatus,
+    Outcome,
+    Priority,
+    Provider,
+    check_supplier_rule,
+)
 
-Condition = Literal["good", "worn", "fragile"]
-JobKind = Literal["repair", "rebinding", "conservation"]
-Provider = Literal["in_house", "supplier"]
-Priority = Literal["normal", "urgent"]
-JobStatus = Literal["requested", "approved", "sent", "returned", "cancelled", "lost"]
-Outcome = Literal["repaired", "unrepairable"]
-
-MIN_YEAR = 2000
-MAX_YEAR = 2100
-MAX_BUDGET = Decimal("1000000.00")
-MAX_COST = Decimal("100000.00")
-ZERO = Decimal("0.00")
+__all__ = [
+    "MAX_YEAR",
+    "MIN_YEAR",
+    "BudgetIn",
+    "BudgetOut",
+    "BudgetValue",
+    "Condition",
+    "CostValue",
+    "InspectionIn",
+    "InspectionOut",
+    "JobCreateIn",
+    "JobKind",
+    "JobOut",
+    "JobPatchIn",
+    "JobStatus",
+    "Outcome",
+    "PreservationProcessOut",
+    "PreservationReportOut",
+    "Priority",
+    "ProcessOut",
+    "Provider",
+    "RecoveryOut",
+    "RecoveryPage",
+    "RecoveryTotalsOut",
+    "RepairSuggestionOut",
+    "RepairSuggestionsOut",
+    "ReturnIn",
+    "ShipmentIn",
+    "ShipmentOut",
+    "SuggestionOut",
+    "SuggestionsOut",
+    "check_supplier_rule",
+]
 
 Note = Annotated[str, Field(max_length=500)]
 
 
-def _cost(value: Decimal) -> Decimal:
-    if not ZERO <= value <= MAX_COST:
-        raise ValueError("the cost must be between 0.00 and 100000.00")
-    return value
+def _in_range(upper: Decimal, message: str) -> AfterValidator:
+    """A validator that accepts the money values from zero up to ``upper`` and fails with ``message`` otherwise."""
+
+    def check(value: Decimal) -> Decimal:
+        if not ZERO <= value <= upper:
+            raise ValueError(message)
+        return value
+
+    return AfterValidator(check)
+
+
+CostValue = Annotated[
+    Money, _in_range(MAX_COST, f"the cost must be between {format_amount(ZERO)} and {format_amount(MAX_COST)}")
+]
+BudgetValue = Annotated[
+    Money, _in_range(MAX_BUDGET, f"amount must be between {format_amount(ZERO)} and {format_amount(MAX_BUDGET)}")
+]
 
 
 # --- budgets -------------------------------------------------------------------------------
 
 
 class BudgetIn(RequestModel):
-    amount: Money
-
-    @field_validator("amount")
-    @classmethod
-    def _amount(cls, value: Decimal) -> Decimal:
-        if not ZERO <= value <= MAX_BUDGET:
-            raise ValueError("amount must be between 0.00 and 1000000.00")
-        return value
+    amount: BudgetValue
 
 
 class BudgetOut(BaseModel):
@@ -80,14 +121,9 @@ class JobCreateIn(RequestModel):
     kind: JobKind
     provider: Provider
     supplier_id: StrictInt | None = None
-    priority: Priority = "normal"
-    estimated_cost: Money
+    priority: Priority = PRIORITY_NORMAL
+    estimated_cost: CostValue
     note: Note = ""
-
-    @field_validator("estimated_cost")
-    @classmethod
-    def _estimated(cls, value: Decimal) -> Decimal:
-        return _cost(value)
 
     @model_validator(mode="after")
     def _supplier(self) -> JobCreateIn:
@@ -95,39 +131,22 @@ class JobCreateIn(RequestModel):
         return self
 
 
-def check_supplier_rule(provider: str, supplier_id: int | None) -> None:
-    """LIB-PRE-08: ``supplier_id`` is required for ``supplier`` and null for ``in_house``."""
-    if provider == "supplier" and supplier_id is None:
-        raise ValueError("supplier_id is required for a supplier job")
-    if provider == "in_house" and supplier_id is not None:
-        raise ValueError("supplier_id must be null for an in-house job")
-
-
 class JobPatchIn(RequestModel):
-    """Any subset of the fields; ``supplier_id`` may be ``null``."""
+    """Any subset of the fields. Only ``supplier_id`` may be ``null``; the other fields are validated as their
+    plain types, so an explicit ``null`` is rejected, and an omitted field is not in ``model_fields_set``."""
 
-    kind: JobKind = None  # type: ignore[assignment]
-    provider: Provider = None  # type: ignore[assignment]
+    kind: JobKind = Field(default=None)
+    provider: Provider = Field(default=None)
     supplier_id: StrictInt | None = None
-    priority: Priority = None  # type: ignore[assignment]
-    estimated_cost: Money = None  # type: ignore[assignment]
-    note: Note = None  # type: ignore[assignment]
-
-    @field_validator("estimated_cost")
-    @classmethod
-    def _estimated(cls, value: Decimal) -> Decimal:
-        return _cost(value)
+    priority: Priority = Field(default=None)
+    estimated_cost: CostValue = Field(default=None)
+    note: Note = Field(default=None)
 
 
 class ReturnIn(RequestModel):
     outcome: Outcome
-    actual_cost: Money
+    actual_cost: CostValue
     cost_note: Note = ""
-
-    @field_validator("actual_cost")
-    @classmethod
-    def _actual(cls, value: Decimal) -> Decimal:
-        return _cost(value)
 
 
 class JobOut(BaseModel):
@@ -188,20 +207,26 @@ class ShipmentOut(BaseModel):
 # --- processing, suggestions, reports ----------------------------------------------------------
 
 
-class ProcessOut(BaseModel):
+class PreservationProcessOut(BaseModel):
     overdue: int
     newly_overdue: int
     expired_requests: int
 
 
-class SuggestionOut(BaseModel):
+class RepairSuggestionOut(BaseModel):
     copy_id: int
     barcode: str
     reason: str
 
 
-class SuggestionsOut(BaseModel):
-    items: list[SuggestionOut]
+class RepairSuggestionsOut(BaseModel):
+    items: list[RepairSuggestionOut]
+
+
+# The API layer imports the short names.
+ProcessOut = PreservationProcessOut
+SuggestionOut = RepairSuggestionOut
+SuggestionsOut = RepairSuggestionsOut
 
 
 class PreservationReportOut(BaseModel):
