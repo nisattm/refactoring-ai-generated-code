@@ -28,25 +28,34 @@ def mark_missing(db: Session, now: datetime.datetime, copy: Copy) -> None:
     set_status(copy, "missing")
     copy.missing_since = now.date()
     db.flush()
-    if was == "on_hold":  # LIB-INV-20
-        reservation = db.scalar(
-            sa.select(Reservation).where(Reservation.copy_id == copy.id, Reservation.status == "ready")
-        )
-        if reservation is not None:
-            reservation.status = "waiting"
-            reservation.copy_id = None
-            reservation.ready_on = None
-            reservation.hold_until = None
-            db.flush()
-            notify_reservation(db, now, "reservation_delayed", reservation)
-    elif was == "on_reserve":  # LIB-INV-21
-        item_id = copy.reserve_item_id
-        copy.reserve_item_id = None
-        copy.reserve_course_id = None
-        db.flush()
-        item = db.get(ReadingListItem, item_id) if item_id is not None else None
-        if item is not None:
-            refresh_item_status(db, item)
+    if was == "on_hold":
+        _requeue_ready_reservation(db, now, copy)
+    elif was == "on_reserve":
+        _detach_from_reserve(db, copy)
+
+
+def _requeue_ready_reservation(db: Session, now: datetime.datetime, copy: Copy) -> None:
+    """LIB-INV-20: the ready reservation of the copy goes back to ``waiting``."""
+    reservation = db.scalar(sa.select(Reservation).where(Reservation.copy_id == copy.id, Reservation.status == "ready"))
+    if reservation is None:
+        return
+    reservation.status = "waiting"
+    reservation.copy_id = None
+    reservation.ready_on = None
+    reservation.hold_until = None
+    db.flush()
+    notify_reservation(db, now, "reservation_delayed", reservation)
+
+
+def _detach_from_reserve(db: Session, copy: Copy) -> None:
+    """LIB-INV-21: the copy leaves its course reserve and the reading list item is refreshed."""
+    item_id = copy.reserve_item_id
+    copy.reserve_item_id = None
+    copy.reserve_course_id = None
+    db.flush()
+    item = db.get(ReadingListItem, item_id) if item_id is not None else None
+    if item is not None:
+        refresh_item_status(db, item)
 
 
 def restore_copy(
@@ -76,7 +85,7 @@ def found_copy(
 ) -> Copy:
     """LIB-INV-22."""
     require_active_branch(db, "branch_id", branch_id)
-    if copy.status not in ("missing", "lost"):
+    if copy.status not in rules.UNACCOUNTED_STATUSES:
         raise invalid_status(copy, "marking as found")
     previous = copy.status
     restore_copy(db, now, actor.id, holidays, copy, branch_id)
@@ -97,11 +106,11 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]
     limit = now - datetime.timedelta(days=rules.COUNT_EXPIRY_DAYS)
     stale = db.scalars(
         sa.select(InventoryCount)
-        .where(InventoryCount.status == "open", InventoryCount.started_at < limit)
+        .where(InventoryCount.status == rules.OPEN, InventoryCount.started_at < limit)
         .order_by(InventoryCount.id)
     ).all()
     for count in stale:
-        count.status = "cancelled"
+        count.status = rules.CANCELLED
         count.cancel_reason = "expired"
     cutoff = now.date() - datetime.timedelta(days=rules.MISSING_LOST_DAYS)
     long_missing = db.scalars(
