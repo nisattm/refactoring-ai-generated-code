@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 from collections.abc import Callable
 from typing import Annotated
 
@@ -11,6 +10,7 @@ import sqlalchemy as sa
 from fastapi import Depends, Request
 
 from lms.auth.models import AuthSession, User
+from lms.auth.tokens import hash_token
 from lms.core.clock import local_now
 from lms.core.db import SessionDep
 from lms.core.errors import Forbidden, Unauthenticated
@@ -23,10 +23,6 @@ class Principal:
 
     user: User
     session: AuthSession
-
-
-def hash_token(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
 def _bearer_token(request: Request) -> str | None:

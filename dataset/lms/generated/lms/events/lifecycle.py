@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime
 
-import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.audit.service import record
@@ -96,15 +95,6 @@ def mark_cancelled(
     )
 
 
-def active_registrations(db: Session, event_id: int) -> list[EventRegistration]:
-    stmt = (
-        sa.select(EventRegistration)
-        .where(EventRegistration.event_id == event_id, EventRegistration.status.in_(("registered", "waitlisted")))
-        .order_by(EventRegistration.id)
-    )
-    return list(db.scalars(stmt))
-
-
 def cancel_event(db: Session, now: datetime.datetime, actor: User, event: Event, reason: str) -> None:
     """LIB-EVT-10: the event becomes ``cancelled``; every active registration is cancelled, its open fee waived and
     its member notified."""
@@ -119,7 +109,7 @@ def cancel_event(db: Session, now: datetime.datetime, actor: User, event: Event,
         entity_id=event.id,
         details={"reason": reason, "date": event.date.isoformat()},
     )
-    for reg in active_registrations(db, event.id):
+    for reg in queries.active_registrations(db, event.id):
         mark_cancelled(db, now, actor, reg, "event_cancelled")
         waive_fee(db, now, actor, reg, WAIVE_EVENT_CANCELLED, unpaid_only=False)
         notify_event(
@@ -190,8 +180,7 @@ def release_member(
             waive_fee(db, now, actor, reg, WAIVE_TIMELY, unpaid_only=True)
         if was_registered:
             freed[event.id] = event
-    for event in sorted(freed.values(), key=lambda e: (e.date, e.start_time, e.id)):
-        promote_waiting(db, now, actor, event)
+    for event in sorted(freed.values(), key=lambda e: (e.date, e.start_time, e.id)):        promote_waiting(db, now, actor, event)
     return cancelled
 
 

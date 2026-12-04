@@ -15,6 +15,12 @@ from lms.core.timeutil import TZDateTime
 LEVELS = ("none", "bronze", "silver", "gold")
 BOOK_SOURCES = ("loan", "manual")
 
+# Program statuses: the ones that can still change, and the ones members may see (LIB-RDP-07).
+OPEN_PROGRAM_STATUSES = ("draft", "published")
+MEMBER_VISIBLE_PROGRAM_STATUSES = ("published", "closed")
+# Participation statuses that count as participants.
+COUNTED_STATUSES = ("active", "completed")
+
 
 class Program(Base):
     __tablename__ = "programs"
@@ -40,6 +46,11 @@ class Program(Base):
     def is_running(self, day: datetime.date) -> bool:
         """34.1: ``published`` and ``starts_on`` <= day <= ``ends_on``."""
         return self.status == "published" and self.starts_on <= day <= self.ends_on
+
+    @classmethod
+    def running_clause(cls, day: datetime.date) -> sa.ColumnElement[bool]:
+        """SQL form of :meth:`is_running`."""
+        return sa.and_(cls.status == "published", cls.starts_on <= day, cls.ends_on >= day)
 
 
 class ProgramBook(Base):
