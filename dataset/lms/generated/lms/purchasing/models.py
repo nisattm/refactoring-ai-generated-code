@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+from collections.abc import Iterable
 from decimal import Decimal
 
 import sqlalchemy as sa
@@ -13,9 +14,24 @@ from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
 
 
+DRAFT = "draft"
+ORDERED = "ordered"
+PARTIALLY_RECEIVED = "partially_received"
+RECEIVED = "received"
+CANCELLED = "cancelled"
+
+# Status groups: the statuses in which an action on an order is allowed.
+EDITABLE = (DRAFT,)
+CANCELLABLE = (DRAFT, ORDERED)
+RECEIVABLE = (ORDERED, PARTIALLY_RECEIVED)
+
+_ZERO = Decimal("0")
+_TABLE_OPTIONS ={"sqlite_autoincrement": True}
+
+
 class Supplier(Base):
     __tablename__ = "suppliers"
-    __table_args__ = {"sqlite_autoincrement": True}
+    __table_args__ = _TABLE_OPTIONS
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(sa.String(200))
@@ -28,12 +44,12 @@ class Supplier(Base):
 
 class PurchaseOrder(Base):
     __tablename__ = "purchase_orders"
-    __table_args__ = {"sqlite_autoincrement": True}
+    __table_args__ = _TABLE_OPTIONS
 
     id: Mapped[int] = mapped_column(primary_key=True)
     supplier_id: Mapped[int] = mapped_column(sa.ForeignKey("suppliers.id"), index=True)
     branch_id: Mapped[int] = mapped_column(sa.ForeignKey("branches.id"), index=True)
-    status: Mapped[str] = mapped_column(sa.String(20), default="draft", index=True)
+    status: Mapped[str] = mapped_column(sa.String(20), default=DRAFT, index=True)
     created_by: Mapped[int] = mapped_column(sa.ForeignKey("users.id"))
     created_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
     ordered_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
@@ -41,10 +57,7 @@ class PurchaseOrder(Base):
 
 class PurchaseOrderLine(Base):
     __tablename__ = "purchase_order_lines"
-    __table_args__ = (
-        sa.UniqueConstraint("order_id", "book_id"),
-        {"sqlite_autoincrement": True},
-    )
+    __table_args__ = (sa.UniqueConstraint("order_id", "book_id"), _TABLE_OPTIONS)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     order_id: Mapped[int] = mapped_column(sa.ForeignKey("purchase_orders.id"), index=True)
@@ -52,3 +65,8 @@ class PurchaseOrderLine(Base):
     quantity: Mapped[int]
     unit_price: Mapped[Decimal] = mapped_column(MoneyType)
     received_quantity: Mapped[int] = mapped_column(default=0)
+
+
+def order_total(lines: Iterable[PurchaseOrderLine]) -> Decimal:
+    """The total price of the lines of an order."""
+    return sum((line.quantity * line.unit_price for line in lines), _ZERO)
