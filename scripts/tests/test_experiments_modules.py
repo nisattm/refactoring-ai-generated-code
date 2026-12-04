@@ -11,6 +11,8 @@ import shutil
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPTS = Path(__file__).resolve().parents[1]
 REPO = SCRIPTS.parent
 sys.path.insert(0, str(SCRIPTS / "tests" / "fixtures" / "experiments"))
@@ -83,6 +85,7 @@ def make_modules_project(tmp_path) -> dict:
     (project["prompts"] / "iterative-module-round-1.md").write_text("Refactor {module_name} ({module_paths}).\n")
     (project["prompts"] / "iterative-module-round-n.md").write_text(
         "{reverted}\n{feedback}\nReview {round} of {max_rounds}: {module_name} ({module_paths}).\n")
+    shutil.copy(Path(run_modules.__file__).parent / "prompts" / "module-retry.md", project["prompts"])   # the real one
     return project
 
 
@@ -614,3 +617,145 @@ def test_an_older_runs_csv_is_rewritten_with_the_new_header(tmp_path, monkeypatc
     assert [(r["run_id"], r["measure_s"], r["modules"]) for r in rows][0] == ("old1", "12.5", "")
     assert rows[1]["run_id"] == "s8" and rows[1]["modules"] == "2"
     assert not path.with_suffix(".csv.tmp").exists()
+
+
+# --- 4 December: the next attempt is told why the previous one failed; network errors; limit cuts in Iterative ----
+
+def prompt_of(tmp_path, number):
+    args = support.fake_args(tmp_path, number)
+    return args[args.index("-p") + 1]
+
+
+def test_a_retry_is_told_which_tests_failed(tmp_path, monkeypatch):
+    calls = [{"write": BROKEN_LOANS}, {"write": BETTER_LOANS}, {"write": BETTER_CORE}]
+    _, _, code, rec = start(tmp_path, monkeypatch, calls, run_id="t1")
+    assert code == 0 and [a["passed"] for a in rec["modules"][0]["attempts"]] == [False, True]
+    first, retry, core = (prompt_of(tmp_path, n) for n in (1, 2, 3))
+    assert first.startswith("Refactor ") and core.startswith("Refactor ")            # attempt 1: the prompt as it is
+    assert retry.startswith("This is attempt 2 for this module.") and "T-A-02-a: AssertionError" in retry
+    assert retry.endswith(first.replace("Loans", "Loans"))                          # then the module prompt unchanged
+    saved = (tmp_path / "out" / "single" / "t1" / "modules" / "m05" / "a1" / "retry.txt").read_text()
+    assert saved in retry and "Stopper" not in retry and "smell" not in retry.lower()
+    assert rec["retry_prompt_sha256"]
+
+
+class ApiToolkit(ScopedToolkit):
+    """An API change, with the differences measure.py writes to openapi/diff.txt."""
+
+    def measure(self, run, tree, out, label, code_sha, test_set, previous_best, **scope):
+        result = super().measure(run, tree, out, label, code_sha, test_set, previous_best, **scope)
+        if json.loads((out / "measure.json").read_text()).get("api_change_kind"):
+            (out / "openapi").mkdir(exist_ok=True)
+            (out / "openapi" / "diff.txt").write_text(
+                'PATCH /books/{book_id} requestBody/content/application/json/schema/properties/title/type: "string" '
+                '-> (missing)\n')
+        return result
+
+
+def test_a_retry_is_told_how_the_api_changed(tmp_path, monkeypatch):
+    project = make_modules_project(tmp_path)
+    api = {"lms/loans/service.py": "def fee(days):\n    return 2 * days\n", "lms/loans/quality.json": quality(api=True)}
+    support.scenario(monkeypatch, tmp_path, [{"write": api}, {"write": BETTER_LOANS}, {"write": BETTER_CORE}])
+    code = run_modules.main(["--approach", "single", *support.argv(project, "t2")], ApiToolkit())
+    assert code == 0
+    retry = prompt_of(tmp_path, 2)
+    assert "The REST API changed: the OpenAPI schema differs from the original in these places" in retry
+    assert 'PATCH /books/{book_id} requestBody/content/application/json/schema/properties/title/type' in retry
+
+
+def test_iterative_retry_gets_the_note_on_its_first_call_only(tmp_path, monkeypatch):
+    calls = [{"write": BETTER_LOANS}, DONE, {"write": BETTER_LOANS}, DONE, {"write": BETTER_CORE}, DONE]
+    project = make_modules_project(tmp_path)
+    support.scenario(monkeypatch, tmp_path, calls)
+
+    class FailFirstStopper(ScopedToolkit):        # round 1 is accepted inside the attempt, the stopper then fails
+        def measure(self, run, tree, out, label, code_sha, test_set, previous_best, **scope):
+            if label.endswith("modules-m05-a1"):
+                (tree / "lms" / "loans" / "quality.json").write_text(quality(fail={"feedback": ["T-A-02-a"]}))
+            return super().measure(run, tree, out, label, code_sha, test_set, previous_best, **scope)
+
+    code = run_modules.main(["--approach", "iterative", *support.argv(project, "t3")], FailFirstStopper())
+    rec = json.loads((tmp_path / "out" / "iterative" / "t3" / "run.json").read_text())
+    assert code == 0 and [a["passed"] for a in rec["modules"][0]["attempts"]] == [False, True]
+    assert prompt_of(tmp_path, 3).startswith("This is attempt 2 for this module.")   # first call of attempt 2
+    assert not prompt_of(tmp_path, 4).startswith("This is attempt")                  # its second call
+
+
+def test_api_differences_name_the_operation_and_the_field():
+    import measure
+    def schema(title):
+        return {"paths": {"/books/{book_id}": {"patch": {"requestBody": {"content": {"application/json": {
+            "schema": {"$ref": "#/components/schemas/BookUpdate"}}}}}, "get": {"summary": "x"}}},
+            "components": {"schemas": {"BookUpdate": {"properties": {"title": title}}}}}
+    before, after = schema({"type": "string"}), schema({"anyOf": [{"type": "string"}, {"type": "null"}]})
+    lines = measure.api_diff_lines(before, after)
+    assert lines == ['PATCH /books/{book_id} requestBody/content/application/json/schema/properties/title/anyOf: '
+                     '(missing) -> [{"type": "string"}, {"type": "null"}]',
+                     'PATCH /books/{book_id} requestBody/content/application/json/schema/properties/title/type: '
+                     '"string" -> (missing)']
+    renamed = json.loads(json.dumps(before).replace("BookUpdate", "BookPatch"))
+    assert measure.api_diff_lines(before, renamed) == ["the schema differs outside the operations (schema names or "
+                                                       "top-level fields)"]
+    many = schema({f"f{i}": i for i in range(50)})
+    assert measure.api_diff_lines(before, many, limit=5)[-1] == "... and 46 more difference(s)"
+
+
+def test_iterative_limit_cut_after_a_round_starts_the_attempt_again(tmp_path, monkeypatch):
+    # found on 4 December: the round tag set before the cut stopped the restart ("tag ... already exists")
+    project = make_modules_project(tmp_path)
+    calls = [{"write": BETTER_LOANS}, {"limit": True}, {"write": BETTER_LOANS}, DONE, {"write": BETTER_CORE}, DONE]
+    support.scenario(monkeypatch, tmp_path, calls)
+    assert run_modules.main(["--approach", "iterative", *support.argv(project, "t4")], ScopedToolkit()) == \
+        common.EXIT_LIMIT
+    code = run_modules.main(["--approach", "iterative", *support.argv(project, "t4", "--resume-run")], ScopedToolkit())
+    rec = json.loads((tmp_path / "out" / "iterative" / "t4" / "run.json").read_text())
+    assert code == 0 and rec["outcome"] == "success"
+    cut = rec["limit_cuts"][0]
+    assert cut["tags_removed"] == ["exp/iterative/t4/m05-a1-r1"] and cut["discarded_calls"] == [1, 2]
+    assert [r["tag"] for r in rec["modules"][0]["attempts"][0]["rounds"]] == ["exp/iterative/t4/m05-a1-r1"]
+
+
+def test_a_network_error_starts_the_attempt_again_after_a_pause(tmp_path, monkeypatch):
+    slept = []
+    monkeypatch.setattr(common, "SLEEP", slept.append)
+    calls = [{"write": BETTER_LOANS}, {"write": {"lms/core/half.py": "1\n"}, "network": True}, {"write": BETTER_CORE}]
+    project, _, code, rec = start(tmp_path, monkeypatch, calls, run_id="t5")
+    assert code == 0 and rec["outcome"] == "success" and slept == [run_modules.NETWORK_WAIT_S]
+    (retry,) = rec["network_retries"]
+    assert retry["module"] == 1 and retry["attempt"] == 1 and retry["discarded_calls"] == [2]
+    assert "ENOTFOUND" in retry["error"]
+    assert [a["attempt"] for a in rec["modules"][1]["attempts"]] == [1] and rec["modules"][1]["result"] == "passed"
+    assert not (tmp_path / "work-t5" / "model" / "lms" / "core" / "half.py").exists()
+    assert [c["status"] for c in rec["calls"]] == ["ok", "network", "ok"]
+
+
+def test_iterative_network_error_after_a_round_drops_its_tag(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "SLEEP", lambda s: None)
+    calls = [{"write": BETTER_LOANS}, {"network": True}, {"write": BETTER_LOANS}, DONE, {"write": BETTER_CORE}, DONE]
+    _, _, code, rec = start(tmp_path, monkeypatch, calls, approach="iterative", run_id="t6")
+    assert code == 0 and rec["network_retries"][0]["tags_removed"] == ["exp/iterative/t6/m05-a1-r1"]
+
+
+def test_too_many_network_errors_make_the_run_invalid(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "SLEEP", lambda s: None)
+    calls = [{"network": True}] * (run_modules.MAX_NETWORK_RETRIES + 1)
+    _, _, code, rec = start(tmp_path, monkeypatch, calls, run_id="t7")
+    assert code == common.EXIT_INVALID and rec["outcome"] == "invalid" and rec["valid"] is False
+    assert len(rec["network_retries"]) == run_modules.MAX_NETWORK_RETRIES + 1
+    assert rec["reasons"][0] == f"the API server could not be reached {run_modules.MAX_NETWORK_RETRIES + 1} times"
+
+
+@pytest.mark.parametrize("result, stderr, status", [
+    ({"is_error": True, "subtype": "success", "terminal_reason": "api_error",
+      "result": "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)"}, "", "network"),
+    ({"is_error": True, "subtype": "error_during_execution", "api_error_status": 529, "result": "Overloaded"}, "",
+     "network"),
+    (None, "Error: getaddrinfo EAI_AGAIN api.anthropic.com", "network"),
+    ({"is_error": True, "subtype": "success", "result": "Claude AI usage limit reached", "api_error_status": 429},
+     "", "limit"),
+    ({"is_error": True, "subtype": "success", "result": "Not logged in · Please run /login"}, "", "ok"),
+])
+def test_network_errors_are_told_apart(result, stderr, status):
+    got, invalid = common.check_call({"init": None, "result": result}, stderr, None)
+    assert got == status
+    assert bool(invalid) == (status != "limit")      # outside module mode a network error still makes a run invalid

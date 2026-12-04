@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import importlib
 import shutil
 import subprocess
@@ -71,7 +72,8 @@ class SingleHooks(Hooks):
 
     def module_call(self, run, module):
         text = common.load_prompt(run.prompts, MODULE_PROMPTS["single"])
-        prompt = common.fill_prompt(text, module_name=module["name"], module_paths=", ".join(module["paths"]))
+        prompt = common.retry_prefix(run.prompts, module) + common.fill_prompt(
+            text, module_name=module["name"], module_paths=", ".join(module["paths"]))
         call = run.call(prompt, f"single-m{module['no']}", None)
         return {"status": call["status"], "invalid": call["invalid"], "calls": [call["number"]],
                 "rate_limit": call.get("rate_limit")}
@@ -101,6 +103,8 @@ class IterativeHooks(Hooks):
                 text = common.load_prompt(run.prompts, MODULE_PROMPTS["iterative-n"])
             prompt = common.fill_prompt(text, module_name=module["name"], module_paths=", ".join(paths),
                                         round=k, max_rounds=common.MAX_CALLS, feedback=feedback, reverted=sentence)
+            if k == 1:
+                prompt = common.retry_prefix(run.prompts, module) + prompt
             before = run.ws.listing()
             call = run.call(prompt, f"iterative-m{module['no']}-c{k}", session)
             calls.append(call["number"])
@@ -186,7 +190,9 @@ def module_info(run: Run, module: dict, attempt: int) -> dict:
     cut): ``tests_dir`` (the module's test subset) and ``tests_before`` (its starting results)."""
     no = module["no"]
     folder = run.ws.root / "modules" / f"m{no:02d}"
-    return {**module, "attempt": attempt, "position": run.state["order"].index(no) + 1,
+    previous = run.out / "modules" / f"m{no:02d}" / f"a{attempt - 1}" / "retry.txt"
+    retry = previous.read_text(encoding="utf-8") if attempt > 1 and previous.is_file() else ""
+    return {**module, "attempt": attempt, "retry_feedback": retry, "position": run.state["order"].index(no) + 1,
             "of": len(run.state["order"]), "test_command": mod.TEST_COMMAND,
             "tests": run.state["tests"][str(no)], "tests_dir": str(folder / "tests"),
             "tests_before": str(folder / "tests_before.csv"), "hashes": str(folder / "test-hashes.json"),
@@ -260,6 +266,32 @@ def write_failure_feedback(run: Run, folder: Path, tests_before: Path, reasons: 
         if detail.strip():
             lines += ["", detail.rstrip("\n")]
     (folder / "feedback.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (folder / "retry.txt").write_text(retry_text(facts, detail if tests_csv.is_file() else "", folder),
+                                      encoding="utf-8")
+
+
+def retry_text(facts: dict, test_feedback: str, folder: Path) -> str:
+    """What the next attempt of the module is told (``retry.txt``, 4 December): the failing tests with their messages
+    (W2 format), the API differences (``openapi/diff.txt`` of the measurement), a code that does not load, a timeout.
+    Only behaviour: the stopper never fails on metrics, and a metric that cannot be measured is named, not valued."""
+    parts = []
+    if facts["status"] == "timeout":
+        parts.append("The tests did not finish in time (they timed out twice).")
+    if facts["regressions"] and test_feedback.strip():
+        parts.append("Tests that passed before the attempt and fail after it:\n" + test_feedback.rstrip("\n"))
+    elif facts["regressions"]:
+        parts.append(f"{facts['regressions']} test(s) that passed before fail after it: "
+                     + ", ".join(facts["regression_cases"][:20]))
+    if facts["api_loads"] is False:
+        parts.append("The code does not load: the OpenAPI schema of the application cannot be built.")
+    elif facts["api_changed"]:
+        diff = folder / "openapi" / "diff.txt"
+        lines = diff.read_text(encoding="utf-8").rstrip("\n") if diff.is_file() else ""
+        parts.append("The REST API changed: the OpenAPI schema differs from the original"
+                     + (" in these places (before -> after):\n" + lines if lines else "."))
+    if facts["invalid_metrics"] or facts["status"] == "not_measurable":
+        parts.append("The code could not be analysed (for example a file that does not parse).")
+    return "\n\n".join(parts) + "\n" if parts else ""
 
 
 def stopper(run: Run, module: dict, info: dict, start_commit: str) -> tuple[bool, dict]:
@@ -305,9 +337,11 @@ def limit_stop(run: Run, outcome: dict, auto_resume: bool) -> bool:
     """A usage-limit cut in a module (K4). Returns True when the loop may go on (after waiting for the 5-hour
     window); otherwise the run is left as ``limit_cut`` with its state saved."""
     info = common.limit_info(outcome.get("rate_limit"))
-    run.record.setdefault("limit_cuts", []).append({"module": run.state["current"], "kind": info["kind"],
-                                                    "resets_at": info["resets_at"], "cut_at": common.CLOCK()})
     run.ws.restore(run.state["module_start"])
+    dropped = drop_unfinished_attempt(run)       # an Iterative round tagged before the cut would block the restart
+    run.record.setdefault("limit_cuts", []).append({"module": run.state["current"], "kind": info["kind"],
+                                                    "resets_at": info["resets_at"], "cut_at": common.CLOCK(),
+                                                    "discarded_calls": outcome.get("calls") or [], **dropped})
     if auto_resume and info["kind"] == "five_hour" and info["resets_at"] is not None:
         held = run.lock is not None and run.lock.held
         if held:
@@ -329,6 +363,38 @@ def limit_stop(run: Run, outcome: dict, auto_resume: bool) -> bool:
     return False
 
 
+MAX_NETWORK_RETRIES = 5        # per run
+NETWORK_WAIT_S = 300
+
+
+def network_retry(run: Run, outcome: dict) -> bool:
+    """A call that could not reach the API server (sm01, 3 December: ENOTFOUND after 5 hours). Like a usage-limit
+    cut: the attempt's changes, round tags and measurement folders are dropped and the same attempt starts again
+    after a pause; its calls stay in run.json and the cost log. Returns False after ``MAX_NETWORK_RETRIES``: then the
+    run is invalid as before."""
+    retries = run.record.setdefault("network_retries", [])
+    run.ws.restore(run.state["module_start"])
+    dropped = drop_unfinished_attempt(run)
+    retries.append({"module": run.state["current"], "attempt": run.state["attempt"], "at": common.now(),
+                    "error": "; ".join(outcome.get("invalid") or [])[:300],
+                    "discarded_calls": outcome.get("calls") or [], **dropped})
+    if len(retries) > MAX_NETWORK_RETRIES:
+        save_state(run)
+        return False
+    held = run.lock is not None and run.lock.held
+    if held:
+        run.lock.__exit__()
+    run.event(f"the API server could not be reached in module {run.state['current']}: attempt "
+              f"{run.state['attempt']} starts again from its clean state in {NETWORK_WAIT_S // 60} min "
+              f"({len(retries)} of {MAX_NETWORK_RETRIES})")
+    common.SLEEP(NETWORK_WAIT_S)
+    if held:
+        run.lock.acquire(None)
+    run.record["wait_s"] = round(run.record.get("wait_s", 0) + NETWORK_WAIT_S, 1)
+    save_state(run)
+    return True
+
+
 def loop(run: Run, hooks: Hooks, auto_resume: bool) -> int:
     s = run.state
     while s["position"] < len(s["order"]):
@@ -346,6 +412,11 @@ def loop(run: Run, hooks: Hooks, auto_resume: bool) -> int:
             if limit_stop(run, outcome, auto_resume):
                 continue
             return common.EXIT_LIMIT
+        if outcome["status"] == "network":
+            if network_retry(run, outcome):
+                continue
+            return run.finish("invalid", False, [f"the API server could not be reached {MAX_NETWORK_RETRIES + 1} "
+                                                 f"times"] + (outcome["invalid"] or []))
         if outcome["invalid"] or outcome["status"] != "ok":
             return run.finish("invalid", False, outcome["invalid"] or [f"call status {outcome['status']}"])
         outside = run.ws.discard_outside_paths(before, module["paths"])
@@ -414,6 +485,8 @@ def execute(run: Run, hooks: Hooks, auto_resume: bool) -> int:
     run.state = {"modules": modules, "order": order, "position": 0, "current": None, "attempt": 1,
                  "module_start": None, "tests": prepare_module_tests(run, modules), "prepared": False}
     run.record.update({"mode": "modules", "order": order, "modules": [], "max_attempts": MAX_ATTEMPTS,
+                       "retry_prompt_sha256": hashlib.sha256(common.load_prompt(run.prompts, common.RETRY_PROMPT)
+                                                             .encode("utf-8")).hexdigest(),
                        "module_paths_from": common.repo_relative(mod.files_csv(run.baseline), run.repo)})
     save_state(run)
     run.event(f"module mode: {len(order)} modules, order {order}")

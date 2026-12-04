@@ -573,3 +573,14 @@ def test_the_reviewer_gets_the_module_and_the_test_output_only():
     assert "Read only the files of that module" in prompt("reviewer.md")
     assert all("diff" not in prompt(name).lower() for name in ma.MODULE_PROMPT_FILES)
     assert "Read only the list and the files of that module." in prompt("refactoring.md")
+
+
+def test_the_retry_orchestrator_is_told_why_the_attempt_failed(tmp_path, monkeypatch):
+    # 4 December (Nisa): the stopper's findings go before the orchestrator prompt of the next attempt
+    broken = {"lms/loans/service.py": "def fee(days):\n    return 0\n",
+              "lms/loans/quality.json": support.quality(fail={"feedback": ["T-A-02-a"]})}
+    calls = [ANALYZER, module_steps(broken), module_steps(BETTER_LOANS), module_steps(BETTER_CORE)]
+    _, _, code, _ = start(tmp_path, monkeypatch, calls)
+    first, retry, core = (value_of(args_of(tmp_path, n), "-p") for n in (2, 3, 4))
+    assert code == 0 and not first.startswith("This is attempt") and not core.startswith("This is attempt")
+    assert retry.startswith("This is attempt 2 for this module.") and "T-A-02-a: AssertionError" in retry
