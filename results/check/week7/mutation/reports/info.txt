@@ -1,0 +1,2 @@
+module=reports children=8 mutmut=3.8.1
+seconds=2441
