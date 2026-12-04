@@ -1,4 +1,4 @@
-"""Request and response schemas of module 24 (section 32)."""
+"""Request and response schemas of the inventory counts."""
 
 from __future__ import annotations
 
@@ -7,15 +7,14 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StrictInt
 
 from lms.core.schemas import RequestModel
+from lms.inventory import rules
+from lms.inventory.rules import MAX_YEAR, MIN_YEAR
 
-CountStatus = Literal["open", "closed", "applied", "cancelled"]
-ScanResult = Literal[
-    "unknown", "duplicate", "expected", "found_lost", "withdrawn", "wrong_branch", "unexpected_status", "out_of_scope"
-]
-Outcome = Literal["found", "missing", "moved"]
+__all__ = ["MAX_YEAR", "MIN_YEAR"]
 
-MIN_YEAR = 2000
-MAX_YEAR = 2100
+CountStatus = Literal[*rules.COUNT_STATUSES]
+ScanResult = Literal[*rules.SCAN_RESULTS]
+Outcome = Literal[*rules.LINE_OUTCOMES]
 
 
 class CountIn(RequestModel):
@@ -41,6 +40,8 @@ class SummaryOut(BaseModel):
 
 
 class ProblemsOut(BaseModel):
+    # One counter for each of ``rules.PROBLEM_RESULTS``: the fields must be exactly those names, in that order
+    # (checked by ``check_problem_fields``). A comment, not a docstring, so that the OpenAPI schema stays the same.
     unknown: int
     duplicate: int
     found_lost: int
@@ -130,3 +131,12 @@ class InventoryReportRowOut(BaseModel):
 
 class InventoryYearReportOut(BaseModel):
     items: list[InventoryReportRowOut]
+
+
+def check_problem_fields() -> None:
+    """Raise if ``ProblemsOut`` and ``rules.PROBLEM_RESULTS`` differ, so that a new result is not dropped silently."""
+    if tuple(ProblemsOut.model_fields) != rules.PROBLEM_RESULTS:
+        raise RuntimeError("ProblemsOut must have exactly the fields of rules.PROBLEM_RESULTS")
+
+
+check_problem_fields()
