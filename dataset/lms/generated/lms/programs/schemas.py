@@ -1,18 +1,38 @@
-"""Request and response schemas of module 26 (section 34)."""
+"""Request and response schemas of the reading programs, and the functions that build the responses."""
 
 from __future__ import annotations
 
 import datetime
+from collections.abc import Collection
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, get_args
 
-from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, StrictBool, StrictInt, field_validator
 
 from lms.core.money import ZERO, Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime
-from lms.programs.models import Entry, Participation, Program
-from lms.programs.rules import MAX_REWARD
+from lms.programs.models import (
+    AUDIENCES,
+    ENTRY_SOURCES,
+    PARTICIPATION_STATUSES,
+    PROGRAM_STATUSES,
+    Entry,
+    Participation,
+    Program,
+)
+from lms.programs.rules import (
+    DESCRIPTION_MAX_LENGTH,
+    GOAL_MAX,
+    GOAL_MIN,
+    MAX_FEATURED,
+    MAX_PARTICIPANTS_MAX,
+    MAX_PARTICIPANTS_MIN,
+    MAX_REWARD,
+    NAME_MAX_LENGTH,
+    NAME_MIN_LENGTH,
+    NOTE_MAX_LENGTH,
+)
 from lms.rooms.schemas import DateValue
 
 Audience = Literal["all", "students", "academics"]
@@ -20,18 +40,32 @@ ProgramStatus = Literal["draft", "published", "closed", "cancelled"]
 ParticipationStatus = Literal["active", "left", "completed"]
 EntrySource = Literal["loan", "manual", "event", "bonus"]
 
-Name = Annotated[str, Field(min_length=1, max_length=200)]
-Description = Annotated[str, Field(max_length=1000)]
-Goal = Annotated[StrictInt, Field(ge=1, le=50)]
-MaxParticipants = Annotated[StrictInt, Field(ge=1, le=1000)]
-Note = Annotated[str, Field(max_length=200)]
+
+def _same_values(literal: Any, values: Collection[str]) -> None:
+    """Fail at import time when a ``Literal`` and the constants of ``models.py`` drift apart."""
+    if set(get_args(literal)) != set(values):
+        raise RuntimeError(f"{literal} does not match {tuple(values)}")
+
+
+_same_values(Audience, AUDIENCES)
+_same_values(ProgramStatus, PROGRAM_STATUSES)
+_same_values(ParticipationStatus, PARTICIPATION_STATUSES)
+_same_values(EntrySource, ENTRY_SOURCES)
+
+Name = Annotated[str, Field(min_length=NAME_MIN_LENGTH, max_length=NAME_MAX_LENGTH)]
+Description = Annotated[str, Field(max_length=DESCRIPTION_MAX_LENGTH)]
+Goal = Annotated[StrictInt, Field(ge=GOAL_MIN, le=GOAL_MAX)]
+MaxParticipants = Annotated[StrictInt, Field(ge=MAX_PARTICIPANTS_MIN, le=MAX_PARTICIPANTS_MAX)]
+Note = Annotated[str, Field(max_length=NOTE_MAX_LENGTH)]
 
 
 def _check_waiver(value: Decimal) -> Decimal:
     if not ZERO <= value <= MAX_REWARD:
-        raise ValueError("reward_waiver must be between 0.00 and 50.00")
+        raise ValueError(f"reward_waiver must be between {format_amount(ZERO)} and {format_amount(MAX_REWARD)}")
     return value
 
+
+RewardWaiver = Annotated[Money, AfterValidator(_check_waiver)]
 
 # --- requests --------------------------------------------------------------------------------
 
@@ -45,33 +79,32 @@ class ProgramCreateIn(RequestModel):
     ends_on: DateValue
     goal_books: Goal
     max_participants: MaxParticipants | None = None
-    reward_waiver: Money = ZERO
-
-    @field_validator("reward_waiver")
-    @classmethod
-    def _waiver(cls, value: Decimal) -> Decimal:
-        return _check_waiver(value)
+    reward_waiver: RewardWaiver = ZERO
 
 
 class ProgramPatchIn(RequestModel):
-    """Any subset of the fields of LIB-RDP-01."""
+    """Any subset of the fields of ``ProgramCreateIn``; only ``branch_id`` and ``max_participants`` may be null."""
 
-    name: Name = None  # type: ignore[assignment]
-    description: Description = None  # type: ignore[assignment]
+    name: Name | None = None
+    description: Description | None = None
     branch_id: StrictInt | None = None
-    audience: Audience = None  # type: ignore[assignment]
-    starts_on: DateValue = None  # type: ignore[assignment]
-    ends_on: DateValue = None  # type: ignore[assignment]
-    goal_books: Goal = None  # type: ignore[assignment]
+    audience: Audience | None = None
+    starts_on: DateValue | None = None
+    ends_on: DateValue | None = None
+    goal_books: Goal | None = None
     max_participants: MaxParticipants | None = None
-    reward_waiver: Money = None  # type: ignore[assignment]
+    reward_waiver: RewardWaiver | None = None
 
-    @field_validator("reward_waiver")
-    @classmethod
-    def _waiver(cls, value: Decimal | None) -> Decimal | None:
-        return None if value is None else _check_waiver(value)
-
-    @field_validator("name", "description", "audience", "starts_on", "ends_on", "goal_books", "reward_waiver", mode="before")
+    @field_validator(
+        "name",
+        "description",
+        "audience",
+        "starts_on",
+        "ends_on",
+        "goal_books",
+        "reward_waiver",
+        mode="before",
+    )
     @classmethod
     def _not_null(cls, value: object) -> object:
         if value is None:
@@ -80,7 +113,7 @@ class ProgramPatchIn(RequestModel):
 
 
 class BooksIn(RequestModel):
-    book_ids: list[StrictInt] = Field(max_length=30)
+    book_ids: list[StrictInt] = Field(max_length=MAX_FEATURED)
 
 
 class CopyIn(RequestModel):
@@ -109,7 +142,36 @@ class EntryIn(RequestModel):
 
 
 def _dt(value: datetime.datetime | None) -> str | None:
+    """The one place that formats an optional date-time for the responses."""
     return None if value is None else format_datetime(value)
+
+
+def _text_datetime(value: object) -> object:
+    return _dt(value) if isinstance(value, datetime.datetime) else value
+
+
+def _text_money(value: object) -> object:
+    return format_amount(value) if isinstance(value, Decimal) else value
+
+
+# These fields are ``str`` in the response; a ``datetime`` or ``Decimal`` read from a row is converted on input.
+DateTimeText = Annotated[str, BeforeValidator(_text_datetime)]
+MoneyText = Annotated[str, BeforeValidator(_text_money)]
+
+
+class _WithExtras:
+    """A row for ``model_validate(..., from_attributes=True)``: attributes of ``source``, except the ``extras``."""
+
+    def __init__(self, source: object, **extras: object) -> None:
+        self._source = source
+        self._extras = extras
+
+    def __getattr__(self, name: str) -> object:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        if name in self._extras:
+            return self._extras[name]
+        return getattr(self._source, name)
 
 
 class ParticipationOut(BaseModel):
@@ -117,35 +179,20 @@ class ParticipationOut(BaseModel):
     program_id: int
     member_id: int
     status: str
-    joined_at: str
-    left_at: str | None
+    joined_at: DateTimeText
+    left_at: DateTimeText | None
     leave_reason: str | None
     public: bool
     points: int
     books: int
     level: str
-    completed_at: str | None
-    reward_waived: str
+    completed_at: DateTimeText | None
+    reward_waived: MoneyText
     rank: int | None
 
 
 def participation_out(p: Participation, rank: int | None) -> ParticipationOut:
-    return ParticipationOut(
-        id=p.id,
-        program_id=p.program_id,
-        member_id=p.member_id,
-        status=p.status,
-        joined_at=format_datetime(p.joined_at),
-        left_at=_dt(p.left_at),
-        leave_reason=p.leave_reason,
-        public=p.public,
-        points=p.points,
-        books=p.books,
-        level=p.level,
-        completed_at=_dt(p.completed_at),
-        reward_waived=format_amount(p.reward_waived),
-        rank=rank,
-    )
+    return ParticipationOut.model_validate(_WithExtras(p, rank=rank), from_attributes=True)
 
 
 class ProgramOut(BaseModel):
@@ -158,37 +205,22 @@ class ProgramOut(BaseModel):
     ends_on: datetime.date
     goal_books: int
     max_participants: int | None
-    reward_waiver: str
+    reward_waiver: MoneyText
     status: str
-    published_at: str | None
-    closed_at: str | None
+    published_at: DateTimeText | None
+    closed_at: DateTimeText | None
     participants: int
     completed: int
     free_places: int | None
-    # Only for members (LIB-RDP-07): left out of the response when not set.
+    # Only for members: left out of the response when not set.
     my_participation: ParticipationOut | None = None
 
 
 def program_out(program: Program, *, participants: int, completed: int) -> ProgramOut:
     limit = program.max_participants
-    return ProgramOut(
-        id=program.id,
-        name=program.name,
-        description=program.description,
-        branch_id=program.branch_id,
-        audience=program.audience,
-        starts_on=program.starts_on,
-        ends_on=program.ends_on,
-        goal_books=program.goal_books,
-        max_participants=limit,
-        reward_waiver=format_amount(program.reward_waiver),
-        status=program.status,
-        published_at=_dt(program.published_at),
-        closed_at=_dt(program.closed_at),
-        participants=participants,
-        completed=completed,
-        free_places=None if limit is None else max(limit - participants, 0),
-    )
+    free_places = None if limit is None else max(limit - participants, 0)
+    row = _WithExtras(program, participants=participants, completed=completed, free_places=free_places)
+    return ProgramOut.model_validate(row, from_attributes=True)
 
 
 class BookOut(BaseModel):
@@ -245,23 +277,11 @@ class EntryOut(BaseModel):
     points: int
     on: datetime.date
     note: str
-    created_at: str
+    created_at: DateTimeText
 
 
 def entry_out(entry: Entry, book_title: str | None) -> EntryOut:
-    return EntryOut(
-        id=entry.id,
-        participation_id=entry.participation_id,
-        source=entry.source,
-        book_id=entry.book_id,
-        book_title=book_title,
-        loan_id=entry.loan_id,
-        event_id=entry.event_id,
-        points=entry.points,
-        on=entry.on,
-        note=entry.note,
-        created_at=format_datetime(entry.created_at),
-    )
+    return EntryOut.model_validate(_WithExtras(entry, book_title=book_title), from_attributes=True)
 
 
 class CertificateOut(BaseModel):
@@ -274,11 +294,15 @@ class CertificateOut(BaseModel):
     points: int
 
 
-class ProcessOut(BaseModel):
+class ProgramsProcessOut(BaseModel):
     closed: int
     participants_completed: int
     participants_not_completed: int
     reminders: int
+
+
+# The generic name is kept for ``process.py`` and the API layer.
+ProcessOut = ProgramsProcessOut
 
 
 class TopBookOut(BaseModel):
