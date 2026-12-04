@@ -9,8 +9,8 @@ Run it inside the Docker image (Linux: ru_maxrss, the same Python as the analyze
 For every workload x input size: warm-up runs, then ``--repeat`` timed runs (wall-clock, CPU, peak RSS) and
 ``--repeat`` separate memory runs (tracemalloc peak), each in a fresh subprocess with a fresh copy of the same
 imported database. Writes ``raw.csv`` (one row per run), ``summary.csv`` (median, Q1, Q3, IQR per measure) and
-``machine.json`` (CPU, RAM, Python, code version). The code is exported with ``git archive`` into ``.work/``
-inside the repository (not the system temp folder, see pilot-sm01) and removed at the end.
+``machine.json`` (CPU, RAM, Python, code version). The code is exported with ``git archive`` into the scratch folder
+(in Docker the container's /tmp, otherwise ``.work/``; see ``workloads.scratch_dir``) and removed at the end.
 
 Inputs: ``<inputs>/books-<size>.json`` in the import format (requirements section 22.1), built by
 ``dataset/lms/inputs/generate_inputs.py --check`` (Şevval Sıla). When ``checksums.sha256`` is in the same folder, every
@@ -33,6 +33,8 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import workloads  # noqa: E402
 REPO = HERE.parents[1]
 CODE_PATH = "dataset/lms/generated"
 MEASURES = {"time": ("wall_s", "cpu_s", "peak_rss_bytes", "rss_growth_bytes"), "memory": ("heap_peak_bytes",)}
@@ -111,7 +113,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
 
     input_sha = check_inputs(args.inputs, args.sizes.split(","))
-    work = REPO / ".work" / f"resources-{os.getpid()}"
+    work = workloads.scratch_dir() / f"resources-{os.getpid()}"
     rows: list[dict] = []
     try:
         sha = export_code(args.ref, work / "code")
