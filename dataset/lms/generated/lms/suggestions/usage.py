@@ -1,4 +1,5 @@
-"""Light-weight lookups and hooks of module 25 used by other modules (members, branches, catalog, purchasing).
+"""Light-weight lookups and hooks of the suggestions used by other modules (members, branches, catalog,
+purchasing).
 
 Imports only models, rules, notifications and the audit log, so that the other modules can use it without import
 cycles."""
@@ -10,106 +11,114 @@ import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import record
-from lms.core.clock import LOCAL_TZ
-from lms.suggestions.models import OPEN_STATUSES, Suggestion, Support
+from lms.suggestions import rules
+from lms.suggestions.common import record_event
+from lms.suggestions.models import Suggestion, Support
 from lms.suggestions.schemas import SuggestionSummaryOut
 
 # --- effects on other modules ---------------------------------------------------------------
 
 
 def branch_has_open(db: Session, branch_id: int) -> bool:
-    """LIB-SUG-47."""
-    stmt = sa.select(Suggestion.id).where(Suggestion.branch_id == branch_id, Suggestion.status.in_(OPEN_STATUSES))
+    """Whether a branch has an open suggestion."""
+    stmt = sa.select(Suggestion.id).where(Suggestion.branch_id == branch_id, Suggestion.status.in_(rules.OPEN_STATUSES))
     return db.scalar(stmt.limit(1)) is not None
 
 
 def book_in_use(db: Session, book_id: int) -> bool:
-    """LIB-SUG-39: the book of an ``approved``, ``ordered`` or ``available`` suggestion cannot be deleted."""
+    """The book of an ``approved``, ``ordered`` or ``available`` suggestion cannot be deleted."""
     stmt = sa.select(Suggestion.id).where(
-        Suggestion.book_id == book_id, Suggestion.status.in_(("approved", "ordered", "available"))
+        Suggestion.book_id == book_id, Suggestion.status.in_(rules.APPROVED_OR_LATER)
     )
     return db.scalar(stmt.limit(1)) is not None
 
 
 def book_open_count(db: Session, book_id: int) -> int:
-    """LIB-SUG-41: ``BookOut.open_suggestions``."""
+    """The number of ``approved`` and ``ordered`` suggestions of a book (``BookOut.open_suggestions``)."""
     stmt = sa.select(sa.func.count()).select_from(Suggestion).where(
-        Suggestion.book_id == book_id, Suggestion.status.in_(("approved", "ordered"))
+        Suggestion.book_id == book_id, Suggestion.status.in_(rules.ORDERED_OR_APPROVED)
     )
     return db.scalar(stmt) or 0
 
 
 def order_suggestion_ids(db: Session, order_id: int) -> list[int]:
-    """LIB-SUG-40: ``suggestion_ids`` of a purchase order, ascending."""
+    """``suggestion_ids`` of a purchase order, ascending."""
     return list(
         db.scalars(sa.select(Suggestion.id).where(Suggestion.purchase_order_id == order_id).order_by(Suggestion.id))
     )
 
 
 def has_ordered(db: Session, order_id: int, book_id: int) -> bool:
-    """LIB-SUG-30: the order has an ``ordered`` suggestion for the book."""
+    """Whether the order has an ``ordered`` suggestion for the book."""
     stmt = sa.select(Suggestion.id).where(
-        Suggestion.purchase_order_id == order_id, Suggestion.book_id == book_id, Suggestion.status == "ordered"
+        Suggestion.purchase_order_id == order_id,
+        Suggestion.book_id == book_id,
+        Suggestion.status == rules.ORDERED,
     )
     return db.scalar(stmt.limit(1)) is not None
 
 
+def _ordered_of_order(order_id: int) -> sa.Select[tuple[Suggestion]]:
+    """The ``ordered`` suggestions of a purchase order, by id."""
+    return (
+        sa.select(Suggestion)
+        .where(Suggestion.purchase_order_id == order_id, Suggestion.status == rules.ORDERED)
+        .order_by(Suggestion.id)
+    )
+
+
 def _back_to_approved(suggestion: Suggestion) -> None:
-    suggestion.status = "approved"
+    suggestion.status = rules.APPROVED
     suggestion.purchase_order_id = None
     suggestion.ordered_at = None
 
 
 def on_order_lines_replaced(db: Session, order_id: int, book_ids: set[int]) -> None:
-    """LIB-SUG-29: suggestions of the draft order whose book is no longer in its lines go back to ``approved``."""
-    stmt = sa.select(Suggestion).where(Suggestion.purchase_order_id == order_id, Suggestion.status == "ordered")
-    for suggestion in db.scalars(stmt.order_by(Suggestion.id)):
+    """Suggestions of the draft order whose book is no longer in its lines go back to ``approved``."""
+    for suggestion in db.scalars(_ordered_of_order(order_id)):
         if suggestion.book_id not in book_ids:
             _back_to_approved(suggestion)
 
 
 def on_order_cancelled(db: Session, order_id: int) -> None:
-    """LIB-SUG-29: the ``ordered`` suggestions of a cancelled order go back to ``approved``."""
-    stmt = sa.select(Suggestion).where(Suggestion.purchase_order_id == order_id, Suggestion.status == "ordered")
-    for suggestion in db.scalars(stmt.order_by(Suggestion.id)):
+    """The ``ordered`` suggestions of a cancelled order go back to ``approved``."""
+    for suggestion in db.scalars(_ordered_of_order(order_id)):
         _back_to_approved(suggestion)
 
 
 def on_member_deactivated(db: Session, now: datetime.datetime, actor_user_id: int | None, member_id: int) -> None:
-    """LIB-SUG-36: ``submitted`` suggestions of the member are withdrawn and their supports of open suggestions
-    removed; ``approved`` and ``ordered`` suggestions stay. Nobody is notified."""
+    """``submitted`` suggestions of the member are withdrawn and their supports of open suggestions removed;
+    ``approved`` and ``ordered`` suggestions stay. Nobody is notified."""
     submitted = db.scalars(
-        sa.select(Suggestion).where(Suggestion.member_id == member_id, Suggestion.status == "submitted").order_by(Suggestion.id)
+        sa.select(Suggestion)
+        .where(Suggestion.member_id == member_id, Suggestion.status == rules.SUBMITTED)
+        .order_by(Suggestion.id)
     )
     for suggestion in submitted:
-        suggestion.status = "withdrawn"
-        suggestion.withdraw_reason = "member_deactivated"
-        record(
+        suggestion.withdraw(rules.WITHDRAW_MEMBER_DEACTIVATED)
+        record_event(
             db,
-            at=now,
-            event="suggestion_withdrawn",
-            actor_user_id=actor_user_id,
-            entity_type="suggestion",
-            entity_id=suggestion.id,
-            details={"member_id": member_id, "withdraw_reason": "member_deactivated"},
+            now,
+            actor_user_id,
+            "suggestion_withdrawn",
+            suggestion.id,
+            {"member_id": member_id, "withdraw_reason": rules.WITHDRAW_MEMBER_DEACTIVATED},
         )
     supports = db.execute(
         sa.select(Support, Suggestion.id)
         .join(Suggestion, Suggestion.id == Support.suggestion_id)
-        .where(Support.member_id == member_id, Suggestion.status.in_(OPEN_STATUSES))
+        .where(Support.member_id == member_id, Suggestion.status.in_(rules.OPEN_STATUSES))
         .order_by(Support.id)
     ).all()
     for support, suggestion_id in supports:
         db.delete(support)
-        record(
+        record_event(
             db,
-            at=now,
-            event="suggestion_support_removed",
-            actor_user_id=actor_user_id,
-            entity_type="suggestion",
-            entity_id=suggestion_id,
-            details={"member_id": member_id, "reason": "member_deactivated"},
+            now,
+            actor_user_id,
+            "suggestion_support_removed",
+            suggestion_id,
+            {"member_id": member_id, "reason": rules.WITHDRAW_MEMBER_DEACTIVATED},
         )
     db.flush()
 
@@ -117,7 +126,7 @@ def on_member_deactivated(db: Session, now: datetime.datetime, actor_user_id: in
 def open_count(db: Session, member_id: int) -> int:
     """Open suggestions of the member (own)."""
     stmt = sa.select(sa.func.count()).select_from(Suggestion).where(
-        Suggestion.member_id == member_id, Suggestion.status.in_(OPEN_STATUSES)
+        Suggestion.member_id == member_id, Suggestion.status.in_(rules.OPEN_STATUSES)
     )
     return db.scalar(stmt) or 0
 
@@ -128,15 +137,14 @@ def supported_count(db: Session, member_id: int) -> int:
         sa.select(sa.func.count())
         .select_from(Support)
         .join(Suggestion, Suggestion.id == Support.suggestion_id)
-        .where(Support.member_id == member_id, Suggestion.status.in_(OPEN_STATUSES))
+        .where(Support.member_id == member_id, Suggestion.status.in_(rules.OPEN_STATUSES))
     )
     return db.scalar(stmt) or 0
 
 
 def member_summary(db: Session, now: datetime.datetime, member_id: int) -> SuggestionSummaryOut:
-    """LIB-SUG-38."""
-    start = datetime.datetime(now.year, 1, 1, tzinfo=LOCAL_TZ)
-    end = datetime.datetime(now.year + 1, 1, 1, tzinfo=LOCAL_TZ)
+    """The open, supported and this year's available suggestions of a member."""
+    start, end = rules.local_year_range(now.year)
     available = db.scalar(
         sa.select(sa.func.count())
         .select_from(Suggestion)

@@ -1,36 +1,59 @@
-"""Request and response schemas of module 25 (section 33)."""
+"""Request and response schemas of purchase suggestions."""
 
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    StrictBool,
+    StrictInt,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import PydanticCustomError
 
 from lms.catalog.isbn import normalize_isbn
 from lms.core.money import Money
 from lms.core.schemas import RequestModel
-from lms.suggestions.rules import MIN_YEAR
+from lms.suggestions import rules
+from lms.suggestions.rules import MIN_YEAR, REJECT_REASONS, RejectReason
 
 SuggestionStatus = Literal["submitted", "approved", "ordered", "available", "rejected", "withdrawn", "merged", "expired"]
-RejectReason = Literal["already_owned", "out_of_scope", "too_expensive", "not_available", "other"]
-REJECT_REASONS = ("already_owned", "out_of_scope", "too_expensive", "not_available", "other")
 
-MIN_PRICE = Decimal("0.01")
-MAX_PRICE = Decimal("5000.00")
+
+def _check_price(value: Decimal) -> Decimal:
+    if not rules.MIN_PRICE <= value <= rules.MAX_PRICE:
+        raise ValueError(f"estimated_price must be between {rules.MIN_PRICE} and {rules.MAX_PRICE}")
+    return value
+
 
 Title = Annotated[str, Field(min_length=1, max_length=300)]
 AuthorText = Annotated[str, Field(max_length=200)]
 Reason = Annotated[str, Field(max_length=500)]
 Year = Annotated[StrictInt, Field(ge=MIN_YEAR)]
-Quantity = Annotated[StrictInt, Field(ge=1, le=10)]
+Quantity = Annotated[StrictInt, Field(ge=rules.MIN_QUANTITY, le=rules.MAX_QUANTITY)]
+EstimatedPrice = Annotated[Money, AfterValidator(_check_price)]
 ReviewNote = Annotated[str, Field(max_length=500)]
 
+_STRING_ERROR = ("string_type", "Input should be a valid string")
+_INTEGER_ERROR = ("int_type", "Input should be a valid integer")
+_AMOUNT_ERROR = ("amount_type", 'amount must be a string such as "12.50"')
 
-def _check_price(value: Decimal) -> Decimal:
-    if not MIN_PRICE <= value <= MAX_PRICE:
-        raise ValueError("estimated_price must be between 0.01 and 5000.00")
-    return value
+# The fields of the patch models that are optional in a request but cannot be ``null``, with the error of their type.
+_NOT_NULLABLE = {
+    "title": _STRING_ERROR,
+    "author_text": _STRING_ERROR,
+    "reason": _STRING_ERROR,
+    "branch_id": _INTEGER_ERROR,
+    "quantity": _INTEGER_ERROR,
+    "estimated_price": _AMOUNT_ERROR,
+    "review_note": _STRING_ERROR,
+}
 
 
 class _IsbnCheck:
@@ -38,6 +61,18 @@ class _IsbnCheck:
     @classmethod
     def _isbn(cls, value: str | None) -> str | None:
         return None if value is None else normalize_isbn(value)
+
+
+class _NoExplicitNull:
+    """Fields of a patch are ``None`` when absent; an explicit ``null`` is rejected for those that cannot be null."""
+
+    @field_validator(*_NOT_NULLABLE, mode="before", check_fields=False)
+    @classmethod
+    def _not_null(cls, value: Any, info: ValidationInfo) -> Any:
+        if value is None:
+            kind, message = _NOT_NULLABLE[str(info.field_name)]
+            raise PydanticCustomError(kind, message)
+        return value
 
 
 class SuggestIn(_IsbnCheck, RequestModel):
@@ -50,15 +85,15 @@ class SuggestIn(_IsbnCheck, RequestModel):
     branch_id: StrictInt
 
 
-class SuggestPatchIn(_IsbnCheck, RequestModel):
+class SuggestPatchIn(_IsbnCheck, _NoExplicitNull, RequestModel):
     """Any subset of the fields. Only ``isbn`` and ``publication_year`` may be ``null``."""
 
-    title: Title = None  # type: ignore[assignment]
-    author_text: AuthorText = None  # type: ignore[assignment]
+    title: Title | None = None
+    author_text: AuthorText | None = None
     isbn: str | None = None
     publication_year: Year | None = None
-    reason: Reason = None  # type: ignore[assignment]
-    branch_id: StrictInt = None  # type: ignore[assignment]
+    reason: Reason | None = None
+    branch_id: StrictInt | None = None
 
 
 class SupportIn(RequestModel):
@@ -68,24 +103,14 @@ class SupportIn(RequestModel):
 class ApproveIn(RequestModel):
     book_id: StrictInt
     quantity: Quantity
-    estimated_price: Money
+    estimated_price: EstimatedPrice
     review_note: ReviewNote = ""
 
-    @field_validator("estimated_price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _check_price(value)
 
-
-class ApprovalPatchIn(RequestModel):
-    quantity: Quantity = None  # type: ignore[assignment]
-    estimated_price: Money = None  # type: ignore[assignment]
-    review_note: ReviewNote = None  # type: ignore[assignment]
-
-    @field_validator("estimated_price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _check_price(value)
+class ApprovalPatchIn(_NoExplicitNull, RequestModel):
+    quantity: Quantity | None = None
+    estimated_price: EstimatedPrice | None = None
+    review_note: ReviewNote | None = None
 
 
 class RejectIn(RequestModel):
@@ -111,7 +136,8 @@ class OrderIn(RequestModel):
 
 
 class SuggestionOut(BaseModel):
-    """Fields a reader must not see are left unset and dropped from the response (LIB-SUG-02, LIB-SUG-12)."""
+    """Fields a reader must not see are left unset and dropped from the response: staff get no ``mine`` and
+    ``supported_by_me``, and a member gets ``member_id`` only for their own suggestions."""
 
     id: int
     member_id: int | None = None
@@ -153,17 +179,25 @@ class MemberSuggestionsOut(BaseModel):
     supported: list[SuggestionOut]
 
 
-class ProcessOut(BaseModel):
+class SuggestionProcessOut(BaseModel):
     expired_submitted: int
     expired_approved: int
 
 
+ProcessOut = SuggestionProcessOut
+
+
 class RejectedCountsOut(BaseModel):
+    # One field for each reason of ``rules.REJECT_REASONS`` (checked below).
     already_owned: int
     out_of_scope: int
     too_expensive: int
     not_available: int
     other: int
+
+
+if tuple(RejectedCountsOut.model_fields) != REJECT_REASONS:
+    raise RuntimeError("RejectedCountsOut does not match rules.REJECT_REASONS")
 
 
 class TopOut(BaseModel):
