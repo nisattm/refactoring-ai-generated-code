@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
-from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from lms.catalog.isbn import normalize_isbn
 from lms.core.money import Money
@@ -14,7 +14,7 @@ from lms.suggestions.rules import MIN_YEAR
 
 SuggestionStatus = Literal["submitted", "approved", "ordered", "available", "rejected", "withdrawn", "merged", "expired"]
 RejectReason = Literal["already_owned", "out_of_scope", "too_expensive", "not_available", "other"]
-REJECT_REASONS = ("already_owned", "out_of_scope", "too_expensive", "not_available", "other")
+REJECT_REASONS = get_args(RejectReason)
 
 MIN_PRICE = Decimal("0.01")
 MAX_PRICE = Decimal("5000.00")
@@ -31,6 +31,9 @@ def _check_price(value: Decimal) -> Decimal:
     if not MIN_PRICE <= value <= MAX_PRICE:
         raise ValueError("estimated_price must be between 0.01 and 5000.00")
     return value
+
+
+EstimatedPrice = Annotated[Money, AfterValidator(_check_price)]
 
 
 class _IsbnCheck:
@@ -68,24 +71,14 @@ class SupportIn(RequestModel):
 class ApproveIn(RequestModel):
     book_id: StrictInt
     quantity: Quantity
-    estimated_price: Money
+    estimated_price: EstimatedPrice
     review_note: ReviewNote = ""
-
-    @field_validator("estimated_price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _check_price(value)
 
 
 class ApprovalPatchIn(RequestModel):
     quantity: Quantity = None  # type: ignore[assignment]
-    estimated_price: Money = None  # type: ignore[assignment]
+    estimated_price: EstimatedPrice = None  # type: ignore[assignment]
     review_note: ReviewNote = None  # type: ignore[assignment]
-
-    @field_validator("estimated_price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _check_price(value)
 
 
 class RejectIn(RequestModel):

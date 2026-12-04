@@ -40,6 +40,16 @@ def open_visit_of_member(db: Session, member_id: int) -> Visit | None:
     return db.scalar(stmt.limit(1))
 
 
+def open_visit_of_pass(db: Session, day_pass_id: int) -> Visit | None:
+    stmt = sa.select(Visit).where(Visit.day_pass_id == day_pass_id, Visit.left_at.is_(None))
+    return db.scalar(stmt.limit(1))
+
+
+def day_start(day: datetime.date) -> datetime.datetime:
+    """Midnight at the start of a local date."""
+    return datetime.datetime.combine(day, datetime.time.min, LOCAL_TZ)
+
+
 def on_membership_renewed(db: Session, member_id: int, valid_until: datetime.date) -> None:
     """LIB-ACC-07: the active card follows the renewal."""
     card = active_card(db, member_id)
@@ -55,8 +65,7 @@ def on_member_deactivated(db: Session, now: datetime.datetime, member_id: int) -
         card.ended_on = now.date()
     visit = open_visit_of_member(db, member_id)
     if visit is not None:
-        visit.left_at = now
-        visit.closed_by = "staff"
+        visit.close(now, "staff")
     db.flush()
 
 
@@ -76,8 +85,7 @@ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> Acces
     visit = open_visit_of_member(db, member_id)
     first = now.date().replace(day=1)
     following = (first + datetime.timedelta(days=32)).replace(day=1)
-    start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
-    end = datetime.datetime.combine(following, datetime.time.min, LOCAL_TZ)
+    start, end = day_start(first), day_start(following)
     visits = db.scalar(
         sa.select(sa.func.count())
         .select_from(Visit)
