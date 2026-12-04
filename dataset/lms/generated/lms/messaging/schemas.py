@@ -1,29 +1,56 @@
-"""Request and response schemas of module 27 (section 35)."""
+"""Request and response schemas of announcements and message threads."""
 
 from __future__ import annotations
 
 import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, Field, StrictBool, StrictInt, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    create_model,
+    field_validator,
+)
 
 from lms.core.clock import LOCAL_TZ
-from lms.core.money import format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime, parse_datetime
-from lms.messaging.models import MEMBERSHIP_TYPES, Announcement, Message, Thread
+from lms.messaging.models import (
+    ANNOUNCEMENT_STATUSES,
+    CATEGORIES,
+    MEMBERSHIP_TYPES,
+    PRIORITIES,
+    PRIORITY_NORMAL,
+    THREAD_STATUSES,
+    Announcement,
+    Message,
+    Thread,
+)
+from lms.messaging.rules import (
+    BODY_MAX_LENGTH,
+    MESSAGE_MAX_LENGTH,
+    RATING_MAX,
+    RATING_MIN,
+    SUBJECT_MAX_LENGTH,
+    TITLE_MAX_LENGTH,
+)
 
-Priority = Literal["normal", "important"]
-AnnouncementStatus = Literal["draft", "published", "withdrawn"]
-Category = Literal["general", "loan", "fee", "room", "other"]
-ThreadStatus = Literal["open", "answered", "closed"]
+Priority = Literal[*PRIORITIES]
+AnnouncementStatus = Literal[*ANNOUNCEMENT_STATUSES]
+Category = Literal[*CATEGORIES]
+ThreadStatus = Literal[*THREAD_STATUSES]
 
-# The examples of LIB-MSG-13 name the types in the plural; both forms are accepted and kept as sent.
+# The examples of the audience name the types in the plural; both forms are accepted and kept as sent.
 _ALIASES = {"students": "student", "academics": "academic", "guests": "guest"}
 
 
 def audience_key(value: str) -> str:
-    """The membership type (7.1) an audience value stands for."""
+    """The membership type (``student``, ``academic``, ``staff`` or ``guest``) an audience value stands for."""
     return _ALIASES.get(value, value)
 
 
@@ -31,13 +58,6 @@ def _parse_dt(value: Any) -> datetime.datetime:
     if isinstance(value, datetime.datetime) and value.tzinfo is not None:
         return value.astimezone(LOCAL_TZ)
     return parse_datetime(value).astimezone(LOCAL_TZ)
-
-
-DateTimeValue = Annotated[datetime.datetime, BeforeValidator(_parse_dt)]
-Title = Annotated[str, Field(min_length=1, max_length=200)]
-Body = Annotated[str, Field(min_length=1, max_length=5000)]
-Subject = Annotated[str, Field(min_length=1, max_length=200)]
-MessageBody = Annotated[str, Field(min_length=1, max_length=2000)]
 
 
 def _check_audience(value: list[str]) -> list[str]:
@@ -54,6 +74,14 @@ def _check_audience(value: list[str]) -> list[str]:
     return value
 
 
+DateTimeValue = Annotated[datetime.datetime, BeforeValidator(_parse_dt)]
+Title = Annotated[str, Field(min_length=1, max_length=TITLE_MAX_LENGTH)]
+Body = Annotated[str, Field(min_length=1, max_length=BODY_MAX_LENGTH)]
+Subject = Annotated[str, Field(min_length=1, max_length=SUBJECT_MAX_LENGTH)]
+MessageBody = Annotated[str, Field(min_length=1, max_length=MESSAGE_MAX_LENGTH)]
+Audience = Annotated[list[str], AfterValidator(_check_audience)]
+
+
 # --- requests --------------------------------------------------------------------------------
 
 
@@ -61,36 +89,40 @@ class AnnouncementCreateIn(RequestModel):
     title: Title
     body: Body
     branch_id: StrictInt | None = None
-    audience: list[str] = list(MEMBERSHIP_TYPES)
-    priority: Priority = "normal"
+    audience: Audience = list(MEMBERSHIP_TYPES)
+    priority: Priority = PRIORITY_NORMAL
     pinned: StrictBool = False
     publish_at: DateTimeValue | None = None
     expires_at: DateTimeValue | None = None
 
-    @field_validator("audience")
-    @classmethod
-    def _audience(cls, value: list[str]) -> list[str]:
-        return _check_audience(value)
+
+# The fields of a change that must not be sent as ``null`` (``branch_id`` and ``expires_at`` may).
+_NOT_NULLABLE = ("title", "body", "audience", "priority", "pinned", "publish_at")
+
+
+def _patch_json_schema(schema: dict[str, Any]) -> None:
+    """Publish the not nullable fields of a change without ``null`` (a field may be left out, not set to ``null``)."""
+    for name in _NOT_NULLABLE:
+        prop = schema["properties"][name]
+        options = [option for option in prop.pop("anyOf") if option.get("type") != "null"]
+        prop.update(options[0])
 
 
 class AnnouncementPatchIn(RequestModel):
-    """Any subset of the fields of LIB-MSG-01."""
+    """Any subset of the fields of an announcement."""
 
-    title: Title = None  # type: ignore[assignment]
-    body: Body = None  # type: ignore[assignment]
+    model_config = ConfigDict(json_schema_extra=_patch_json_schema)
+
+    title: Title | None = None
+    body: Body | None = None
     branch_id: StrictInt | None = None
-    audience: list[str] = None  # type: ignore[assignment]
-    priority: Priority = None  # type: ignore[assignment]
-    pinned: StrictBool = None  # type: ignore[assignment]
-    publish_at: DateTimeValue = None  # type: ignore[assignment]
+    audience: Audience | None = None
+    priority: Priority | None = None
+    pinned: StrictBool | None = None
+    publish_at: DateTimeValue | None = None
     expires_at: DateTimeValue | None = None
 
-    @field_validator("audience")
-    @classmethod
-    def _audience(cls, value: list[str] | None) -> list[str] | None:
-        return None if value is None else _check_audience(value)
-
-    @field_validator("title", "body", "audience", "priority", "pinned", "publish_at", mode="before")
+    @field_validator(*_NOT_NULLABLE, mode="before")
     @classmethod
     def _not_null(cls, value: object) -> object:
         if value is None:
@@ -117,14 +149,43 @@ class AssignIn(RequestModel):
 
 
 class RateIn(RequestModel):
-    rating: Annotated[StrictInt, Field(ge=1, le=5)]
+    rating: Annotated[StrictInt, Field(ge=RATING_MIN, le=RATING_MAX)]
 
 
 # --- responses -------------------------------------------------------------------------------
 
+# The output fields that hold a date-time in the model and a formatted string in the response.
+_DATETIME_FIELDS = frozenset(
+    {
+        "publish_at",
+        "expires_at",
+        "published_at",
+        "withdrawn_at",
+        "created_at",
+        "closed_at",
+        "first_reply_at",
+        "due_at",
+        "read_at",
+    }
+)
+
 
 def _dt(value: datetime.datetime | None) -> str | None:
     return None if value is None else format_datetime(value)
+
+
+def _convert(model: type[BaseModel], row: object, **overrides: Any) -> dict[str, Any]:
+    """The values of the output fields that the row has, with date-times formatted; ``overrides`` win.
+
+    Output fields that the row does not have and that are not overridden are left out (they have defaults)."""
+    values: dict[str, Any] = {}
+    for name in model.model_fields:
+        if name in overrides:
+            values[name] = overrides[name]
+        elif hasattr(row, name):
+            value = getattr(row, name)
+            values[name] = _dt(value) if name in _DATETIME_FIELDS else value
+    return values
 
 
 class AnnouncementOut(BaseModel):
@@ -142,27 +203,15 @@ class AnnouncementOut(BaseModel):
     withdrawn_at: str | None
     live: bool
     scheduled: bool
-    # Only for members (LIB-MSG-09): left out of the response when not set.
+    # Only for members: left out of the response when not set.
     read: bool | None = None
 
 
-def announcement_out(a: Announcement, now: datetime.datetime) -> AnnouncementOut:
-    return AnnouncementOut(
-        id=a.id,
-        title=a.title,
-        body=a.body,
-        branch_id=a.branch_id,
-        audience=list(a.audience),
-        priority=a.priority,
-        pinned=a.pinned,
-        publish_at=format_datetime(a.publish_at),
-        expires_at=_dt(a.expires_at),
-        status=a.status,
-        published_at=_dt(a.published_at),
-        withdrawn_at=_dt(a.withdrawn_at),
-        live=a.is_live(now),
-        scheduled=a.status == "published" and a.publish_at > now,
-    )
+def announcement_out(a: Announcement, now: datetime.datetime, *, read: bool | None = None) -> AnnouncementOut:
+    overrides: dict[str, Any] = {"audience": list(a.audience), "live": a.is_live(now), "scheduled": a.is_scheduled(now)}
+    if read is not None:
+        overrides["read"] = read
+    return AnnouncementOut(**_convert(AnnouncementOut, a, **overrides))
 
 
 class FeedPage(BaseModel):
@@ -195,15 +244,7 @@ class MessageOut(BaseModel):
 
 
 def message_out(m: Message) -> MessageOut:
-    return MessageOut(
-        id=m.id,
-        author=m.author,
-        user_id=m.user_id,
-        body=m.body,
-        internal=m.internal,
-        created_at=format_datetime(m.created_at),
-        read_at=_dt(m.read_at),
-    )
+    return MessageOut(**_convert(MessageOut, m))
 
 
 class ThreadMemberOut(BaseModel):
@@ -246,7 +287,7 @@ class ThreadOut(BaseModel):
     unread: int
     is_overdue: bool
     overdue_by_hours: int | None
-    # Only for staff (LIB-MSG-21) and in a single thread: left out of the response when not set.
+    # Only for staff and in a single thread: left out of the response when not set.
     member: ThreadMemberOut | None = None
     loan: ThreadLoanOut | None = None
     fee: ThreadFeeOut | None = None
@@ -256,28 +297,17 @@ class ThreadOut(BaseModel):
 def thread_out(
     t: Thread, *, last_message_at: datetime.datetime | None, unread: int, now: datetime.datetime
 ) -> ThreadOut:
-    overdue = t.status == "open" and t.due_at is not None and now > t.due_at
-    hours = int((now - t.due_at).total_seconds() // 3600) if overdue and t.due_at is not None else None
+    overdue = t.is_overdue(now)
+    hours = int((now - t.due_at).total_seconds() // 3600) if overdue else None
     return ThreadOut(
-        id=t.id,
-        member_id=t.member_id,
-        branch_id=t.branch_id,
-        subject=t.subject,
-        category=t.category,
-        loan_id=t.loan_id,
-        fee_id=t.fee_id,
-        status=t.status,
-        assigned_to=t.assigned_to,
-        due_at=_dt(t.due_at),
-        close_reason=t.close_reason,
-        rating=t.rating,
-        created_at=format_datetime(t.created_at),
-        closed_at=_dt(t.closed_at),
-        first_reply_at=_dt(t.first_reply_at),
-        last_message_at=_dt(last_message_at),
-        unread=unread,
-        is_overdue=overdue,
-        overdue_by_hours=hours,
+        **_convert(
+            ThreadOut,
+            t,
+            last_message_at=_dt(last_message_at),
+            unread=unread,
+            is_overdue=overdue,
+            overdue_by_hours=hours,
+        )
     )
 
 
@@ -292,12 +322,8 @@ class MessagesSummaryOut(BaseModel):
     unread_replies: int
 
 
-class ByCategoryOut(BaseModel):
-    general: int
-    loan: int
-    fee: int
-    room: int
-    other: int
+# One integer field for each category, in the order of ``CATEGORIES``.
+ByCategoryOut = create_model("ByCategoryOut", __module__=__name__, **{c: (int, ...) for c in CATEGORIES})
 
 
 class AnnouncementsReportOut(BaseModel):
