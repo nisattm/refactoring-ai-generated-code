@@ -4,26 +4,21 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Container
-from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import record
 from lms.auth.models import User
 from lms.core.calendar import is_working_day
-from lms.core.errors import Conflict, NotFound, ValidationFailed
+from lms.core.errors import NotFound, ValidationFailed
 from lms.staff import shifts
+from lms.staff.common import audit, conflict, own_profile, year_bounds
 from lms.staff.models import LeaveRequest, Shift, StaffProfile
 
 MAX_LEAVE_DAYS = 30
 SICK_BACKDATE_DAYS = 7
 SICK_AUTO_APPROVE_DAYS = 2
 _DAY = datetime.timedelta(days=1)
-
-
-def _error(code: str, message: str, **details: Any) -> Conflict:
-    return Conflict(message, code=code, details=details)
 
 
 def get_leave_or_404(db: Session, leave_id: int) -> LeaveRequest:
@@ -44,13 +39,9 @@ def working_days(first: datetime.date, last: datetime.date, holidays: Container[
     return total
 
 
-def _year_bounds(year: int) -> tuple[datetime.date, datetime.date]:
-    return datetime.date(year, 1, 1), datetime.date(year, 12, 31)
-
-
 def days_in_year(leave: LeaveRequest, year: int, holidays: Container[datetime.date]) -> int:
     """Working days of the request that fall into the calendar ``year``."""
-    first, last = _year_bounds(year)
+    first, last = year_bounds(year)
     lo, hi = max(leave.from_date, first), min(leave.to_date, last)
     return working_days(lo, hi, holidays) if lo <= hi else 0
 
@@ -64,7 +55,7 @@ def entitled_days(profile: StaffProfile, year: int) -> int:
         return 0
     if year > profile.started_on.year:
         return profile.annual_leave_days
-    first, last = _year_bounds(year)
+    first, last = year_bounds(year)
     total = (last - first).days + 1
     remaining = (last - profile.started_on).days + 1
     return profile.annual_leave_days * remaining // total
@@ -73,7 +64,7 @@ def entitled_days(profile: StaffProfile, year: int) -> int:
 def _annual_days(
     db: Session, staff_id: int, status: str, year: int, holidays: Container[datetime.date], *, exclude_id: int | None = None
 ) -> int:
-    first, last = _year_bounds(year)
+    first, last = year_bounds(year)
     stmt = sa.select(LeaveRequest).where(
         LeaveRequest.staff_id == staff_id,
         LeaveRequest.kind == "annual",
@@ -86,12 +77,17 @@ def _annual_days(
     return sum(days_in_year(leave, year, holidays) for leave in db.scalars(stmt))
 
 
-def balance(
-    db: Session, profile: StaffProfile, year: int, holidays: Container[datetime.date]
-) -> dict[str, int]:
+def _used_and_pending(
+    db: Session, staff_id: int, year: int, holidays: Container[datetime.date], *, exclude_id: int | None = None
+) -> tuple[int, int]:
+    used = _annual_days(db, staff_id, "approved", year, holidays, exclude_id=exclude_id)
+    pending = _annual_days(db, staff_id, "pending", year, holidays, exclude_id=exclude_id)
+    return used, pending
+
+
+def balance(db: Session, profile: StaffProfile, year: int, holidays: Container[datetime.date]) -> dict[str, int]:
     entitled = entitled_days(profile, year)
-    used = _annual_days(db, profile.id, "approved", year, holidays)
-    pending = _annual_days(db, profile.id, "pending", year, holidays)
+    used, pending = _used_and_pending(db, profile.id, year, holidays)
     return {
         "staff_id": profile.id,
         "year": year,
@@ -116,23 +112,18 @@ def _check_balance(
     if leave_kind != "annual":
         return
     for year in range(first.year, last.year + 1):
-        lo, hi = max(first, _year_bounds(year)[0]), min(last, _year_bounds(year)[1])
-        needed = working_days(lo, hi, holidays)
-        remaining = (
-            entitled_days(profile, year)
-            - _annual_days(db, profile.id, "approved", year, holidays, exclude_id=exclude_id)
-            - _annual_days(db, profile.id, "pending", year, holidays, exclude_id=exclude_id)
-        )
+        year_first, year_last = year_bounds(year)
+        needed = working_days(max(first, year_first), min(last, year_last), holidays)
+        used, pending = _used_and_pending(db, profile.id, year, holidays, exclude_id=exclude_id)
+        remaining = entitled_days(profile, year) - used - pending
         if needed > remaining:
-            raise _error("LEAVE_BALANCE_EXCEEDED", "The annual leave balance is exceeded", remaining=remaining)
+            raise conflict("LEAVE_BALANCE_EXCEEDED", "The annual leave balance is exceeded", remaining=remaining)
 
 
 # --- request, decide, cancel ---------------------------------------------------------------------------
 
 
-def cancel_shifts_of_leave(
-    db: Session, now: datetime.datetime, actor_id: int | None, leave: LeaveRequest
-) -> list[int]:
+def cancel_shifts_of_leave(db: Session, now: datetime.datetime, actor_id: int | None, leave: LeaveRequest) -> list[int]:
     """LIB-STF-39."""
     found = shifts.planned_shifts(
         db, Shift.staff_id == leave.staff_id, Shift.date >= leave.from_date, Shift.date <= leave.to_date
@@ -140,6 +131,27 @@ def cancel_shifts_of_leave(
     for shift in found:
         shifts.cancel_shift(db, now, actor_id, shift, "leave")
     return [s.id for s in found]
+
+
+def _range_problems(from_date: datetime.date, to_date: datetime.date) -> list[dict[str, str]]:
+    if from_date > to_date:
+        return [{"field": "to_date", "problem": "to_date must not be before from_date"}]
+    if (to_date - from_date).days + 1 > MAX_LEAVE_DAYS:
+        return [{"field": "to_date", "problem": "a leave request covers at most 30 calendar days"}]
+    return []
+
+
+def _overlapping_leave_id(
+    db: Session, staff_id: int, from_date: datetime.date, to_date: datetime.date
+) -> int | None:
+    return db.scalar(
+        sa.select(sa.func.min(LeaveRequest.id)).where(
+            LeaveRequest.staff_id == staff_id,
+            LeaveRequest.status.in_(("pending", "approved")),
+            LeaveRequest.from_date <= to_date,
+            LeaveRequest.to_date >= from_date,
+        )
+    )
 
 
 def request_leave(
@@ -154,38 +166,26 @@ def request_leave(
     note: str,
 ) -> tuple[LeaveRequest, list[int]]:
     """LIB-STF-34, LIB-STF-35, LIB-STF-42."""
-    problems: list[dict[str, str]] = []
-    if from_date > to_date:
-        problems.append({"field": "to_date", "problem": "to_date must not be before from_date"})
-    elif (to_date - from_date).days + 1 > MAX_LEAVE_DAYS:
-        problems.append({"field": "to_date", "problem": "a leave request covers at most 30 calendar days"})
+    problems = _range_problems(from_date, to_date)
     if problems:
         raise ValidationFailed(problems)
 
-    profile = db.scalar(sa.select(StaffProfile).where(StaffProfile.user_id == actor.id))
-    if profile is None:
-        raise Conflict("The user has no staff profile", code="NOT_STAFF")
+    profile = own_profile(db, actor)
     if not profile.is_active:
-        raise _error("STAFF_INACTIVE", "The staff profile is inactive")
+        raise conflict("STAFF_INACTIVE", "The staff profile is inactive")
     today = now.date()
     earliest = today - datetime.timedelta(days=SICK_BACKDATE_DAYS) if kind == "sick" else today
     if from_date < earliest:
-        raise _error("LEAVE_IN_PAST", "The leave starts too far in the past")
+        raise conflict("LEAVE_IN_PAST", "The leave starts too far in the past")
     days = working_days(from_date, to_date, holidays)
     if days == 0:
-        raise _error("NO_WORKING_DAYS", "The leave contains no working days")
-    overlap = db.scalar(
-        sa.select(sa.func.min(LeaveRequest.id)).where(
-            LeaveRequest.staff_id == profile.id,
-            LeaveRequest.status.in_(("pending", "approved")),
-            LeaveRequest.from_date <= to_date,
-            LeaveRequest.to_date >= from_date,
-        )
-    )
+        raise conflict("NO_WORKING_DAYS", "The leave contains no working days")
+    overlap = _overlapping_leave_id(db, profile.id, from_date, to_date)
     if overlap is not None:
-        raise _error("LEAVE_OVERLAP", "The leave overlaps another request", leave_id=overlap)
+        raise conflict("LEAVE_OVERLAP", "The leave overlaps another request", leave_id=overlap)
     _check_balance(db, profile, kind, from_date, to_date, holidays)
 
+    auto = kind == "sick" and days <= SICK_AUTO_APPROVE_DAYS
     leave = LeaveRequest(
         staff_id=profile.id,
         kind=kind,
@@ -193,31 +193,22 @@ def request_leave(
         to_date=to_date,
         days=days,
         note=note,
-        status="pending",
+        status="approved" if auto else "pending",
         created_at=now,
     )
-    auto = kind == "sick" and days <= SICK_AUTO_APPROVE_DAYS
     if auto:
-        leave.status = "approved"
         leave.decided_at = now
     db.add(leave)
     db.flush()
-    record(
-        db,
-        at=now,
-        event="leave_requested",
-        actor_user_id=actor.id,
-        entity_type="leave_request",
-        entity_id=leave.id,
-        details={
-            "staff_id": profile.id,
-            "kind": kind,
-            "from_date": from_date.isoformat(),
-            "to_date": to_date.isoformat(),
-            "days": days,
-            "status": leave.status,
-        },
-    )
+    details = {
+        "staff_id": profile.id,
+        "kind": kind,
+        "from_date": from_date.isoformat(),
+        "to_date": to_date.isoformat(),
+        "days": days,
+        "status": leave.status,
+    }
+    audit(db, now, actor.id, "leave_requested", "leave_request", leave.id, details)
     cancelled = cancel_shifts_of_leave(db, now, actor.id, leave) if auto else []
     return leave, cancelled
 
@@ -235,10 +226,9 @@ def decide(
 ) -> tuple[LeaveRequest, list[int]]:
     """LIB-STF-38, LIB-STF-39."""
     if leave.status != "pending":
-        raise _error("LEAVE_NOT_PENDING", "The leave request is not pending", status=leave.status)
+        raise conflict("LEAVE_NOT_PENDING", "The leave request is not pending", status=leave.status)
     if own_staff_id is not None and leave.staff_id == own_staff_id:
-        raise _error("OWN_LEAVE", "An admin cannot decide on their own leave")
-    cancelled: list[int] = []
+        raise conflict("OWN_LEAVE", "An admin cannot decide on their own leave")
     if approve:
         profile = db.get(StaffProfile, leave.staff_id)
         assert profile is not None
@@ -247,31 +237,15 @@ def decide(
     leave.decided_by = actor.id
     leave.decided_at = now
     leave.decision_note = note
-    record(
-        db,
-        at=now,
-        event="leave_approved" if approve else "leave_rejected",
-        actor_user_id=actor.id,
-        entity_type="leave_request",
-        entity_id=leave.id,
-        details={"staff_id": leave.staff_id, "note": note},
-    )
-    if approve:
-        cancelled = cancel_shifts_of_leave(db, now, actor.id, leave)
+    event = "leave_approved" if approve else "leave_rejected"
+    audit(db, now, actor.id, event, "leave_request", leave.id, {"staff_id": leave.staff_id, "note": note})
+    cancelled = cancel_shifts_of_leave(db, now, actor.id, leave) if approve else []
     return leave, cancelled
 
 
 def mark_cancelled(db: Session, now: datetime.datetime, actor_id: int | None, leave: LeaveRequest) -> LeaveRequest:
     leave.status = "cancelled"
-    record(
-        db,
-        at=now,
-        event="leave_cancelled",
-        actor_user_id=actor_id,
-        entity_type="leave_request",
-        entity_id=leave.id,
-        details={"staff_id": leave.staff_id},
-    )
+    audit(db, now, actor_id, "leave_cancelled", "leave_request", leave.id, {"staff_id": leave.staff_id})
     return leave
 
 
@@ -283,7 +257,7 @@ def cancel(
         actor.role == "admin" and leave.status in ("pending", "approved") and leave.from_date > now.date()
     )
     if not allowed:
-        raise _error("LEAVE_NOT_CANCELLABLE", "The leave request cannot be cancelled", status=leave.status)
+        raise conflict("LEAVE_NOT_CANCELLABLE", "The leave request cannot be cancelled", status=leave.status)
     return mark_cancelled(db, now, actor.id, leave)
 
 
@@ -303,6 +277,6 @@ def leave_list_stmt(
     if kind is not None:
         stmt = stmt.where(LeaveRequest.kind == kind)
     if year is not None:
-        first, last = _year_bounds(year)
+        first, last = year_bounds(year)
         stmt = stmt.where(LeaveRequest.from_date <= last, LeaveRequest.to_date >= first)
     return stmt

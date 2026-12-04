@@ -76,7 +76,7 @@ def found_copy(
 ) -> Copy:
     """LIB-INV-22."""
     require_active_branch(db, "branch_id", branch_id)
-    if copy.status not in ("missing", "lost"):
+    if copy.status not in rules.UNSHELVED_STATUSES:
         raise invalid_status(copy, "marking as found")
     previous = copy.status
     restore_copy(db, now, actor.id, holidays, copy, branch_id)
@@ -97,11 +97,11 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]
     limit = now - datetime.timedelta(days=rules.COUNT_EXPIRY_DAYS)
     stale = db.scalars(
         sa.select(InventoryCount)
-        .where(InventoryCount.status == "open", InventoryCount.started_at < limit)
+        .where(InventoryCount.status == rules.COUNT_OPEN, InventoryCount.started_at < limit)
         .order_by(InventoryCount.id)
     ).all()
     for count in stale:
-        count.status = "cancelled"
+        count.status = rules.COUNT_CANCELLED
         count.cancel_reason = "expired"
     cutoff = now.date() - datetime.timedelta(days=rules.MISSING_LOST_DAYS)
     long_missing = db.scalars(

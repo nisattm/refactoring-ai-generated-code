@@ -23,7 +23,11 @@ def inventory_report(db: Session, year: int) -> list[InventoryReportRowOut]:
     after = datetime.datetime(year + 1, 1, 1, tzinfo=LOCAL_TZ)
     counts = db.scalars(
         sa.select(InventoryCount)
-        .where(InventoryCount.status == "applied", InventoryCount.applied_at >= first, InventoryCount.applied_at < after)
+        .where(
+            InventoryCount.status == rules.COUNT_APPLIED,
+            InventoryCount.applied_at >= first,
+            InventoryCount.applied_at < after,
+        )
         .order_by(InventoryCount.id)
     ).all()
     if not counts:
@@ -53,9 +57,9 @@ def inventory_report(db: Session, year: int) -> list[InventoryReportRowOut]:
     for branch_id in sorted(by_branch, key=lambda b: (codes[b], b)):
         branch_counts = by_branch[branch_id]
         ids = [c.id for c in branch_counts]
-        found = sum(outcomes[i]["found"] for i in ids)
-        missing = sum(outcomes[i]["missing"] for i in ids)
-        moved = sum(outcomes[i]["moved"] for i in ids)
+        found = sum(outcomes[i][rules.OUTCOME_FOUND] for i in ids)
+        missing = sum(outcomes[i][rules.OUTCOME_MISSING] for i in ids)
+        moved = sum(outcomes[i][rules.OUTCOME_MOVED] for i in ids)
         missing_now = (
             db.scalar(
                 sa.select(sa.func.count()).select_from(Copy).where(Copy.current_branch_id == branch_id, Copy.status == "missing")

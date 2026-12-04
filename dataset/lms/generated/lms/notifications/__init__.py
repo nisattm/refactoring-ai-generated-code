@@ -1,1 +1,1 @@
-"""Module placeholder; implemented in a later step."""
+"""Module 8: notifications. Other modules import from ``lms.notifications.service``."""
