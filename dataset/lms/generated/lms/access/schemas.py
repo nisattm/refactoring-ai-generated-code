@@ -1,23 +1,48 @@
-"""Request and response schemas of module 28 (section 36)."""
+"""Request and response schemas of the access package: cards, settings, scans, visits, day passes, bans
+and reports."""
 
 from __future__ import annotations
 
 import datetime
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator
 
-from lms.access.models import AccessBan, Card, DayPass, Visit
-from lms.access.rules import MAX_CAPACITY, MAX_DAY_PASS_PRICE
-from lms.core.money import ZERO, Money, format_amount
+from lms.access.models import PASS_STATUSES, AccessBan, Card, DayPass, Visit
+from lms.access.rules import (
+    CARD_FEES,
+    DIRECTIONS,
+    MAX_CAPACITY,
+    MAX_DAY_PASS_PRICE,
+    MIN_DAY_PASS_PRICE,
+)
+from lms.core.money import Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime
 from lms.rooms.schemas import DateValue
 
-ReportReason = Literal["lost", "damaged"]
-Direction = Literal["in", "out"]
-PassStatus = Literal["unused", "used", "cancelled"]
+# A ``Literal`` cannot be built from values at run time, so the lists are written here and checked
+# against the constants they stand for.
+ReportReason = Literal["lost", "damaged"]  # the keys of CARD_FEES
+Direction = Literal["in", "out"]  # DIRECTIONS
+PassStatus = Literal["unused", "used", "cancelled"]  # PASS_STATUSES
+
+for _literal, _constants in (
+    (ReportReason, tuple(CARD_FEES)),
+    (Direction, DIRECTIONS),
+    (PassStatus, PASS_STATUSES),
+):
+    if get_args(_literal) != tuple(_constants):
+        raise RuntimeError(f"{_literal} does not match {_constants}")
+
+
+def _iso(day: datetime.date | None) -> str | None:
+    return day.isoformat() if day is not None else None
+
+
+def _stamp(moment: datetime.datetime | None) -> str | None:
+    return format_datetime(moment) if moment is not None else None
 
 
 # --- requests --------------------------------------------------------------------------------
@@ -28,12 +53,12 @@ class ReportIn(RequestModel):
 
 
 class SettingsIn(RequestModel):
-    """Any subset of the fields (LIB-ACC-10)."""
+    """Any subset of the settings fields. Only ``capacity`` may be sent as ``null`` (no limit)."""
 
     capacity: Annotated[StrictInt, Field(ge=1, le=MAX_CAPACITY)] | None = None
-    guest_entry: StrictBool = None  # type: ignore[assignment]
-    day_passes: StrictBool = None  # type: ignore[assignment]
-    day_pass_price: Money = None  # type: ignore[assignment]
+    guest_entry: StrictBool | None = None
+    day_passes: StrictBool | None = None
+    day_pass_price: Money | None = None
 
     @field_validator("guest_entry", "day_passes", "day_pass_price", mode="before")
     @classmethod
@@ -44,9 +69,9 @@ class SettingsIn(RequestModel):
 
     @field_validator("day_pass_price")
     @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        if not ZERO <= value <= MAX_DAY_PASS_PRICE:
-            raise ValueError("day_pass_price must be between 0.00 and 100.00")
+    def _price(cls, value: Decimal | None) -> Decimal | None:
+        if value is not None and not MIN_DAY_PASS_PRICE <= value <= MAX_DAY_PASS_PRICE:
+            raise ValueError(f"day_pass_price must be between {MIN_DAY_PASS_PRICE} and {MAX_DAY_PASS_PRICE}")
         return value
 
 
@@ -105,7 +130,7 @@ def card_out(card: Card) -> CardOut:
         expires_on=card.expires_on.isoformat(),
         replaces_id=card.replaces_id,
         fee_id=card.fee_id,
-        ended_on=card.ended_on.isoformat() if card.ended_on is not None else None,
+        ended_on=_iso(card.ended_on),
     )
 
 
@@ -161,7 +186,7 @@ def visit_out(visit: Visit) -> VisitOut:
         day_pass_id=visit.day_pass_id,
         card_id=visit.card_id,
         entered_at=format_datetime(visit.entered_at),
-        left_at=format_datetime(visit.left_at) if visit.left_at is not None else None,
+        left_at=_stamp(visit.left_at),
         closed_by=visit.closed_by,
         minutes=visit.minutes,
     )
@@ -217,16 +242,19 @@ def ban_out(ban: AccessBan, today: datetime.date) -> BanOut:
         reason=ban.reason,
         starts_on=ban.starts_on.isoformat(),
         ends_on=ban.ends_on.isoformat(),
-        lifted_at=format_datetime(ban.lifted_at) if ban.lifted_at is not None else None,
+        lifted_at=_stamp(ban.lifted_at),
         created_by=ban.created_by,
         in_force=ban.in_force_on(today),
     )
 
 
-class ProcessOut(BaseModel):
+class AccessProcessOut(BaseModel):
     visits_closed: int
     cards_expired: int
     passes_expired: int
+
+
+ProcessOut = AccessProcessOut  # the old name, kept for importers
 
 
 class VisitsReportOut(BaseModel):
