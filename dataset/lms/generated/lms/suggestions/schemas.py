@@ -1,35 +1,57 @@
-"""Request and response schemas of module 25 (section 33)."""
+"""Request and response schemas of purchase suggestions."""
 
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, TypeVar
 
-from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import PydanticCustomError
 
 from lms.catalog.isbn import normalize_isbn
 from lms.core.money import Money
 from lms.core.schemas import RequestModel
-from lms.suggestions.rules import MIN_YEAR
+from lms.suggestions import rules
+from lms.suggestions.rules import (  # noqa: F401  (REJECT_REASONS and SuggestionStatus stay importable from here)
+    MAX_PRICE,
+    MIN_PRICE,
+    MIN_YEAR,
+    REJECT_REASONS,
+    RejectReason,
+    SuggestionStatus,
+)
 
-SuggestionStatus = Literal["submitted", "approved", "ordered", "available", "rejected", "withdrawn", "merged", "expired"]
-RejectReason = Literal["already_owned", "out_of_scope", "too_expensive", "not_available", "other"]
-REJECT_REASONS = ("already_owned", "out_of_scope", "too_expensive", "not_available", "other")
-
-MIN_PRICE = Decimal("0.01")
-MAX_PRICE = Decimal("5000.00")
+_T = TypeVar("_T")
 
 Title = Annotated[str, Field(min_length=1, max_length=300)]
 AuthorText = Annotated[str, Field(max_length=200)]
 Reason = Annotated[str, Field(max_length=500)]
 Year = Annotated[StrictInt, Field(ge=MIN_YEAR)]
-Quantity = Annotated[StrictInt, Field(ge=1, le=10)]
+Quantity = Annotated[StrictInt, Field(ge=rules.MIN_QUANTITY, le=rules.MAX_QUANTITY)]
 ReviewNote = Annotated[str, Field(max_length=500)]
 
 
 def _check_price(value: Decimal) -> Decimal:
     if not MIN_PRICE <= value <= MAX_PRICE:
-        raise ValueError("estimated_price must be between 0.01 and 5000.00")
+        raise ValueError(f"estimated_price must be between {MIN_PRICE} and {MAX_PRICE}")
+    return value
+
+
+EstimatedPrice = Annotated[Money, AfterValidator(_check_price)]
+
+
+def _reject_null(value: _T | None) -> _T:
+    """Validator of the fields of a patch that may be left out but cannot be ``null``."""
+    if value is None:
+        raise PydanticCustomError("null_not_allowed", "value must not be null")
     return value
 
 
@@ -53,12 +75,17 @@ class SuggestIn(_IsbnCheck, RequestModel):
 class SuggestPatchIn(_IsbnCheck, RequestModel):
     """Any subset of the fields. Only ``isbn`` and ``publication_year`` may be ``null``."""
 
-    title: Title = None  # type: ignore[assignment]
-    author_text: AuthorText = None  # type: ignore[assignment]
+    title: Title | None = None
+    author_text: AuthorText | None = None
     isbn: str | None = None
     publication_year: Year | None = None
-    reason: Reason = None  # type: ignore[assignment]
-    branch_id: StrictInt = None  # type: ignore[assignment]
+    reason: Reason | None = None
+    branch_id: StrictInt | None = None
+
+    @field_validator("title", "author_text", "reason", "branch_id")
+    @classmethod
+    def _not_null(cls, value: _T | None) -> _T:
+        return _reject_null(value)
 
 
 class SupportIn(RequestModel):
@@ -68,24 +95,21 @@ class SupportIn(RequestModel):
 class ApproveIn(RequestModel):
     book_id: StrictInt
     quantity: Quantity
-    estimated_price: Money
+    estimated_price: EstimatedPrice
     review_note: ReviewNote = ""
-
-    @field_validator("estimated_price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _check_price(value)
 
 
 class ApprovalPatchIn(RequestModel):
-    quantity: Quantity = None  # type: ignore[assignment]
-    estimated_price: Money = None  # type: ignore[assignment]
-    review_note: ReviewNote = None  # type: ignore[assignment]
+    """Any subset of the fields; none of them may be ``null``."""
 
-    @field_validator("estimated_price")
+    quantity: Quantity | None = None
+    estimated_price: EstimatedPrice | None = None
+    review_note: ReviewNote | None = None
+
+    @field_validator("quantity", "estimated_price", "review_note")
     @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _check_price(value)
+    def _not_null(cls, value: _T | None) -> _T:
+        return _reject_null(value)
 
 
 class RejectIn(RequestModel):
@@ -111,7 +135,8 @@ class OrderIn(RequestModel):
 
 
 class SuggestionOut(BaseModel):
-    """Fields a reader must not see are left unset and dropped from the response (LIB-SUG-02, LIB-SUG-12)."""
+    """Fields a reader must not see (``member_id`` of other members, ``mine`` and ``supported_by_me`` for staff) are
+    left unset and dropped from the response."""
 
     id: int
     member_id: int | None = None
@@ -153,12 +178,17 @@ class MemberSuggestionsOut(BaseModel):
     supported: list[SuggestionOut]
 
 
-class ProcessOut(BaseModel):
+class SuggestionProcessOut(BaseModel):
     expired_submitted: int
     expired_approved: int
 
 
+ProcessOut = SuggestionProcessOut
+
+
 class RejectedCountsOut(BaseModel):
+    """One count for each of ``rules.REJECT_REASONS``, in that order."""
+
     already_owned: int
     out_of_scope: int
     too_expensive: int

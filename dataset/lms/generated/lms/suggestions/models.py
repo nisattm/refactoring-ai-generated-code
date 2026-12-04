@@ -1,4 +1,4 @@
-"""Suggestion and support models (section 33.1)."""
+"""Suggestion and support models."""
 
 from __future__ import annotations
 
@@ -11,8 +11,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 from lms.core.db import Base
 from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
+from lms.suggestions import rules
 
-OPEN_STATUSES = ("submitted", "approved", "ordered")
+OPEN_STATUSES = rules.OPEN_STATUSES
 
 
 class Suggestion(Base):
@@ -27,7 +28,7 @@ class Suggestion(Base):
     publication_year: Mapped[int | None] = mapped_column(default=None)
     reason: Mapped[str] = mapped_column(sa.String(500), default="")
     branch_id: Mapped[int] = mapped_column(sa.ForeignKey("branches.id"), index=True)
-    status: Mapped[str] = mapped_column(sa.String(10), default="submitted", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=rules.SUBMITTED, index=True)
     reject_reason: Mapped[str | None] = mapped_column(sa.String(20), default=None)
     review_note: Mapped[str] = mapped_column(sa.String(500), default="")
     book_id: Mapped[int | None] = mapped_column(sa.ForeignKey("books.id"), index=True, default=None)
@@ -43,7 +44,20 @@ class Suggestion(Base):
 
     @property
     def is_open(self) -> bool:
-        return self.status in OPEN_STATUSES
+        return self.status in rules.OPEN_STATUSES
+
+    @property
+    def is_submitted(self) -> bool:
+        return self.status == rules.SUBMITTED
+
+    @property
+    def is_approved(self) -> bool:
+        return self.status == rules.APPROVED
+
+    def withdraw(self, reason: str) -> None:
+        """Mark the suggestion as withdrawn for ``reason``."""
+        self.status = rules.WITHDRAWN
+        self.withdraw_reason = reason
 
 
 class Support(Base):

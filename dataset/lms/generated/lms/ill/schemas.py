@@ -1,11 +1,11 @@
-"""Request and response schemas of module 18 (section 26)."""
+"""Request and response schemas of interlibrary loans: partners, incoming and outgoing requests, reports."""
 
 from __future__ import annotations
 
 import datetime
 import re
 from decimal import Decimal
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TypeVar
 
 from pydantic import BaseModel, BeforeValidator, Field, StrictBool, StrictInt, field_validator, model_validator
 
@@ -14,9 +14,21 @@ from lms.core.money import Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.text import is_valid_email
 from lms.core.timeutil import format_datetime, parse_date
-from lms.ill.accrual import is_overdue, late_fee_on
+from lms.ill.accrual import accrued_late_fee, is_overdue, outgoing_overdue
 from lms.ill.models import IllOutgoing, IllPartner, IllRequest
+from lms.ill.rules import (
+    MAX_DAILY_LATE_FEE,
+    MAX_PARTNER_OUTGOING,
+    MAX_REPLACEMENT_COST,
+    MAX_REQUEST_FEE,
+    MIN_FEE,
+    MIN_PARTNER_OUTGOING,
+    MIN_REPLACEMENT_COST,
+)
 
+# --- shared types and validators ----------------------------------------------------------
+
+# The statuses the API can report (the output models type them as plain strings).
 RequestStatus = Literal[
     "requested", "sent", "rejected", "received", "on_loan", "returned", "uncollected", "closed", "cancelled", "lost"
 ]
@@ -26,11 +38,6 @@ _CODE_RE = re.compile(r"^[A-Z0-9]{2,10}$")
 
 Id = StrictInt
 Name = Annotated[str, Field(min_length=1, max_length=200)]
-
-MAX_REQUEST_FEE = Decimal("50.00")
-MAX_DAILY_LATE_FEE = Decimal("10.00")
-MIN_REPLACEMENT_COST = Decimal("0.01")
-MAX_REPLACEMENT_COST = Decimal("100000.00")
 
 
 def _parse_date_value(value: Any) -> datetime.date:
@@ -42,41 +49,86 @@ def _parse_date_value(value: Any) -> datetime.date:
 DateValue = Annotated[datetime.date, BeforeValidator(_parse_date_value)]
 
 
-def _email(value: str) -> str:
+def _normalize_email(value: str) -> str:
     value = value.lower()
     if len(value) > 254 or not is_valid_email(value):
         raise ValueError("invalid e-mail address")
     return value
 
 
+_Number = TypeVar("_Number", Decimal, int)
+
+
+def _range_problem(field: str, value: _Number | None, low: _Number, high: _Number) -> str | None:
+    """The message when ``value`` is outside ``low`` to ``high``; ``None`` when it fits or is skipped."""
+    if value is not None and not low <= value <= high:
+        return f"{field} must be between {low} and {high}"
+    return None
+
+
+def _checked(problem: str | None, value: Any) -> Any:
+    if problem is not None:
+        raise ValueError(problem)
+    return value
+
+
 def fee_range_problems(
-    request_fee: Decimal | None, daily_late_fee: Decimal | None, max_outgoing: int | None
+    request_fee: Decimal | None = None, daily_late_fee: Decimal | None = None, max_outgoing: int | None = None
 ) -> list[dict[str, str]]:
     """The value rules of 26.1 for partners; ``None`` skips a field."""
-    problems: list[dict[str, str]] = []
-    if request_fee is not None and not Decimal("0.00") <= request_fee <= MAX_REQUEST_FEE:
-        problems.append({"field": "request_fee", "problem": "request_fee must be between 0.00 and 50.00"})
-    if daily_late_fee is not None and not Decimal("0.00") <= daily_late_fee <= MAX_DAILY_LATE_FEE:
-        problems.append({"field": "daily_late_fee", "problem": "daily_late_fee must be between 0.00 and 10.00"})
-    if max_outgoing is not None and not 1 <= max_outgoing <= 20:
-        problems.append({"field": "max_outgoing", "problem": "max_outgoing must be between 1 and 20"})
-    return problems
+    checks = (
+        ("request_fee", _range_problem("request_fee", request_fee, MIN_FEE, MAX_REQUEST_FEE)),
+        ("daily_late_fee", _range_problem("daily_late_fee", daily_late_fee, MIN_FEE, MAX_DAILY_LATE_FEE)),
+        (
+            "max_outgoing",
+            _range_problem("max_outgoing", max_outgoing, MIN_PARTNER_OUTGOING, MAX_PARTNER_OUTGOING),
+        ),
+    )
+    return [{"field": field, "problem": problem} for field, problem in checks if problem is not None]
+
+
+def _date_str(value: datetime.date | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def _amount(value: Decimal | None) -> str | None:
+    return format_amount(value) if value is not None else None
+
+
+def _from_attributes(model: type[BaseModel], source: Any, **overrides: Any) -> Any:
+    """``model`` filled from the same-named attributes of ``source``, except the given ``overrides``."""
+    values = {name: getattr(source, name) for name in model.model_fields if name not in overrides}
+    return model(**values, **overrides)
 
 
 # --- partners ---------------------------------------------------------------------
 
-class _RangeChecks:
-    @field_validator("request_fee", "daily_late_fee", "max_outgoing", check_fields=False)
-    @classmethod
-    def _ranges(cls, value, info):  # noqa: ANN001, ANN202
-        kwargs = {info.field_name: value}
-        problems = fee_range_problems(
-            kwargs.get("request_fee"), kwargs.get("daily_late_fee"), kwargs.get("max_outgoing")
-        )
-        if problems:
-            raise ValueError(problems[0]["problem"])
-        return value
 
+def _checked_partner_field(**field: Any) -> Any:
+    """The single given partner field when it passes ``fee_range_problems``; otherwise a ``ValueError``."""
+    problems = fee_range_problems(**field)
+    if problems:
+        raise ValueError(problems[0]["problem"])
+    return next(iter(field.values()))
+
+
+class _RangeChecks:
+    """Value limits of the partner fees and of the outgoing limit, as in ``fee_range_problems``."""
+
+    @field_validator("request_fee", check_fields=False)
+    @classmethod
+    def _request_fee_range(cls, value: Any) -> Any:
+        return _checked_partner_field(request_fee=value)
+
+    @field_validator("daily_late_fee", check_fields=False)
+    @classmethod
+    def _daily_late_fee_range(cls, value: Any) -> Any:
+        return _checked_partner_field(daily_late_fee=value)
+
+    @field_validator("max_outgoing", check_fields=False)
+    @classmethod
+    def _max_outgoing_range(cls, value: Any) -> Any:
+        return _checked_partner_field(max_outgoing=value)
 
 
 class PartnerCreateIn(_RangeChecks, RequestModel):
@@ -98,23 +150,28 @@ class PartnerCreateIn(_RangeChecks, RequestModel):
     @field_validator("email")
     @classmethod
     def _email(cls, value: str) -> str:
-        return _email(value)
+        return _normalize_email(value)
+
+
+def _absent() -> Any:
+    """Default of an optional patch field: absent is allowed, an explicit ``null`` fails the field's type."""
+    return Field(default=None)
 
 
 class PartnerPatchIn(_RangeChecks, RequestModel):
     """Any subset of the fields; ``null`` is not accepted for any of them."""
 
-    name: Name = None  # type: ignore[assignment]
-    email: str = None  # type: ignore[assignment]
-    request_fee: Money = None  # type: ignore[assignment]
-    daily_late_fee: Money = None  # type: ignore[assignment]
-    max_outgoing: Id = None  # type: ignore[assignment]
-    is_active: StrictBool = None  # type: ignore[assignment]
+    name: Name = _absent()
+    email: str = _absent()
+    request_fee: Money = _absent()
+    daily_late_fee: Money = _absent()
+    max_outgoing: Id = _absent()
+    is_active: StrictBool = _absent()
 
     @field_validator("email")
     @classmethod
     def _email(cls, value: str) -> str:
-        return _email(value)
+        return _normalize_email(value)
 
 
 class PartnerOut(BaseModel):
@@ -131,15 +188,11 @@ class PartnerOut(BaseModel):
 
 
 def partner_out(p: IllPartner, open_incoming: int = 0, open_outgoing: int = 0) -> PartnerOut:
-    return PartnerOut(
-        id=p.id,
-        code=p.code,
-        name=p.name,
-        email=p.email,
+    return _from_attributes(
+        PartnerOut,
+        p,
         request_fee=format_amount(p.request_fee),
         daily_late_fee=format_amount(p.daily_late_fee),
-        max_outgoing=p.max_outgoing,
-        is_active=p.is_active,
         open_incoming=open_incoming,
         open_outgoing=open_outgoing,
     )
@@ -176,9 +229,9 @@ class ReceiveIn(RequestModel):
     @field_validator("replacement_cost")
     @classmethod
     def _cost(cls, value: Decimal) -> Decimal:
-        if not MIN_REPLACEMENT_COST <= value <= MAX_REPLACEMENT_COST:
-            raise ValueError("replacement_cost must be between 0.01 and 100000.00")
-        return value
+        return _checked(
+            _range_problem("replacement_cost", value, MIN_REPLACEMENT_COST, MAX_REPLACEMENT_COST), value
+        )
 
 
 class BranchIn(RequestModel):
@@ -222,36 +275,21 @@ class RequestOut(BaseModel):
     accrued_late_fee: str
 
 
-def _date_str(value: datetime.date | None) -> str | None:
-    return value.isoformat() if value is not None else None
+_REQUEST_DATE_FIELDS = (
+    "received_on", "collect_until", "partner_due_on", "due_on", "collected_on", "returned_on", "closed_on"
+)
 
 
 def request_out(r: IllRequest, today: datetime.date) -> RequestOut:
-    overdue = is_overdue(r, today)
-    return RequestOut(
-        id=r.id,
-        member_id=r.member_id,
-        title=r.title,
-        author=r.author,
-        isbn=r.isbn,
-        status=r.status,
-        partner_id=r.partner_id,
+    return _from_attributes(
+        RequestOut,
+        r,
+        **{name: _date_str(getattr(r, name)) for name in _REQUEST_DATE_FIELDS},
         tried_partner_ids=list(r.tried_partner_ids or []),
-        pickup_branch_id=r.pickup_branch_id,
-        received_on=_date_str(r.received_on),
-        collect_until=_date_str(r.collect_until),
-        partner_due_on=_date_str(r.partner_due_on),
-        due_on=_date_str(r.due_on),
-        replacement_cost=format_amount(r.replacement_cost) if r.replacement_cost is not None else None,
-        renewal=r.renewal,
-        collected_on=_date_str(r.collected_on),
-        returned_on=_date_str(r.returned_on),
-        closed_on=_date_str(r.closed_on),
-        cancel_reason=r.cancel_reason,
-        reject_reason=r.reject_reason,
+        replacement_cost=_amount(r.replacement_cost),
         created_at=format_datetime(r.created_at),
-        overdue=overdue,
-        accrued_late_fee=format_amount(late_fee_on(r, today) if overdue else Decimal("0.00")),
+        overdue=is_overdue(r, today),
+        accrued_late_fee=format_amount(accrued_late_fee(r, today)),
     )
 
 
@@ -283,21 +321,14 @@ class OutgoingOut(BaseModel):
     barcode: str | None
 
 
-def outgoing_overdue(o: IllOutgoing, today: datetime.date) -> bool:
-    return o.status == "shipped" and o.due_on is not None and today > o.due_on
-
-
 def outgoing_out(o: IllOutgoing, today: datetime.date, book_title: str, barcode: str | None) -> OutgoingOut:
-    return OutgoingOut(
-        id=o.id,
-        partner_id=o.partner_id,
-        book_id=o.book_id,
-        status=o.status,
-        copy_id=o.copy_id,
+    return _from_attributes(
+        OutgoingOut,
+        o,
         shipped_on=_date_str(o.shipped_on),
         due_on=_date_str(o.due_on),
         returned_on=_date_str(o.returned_on),
-        amount_due=format_amount(o.amount_due) if o.amount_due is not None else None,
+        amount_due=_amount(o.amount_due),
         created_at=format_datetime(o.created_at),
         overdue=outgoing_overdue(o, today),
         book_title=book_title,
@@ -305,7 +336,7 @@ def outgoing_out(o: IllOutgoing, today: datetime.date, book_title: str, barcode:
     )
 
 
-# --- other --------------------------------------------------------------------------
+# --- processing and reports ---------------------------------------------------------
 
 
 class ProcessOut(BaseModel):
