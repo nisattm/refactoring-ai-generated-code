@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.auth.models import User
-from lms.core.errors import Conflict, NotFound
+from lms.core.errors import NotFound
 from lms.notifications.service import notify_room
 from lms.rooms.lifecycle import release_member
 from lms.rooms.models import RoomBan, RoomBooking
@@ -18,6 +18,7 @@ from lms.rooms.rules import (
     INCIDENT_BAN_DAYS,
     INCIDENT_BAN_THRESHOLD,
     INCIDENT_WINDOW_DAYS,
+    rule_violation,
 )
 
 
@@ -119,7 +120,7 @@ def apply_incident_ban(db: Session, now: datetime.datetime, actor_id: int | None
 def lift_ban(db: Session, now: datetime.datetime, actor: User, ban: RoomBan) -> RoomBan:
     """LIB-ROOM-35."""
     if ban.lifted_at is not None or ban.ends_on < now.date():
-        raise Conflict("The ban is not active", code="BAN_NOT_ACTIVE", details={"id": ban.id})
+        raise rule_violation("BAN_NOT_ACTIVE", "The ban is not active", id=ban.id)
     ban.lifted_at = now
     ban.lifted_by = actor.id
     record(

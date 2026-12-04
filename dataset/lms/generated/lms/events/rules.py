@@ -25,6 +25,11 @@ WAIVE_TIMELY = "Registration cancelled in time"
 WAIVE_EVENT_CANCELLED = "Event cancelled"
 
 
+def no_show_window_start(today: datetime.date) -> datetime.date:
+    """First date of the 90 days ending ``today`` in which no-shows are counted (LIB-EVT-34)."""
+    return today - datetime.timedelta(days=BAN_WINDOW_DAYS - 1)
+
+
 @dataclasses.dataclass(frozen=True)
 class EventRules:
     """One row of the table in 28.2."""

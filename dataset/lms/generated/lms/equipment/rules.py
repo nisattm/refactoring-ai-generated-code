@@ -12,7 +12,6 @@ from lms.core.clock import LOCAL_TZ
 from lms.core.money import quantize
 from lms.staff.schedule import BranchSchedule
 
-DESK_OPENS = datetime.time(8, 0)
 DESK_CLOSES = datetime.time(20, 0)
 DEFAULT_SCHEDULE = BranchSchedule()
 DUE_TIME_WORKING_DAYS = datetime.time(17, 0)
