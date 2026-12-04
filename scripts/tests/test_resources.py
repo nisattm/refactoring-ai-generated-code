@@ -86,13 +86,35 @@ def test_runner_writes_raw_summary_and_machine(tmp_path):
     raw = list(csv.DictReader((out / "raw.csv").open(encoding="utf-8")))
     assert [(r["mode"], r["repetition"]) for r in raw] == [("time", "1"), ("time", "2"), ("memory", "1"), ("memory", "2")]
     summary = {(r["workload"], r["measure"]): r for r in csv.DictReader((out / "summary.csv").open(encoding="utf-8"))}
-    assert set(summary) == {("W2", m) for m in ("wall_s", "cpu_s", "peak_rss_bytes", "heap_peak_bytes")}
+    assert set(summary) == {("W2", m) for m in ("wall_s", "cpu_s", "peak_rss_bytes", "rss_growth_bytes", "heap_peak_bytes")}
     assert summary[("W2", "wall_s")]["n"] == "2"
     machine = json.loads((out / "machine.json").read_text(encoding="utf-8"))
     assert machine["ref"] == "HEAD" and len(machine["code_sha"]) == 40
+    assert len(machine["inputs_sha256"]["books-30.json"]) == 64
     assert not any((REPO / ".work").glob("resources-*"))  # the exported code is removed
 
 
 def test_quartiles():
     assert measure_resources.quartiles([5.0]) == (5.0, 5.0, 5.0)
     assert measure_resources.quartiles([1.0, 2.0, 3.0, 4.0, 5.0]) == (2.0, 3.0, 4.0)
+
+
+def test_inputs_must_match_checksums(tmp_path):
+    (tmp_path / "books-30.json").write_text("{}", encoding="utf-8")
+    assert len(measure_resources.check_inputs(tmp_path, ["30"])["books-30.json"]) == 64  # no listing: any input
+    (tmp_path / "checksums.sha256").write_text("0" * 64 + "  books-30.json\n", encoding="utf-8")
+    with pytest.raises(SystemExit, match="differs"):
+        measure_resources.check_inputs(tmp_path, ["30"])
+    with pytest.raises(SystemExit, match="missing input"):
+        measure_resources.check_inputs(tmp_path, ["100"])
+
+
+def test_w3_returns_copies_at_their_own_branch(input_file, monkeypatch, tmp_path):
+    data = dataset()
+    data["branches"].append({"id": 2, "code": "KAMPUS", "name": "Campus", "address": "", "is_active": True})
+    data["copies"] = data["copies"][:2]
+    data["copies"][1].update(home_branch_id=2, current_branch_id=2)
+    path = tmp_path / "two-branches.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(workloads, "W3_CYCLES", 6)  # each copy is lent three times: it must be back on the shelf
+    assert workloads.run(CODE, path, "W3", "time")["requests"] == 14

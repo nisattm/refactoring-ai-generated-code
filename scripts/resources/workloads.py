@@ -11,7 +11,8 @@ INTERFACE.md are used: lms.Settings, lms.FixedClock, lms.create_app, lms.import_
 
 Setup (database file, import of the input, login) is not measured. With ``--template`` the imported database
 is saved once and copied for every later run of the same code and input (the import of 100,000 books is slow). The output is one JSON line on stdout.
-Modes: ``time`` = wall-clock (perf_counter) and CPU (process_time) of the workload, and the process peak RSS;
+Modes: ``time`` = wall-clock (perf_counter) and CPU (process_time) of the workload, and the peak RSS during the
+workload (Linux: VmHWM reset through /proc/self/clear_refs before it; elsewhere the process peak, marked as such);
 ``memory`` = tracemalloc peak of the workload (separate runs, because tracemalloc slows the code down).
 """
 
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import gc
 import json
 import resource
 import shutil
@@ -43,11 +45,24 @@ def _ok(response, what: str):
     return response.json() if response.content else None
 
 
+def facts(data: dict) -> dict:
+    """The few values the workloads need, taken from the input before the measurement (so the input itself can be
+    freed and does not count in the peak memory)."""
+    years = sorted(b["publication_year"] for b in data["books"] if b.get("publication_year"))
+    on_loan = {loan["copy_id"] for loan in data.get("loans", []) if loan.get("status") == "open"}
+    return {
+        "mid_year": years[len(years) // 2] if years else 2000,
+        "authors": [a["name"].split()[0] for a in data.get("authors", [])[:5]] or ["a"],
+        "members": [m["id"] for m in data["members"] if m.get("status") == "active"],
+        # (copy, its branch): returned at the branch it was lent from, so it stays available and is not sent home
+        "copies": [(c["id"], c["current_branch_id"]) for c in data["copies"]
+                   if c.get("status") == "available" and c["id"] not in on_loan],
+    }
+
+
 def w1_search(client, headers, clock, data) -> int:
     """Search with filters, sorting and pagination (module 9). Returns the number of requests."""
-    years = sorted(b["publication_year"] for b in data["books"] if b.get("publication_year"))
-    mid = years[len(years) // 2] if years else 2000
-    authors = [a["name"].split()[0] for a in data.get("authors", [])[:5]] or ["a"]
+    mid, authors = data["mid_year"], data["authors"]
     queries = [
         {"q": "the"}, {"q": "data"}, {"q": "history", "sort": "title"},
         {"year_from": mid - 10, "year_to": mid, "sort": "year_desc"},
@@ -82,22 +97,20 @@ def w3_loans(client, headers, clock, data) -> int:
     """1,000 borrow-return cycles; every 5th return is late and its fee is paid (modules 5 and 7)."""
     late_headers = headers["late"]
     headers = headers["start"]
-    members = [m["id"] for m in data["members"] if m.get("status") == "active"]
-    on_loan = {loan["copy_id"] for loan in data.get("loans", []) if loan.get("status") == "open"}
-    copies = [c["id"] for c in data["copies"] if c.get("status") == "available" and c["id"] not in on_loan]
+    members, copies = data["members"], data["copies"]
     if not members or not copies:
         raise RuntimeError("W3 needs active members and available copies in the input")
     requests = 0
     for cycle in range(W3_CYCLES):
         member = members[cycle % len(members)]
-        copy = copies[cycle % len(copies)]
+        copy, branch = copies[cycle % len(copies)]
         loan = _ok(client.post(f"{API}/loans", headers=headers, json={"member_id": member, "copy_id": copy}), "loan")
         late = cycle % W3_LATE_EVERY == W3_LATE_EVERY - 1
         now_headers = headers
         if late:
             clock.advance(days=W3_LATE_DAYS)
             now_headers = late_headers  # the start session has expired 40 days later (TTL at most 168 h)
-        _ok(client.post(f"{API}/loans/{loan['id']}/return", headers=now_headers, json={"branch_id": 1, "condition": "good"}), "return")
+        _ok(client.post(f"{API}/loans/{loan['id']}/return", headers=now_headers, json={"branch_id": branch, "condition": "good"}), "return")
         requests += 2
         if late:
             balance = _ok(client.get(f"{API}/members/{member}/balance", headers=now_headers), "balance")
@@ -108,6 +121,31 @@ def w3_loans(client, headers, clock, data) -> int:
             requests += 1
             clock.set(START)  # back to the start, so memberships stay valid and cycles stay comparable
     return requests
+
+
+def _reset_peak_rss() -> bool:
+    """Linux: reset the process's peak resident set (VmHWM), so the peak counts the workload, not the setup."""
+    try:
+        Path("/proc/self/clear_refs").write_text("5")
+        return True
+    except OSError:
+        return False
+
+
+def _status_bytes(field: str) -> int | None:
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith(field + ":"):
+                return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    return None
+
+
+def _peak_rss_bytes(reset: bool) -> int:
+    if reset:
+        return _status_bytes("VmHWM")
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024  # KiB on Linux; since the process started
 
 
 def _login(client) -> dict:
@@ -124,6 +162,7 @@ def run(code: Path, input_file: Path, workload: str, mode: str, template: Path |
     from fastapi.testclient import TestClient  # noqa: PLC0415
 
     data = json.loads(input_file.read_text(encoding="utf-8"))
+    needed = facts(data)
     with tempfile.TemporaryDirectory(dir=Path.cwd() / ".work") as tmp:
         clock = lms.FixedClock(START)
         settings = lms.Settings(database_url=f"sqlite:///{Path(tmp) / 'lms.db'}", clock=clock,
@@ -144,18 +183,27 @@ def run(code: Path, input_file: Path, workload: str, mode: str, template: Path |
                 headers = {"start": headers, "late": _login(client)}
                 clock.set(START)
             function = WORKLOADS[workload]
+            del data
+            gc.collect()
             if mode == "memory":
                 tracemalloc.start()
-                requests = function(client, headers, clock, data)
+                requests = function(client, headers, clock, needed)
                 _, peak = tracemalloc.get_traced_memory()
                 tracemalloc.stop()
                 return {"workload": workload, "mode": mode, "requests": requests, "heap_peak_bytes": peak}
+            reset = _reset_peak_rss()
+            rss_start = _status_bytes("VmRSS") if reset else None
             wall0, cpu0 = time.perf_counter(), time.process_time()
-            requests = function(client, headers, clock, data)
+            requests = function(client, headers, clock, needed)
             wall, cpu = time.perf_counter() - wall0, time.process_time() - cpu0
-    rss_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss  # KiB on Linux
-    return {"workload": workload, "mode": mode, "requests": requests, "wall_s": round(wall, 6),
-            "cpu_s": round(cpu, 6), "peak_rss_bytes": rss_kib * 1024}
+            peak = _peak_rss_bytes(reset)
+    result = {"workload": workload, "mode": mode, "requests": requests, "wall_s": round(wall, 6),
+              "cpu_s": round(cpu, 6), "peak_rss_bytes": peak, "peak_rss_scope": "workload" if reset else "process"}
+    if rss_start is not None:
+        # The process already holds the app, the database connection and memory freed by the setup but not
+        # given back to the system; the growth is what the workload itself added on top.
+        result["rss_growth_bytes"] = peak - rss_start
+    return result
 
 
 def main(argv=None) -> int:
