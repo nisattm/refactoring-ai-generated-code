@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from lms.core.clock import LOCAL_TZ
 from lms.suggestions.models import Suggestion
 from lms.suggestions.schemas import REJECT_REASONS, RejectedCountsOut, SuggestionReportOut, TopOut
-from lms.suggestions.service import stats
+from lms.suggestions.scoring import stats
 
 TOP = 5
 

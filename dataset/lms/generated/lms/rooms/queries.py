@@ -11,6 +11,9 @@ from sqlalchemy.orm import Session
 from lms.rooms.models import Room, RoomBan, RoomBooking, RoomBookingParticipant
 from lms.rooms.rules import ACTIVE_STATUSES, NO_SHOW_GRACE, QUOTA_STATUSES
 
+BOOKING_ORDER = (RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
+ROOM_ORDER = (Room.branch_id, Room.code, Room.id)
+
 
 def is_due_no_show(booking: RoomBooking, now: datetime.datetime) -> bool:
     """LIB-ROOM-28: a ``booked`` booking more than 15 minutes past its start."""
@@ -37,9 +40,24 @@ def is_person(booking: RoomBooking, member_id: int) -> bool:
     return booking.member_id == member_id or member_id in booking.participant_ids
 
 
+def overlaps(a_start: datetime.time, a_end: datetime.time, b_start: datetime.time, b_end: datetime.time) -> bool:
+    """LIB-ROOM-14: bookings that only touch do not overlap."""
+    return a_start < b_end and b_start < a_end
+
+
+def rooms_stmt(*, branch_id: int | None = None, kind: str | None = None) -> sa.Select[tuple[Room]]:
+    """Rooms ordered by branch and code, optionally of one branch and/or kind."""
+    stmt = sa.select(Room).order_by(*ROOM_ORDER)
+    if branch_id is not None:
+        stmt = stmt.where(Room.branch_id == branch_id)
+    if kind is not None:
+        stmt = stmt.where(Room.kind == kind)
+    return stmt
+
+
 def bookings_on(db: Session, day: datetime.date, statuses: Iterable[str] = ACTIVE_STATUSES) -> list[RoomBooking]:
     stmt = sa.select(RoomBooking).where(RoomBooking.date == day, RoomBooking.status.in_(tuple(statuses)))
-    return list(db.scalars(stmt.order_by(RoomBooking.date, RoomBooking.start_time, RoomBooking.id)))
+    return list(db.scalars(stmt.order_by(*BOOKING_ORDER)))
 
 
 def active_bookings_of_room(
@@ -50,11 +68,6 @@ def active_bookings_of_room(
     )
     stmt = stmt.order_by(RoomBooking.start_time, RoomBooking.id)
     return [b for b in db.scalars(stmt) if is_active(b, now)]
-
-
-def overlaps(a_start: datetime.time, a_end: datetime.time, b_start: datetime.time, b_end: datetime.time) -> bool:
-    """LIB-ROOM-14: bookings that only touch do not overlap."""
-    return a_start < b_end and b_start < a_end
 
 
 def overlapping_active_of_members(
@@ -88,14 +101,21 @@ def quota_minutes(db: Session, member_id: int, first: datetime.date, last: datet
     return sum(b.duration_minutes for b in db.scalars(stmt))
 
 
-def future_organized_count(db: Session, member_id: int, now: datetime.datetime) -> int:
-    """Active bookings with a start after now in which the member is the organizer."""
+def _upcoming_count(db: Session, now: datetime.datetime, *conditions: sa.ColumnElement[bool]) -> int:
     stmt = sa.select(RoomBooking).where(
-        RoomBooking.member_id == member_id,
-        RoomBooking.status.in_(ACTIVE_STATUSES),
-        RoomBooking.date >= now.date(),
+        RoomBooking.status.in_(ACTIVE_STATUSES), RoomBooking.date >= now.date(), *conditions
     )
     return sum(1 for b in db.scalars(stmt) if b.start_at > now and is_active(b, now))
+
+
+def future_organized_count(db: Session, member_id: int, now: datetime.datetime) -> int:
+    """Active bookings with a start after now in which the member is the organizer."""
+    return _upcoming_count(db, now, RoomBooking.member_id == member_id)
+
+
+def future_person_count(db: Session, member_id: int, now: datetime.datetime) -> int:
+    """Active bookings with a start after now in which the member is a person (organizer or participant)."""
+    return _upcoming_count(db, now, involving([member_id]))
 
 
 def bans_in_force(db: Session, member_id: int, *days: datetime.date) -> list[RoomBan]:

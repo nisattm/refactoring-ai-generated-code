@@ -67,15 +67,23 @@ def item_counts(db: Session, type_id: int) -> tuple[int, int]:
     return total or 0, available or 0
 
 
-def _type_snapshot(t: EquipmentType) -> dict[str, Any]:
+def _type_values(t: EquipmentType) -> dict[str, Any]:
+    """The editable fields of a type (LIB-EQ-04) with their stored values."""
     return {
         "name": t.name,
         "period": t.period,
-        "hourly_late_fee": format_amount(t.hourly_late_fee),
+        "hourly_late_fee": t.hourly_late_fee,
         "requires_training": t.requires_training,
         "max_open_per_member": t.max_open_per_member,
         "is_active": t.is_active,
     }
+
+
+def _type_snapshot(t: EquipmentType) -> dict[str, Any]:
+    """``_type_values`` as written to the audit log."""
+    values = _type_values(t)
+    values["hourly_late_fee"] = format_amount(values["hourly_late_fee"])
+    return values
 
 
 def create_type(
@@ -125,7 +133,7 @@ def update_type(
     db: Session, now: datetime.datetime, actor: User, equipment_type: EquipmentType, fields: dict[str, Any]
 ) -> EquipmentType:
     """LIB-EQ-04, LIB-EQ-05. ``fields`` holds only the fields present in the request."""
-    new = {name: fields.get(name, value) for name, value in _type_snapshot_raw(equipment_type).items()}
+    new = {name: fields.get(name, value) for name, value in _type_values(equipment_type).items()}
     problems = type_range_problems(
         equipment_type.period_unit, new["period"], new["hourly_late_fee"], new["max_open_per_member"]
     )
@@ -156,17 +164,6 @@ def update_type(
         for reservation in list(db.scalars(stmt)):
             cancel_reservation(db, now, actor.id, reservation, "type_inactive", equipment_type)
     return equipment_type
-
-
-def _type_snapshot_raw(t: EquipmentType) -> dict[str, Any]:
-    return {
-        "name": t.name,
-        "period": t.period,
-        "hourly_late_fee": t.hourly_late_fee,
-        "requires_training": t.requires_training,
-        "max_open_per_member": t.max_open_per_member,
-        "is_active": t.is_active,
-    }
 
 
 def cancel_reservation(
@@ -263,6 +260,16 @@ def _item_error(code: str, message: str, item: EquipmentItem) -> Conflict:
     return Conflict(message, code=code, details={"id": item.id, "status": item.status})
 
 
+_ITEM_EDITABLE = ("serial_no", "value", "branch_id")
+
+
+def _item_snapshot(item: EquipmentItem) -> dict[str, Any]:
+    """The editable fields of an item as written to the audit log."""
+    snapshot = {name: getattr(item, name) for name in _ITEM_EDITABLE}
+    snapshot["value"] = format_amount(snapshot["value"])
+    return snapshot
+
+
 def update_item(db: Session, now: datetime.datetime, actor: User, item: EquipmentItem, fields: dict[str, Any]) -> EquipmentItem:
     """LIB-EQ-08."""
     moving = "branch_id" in fields and fields["branch_id"] != item.branch_id
@@ -273,15 +280,11 @@ def update_item(db: Session, now: datetime.datetime, actor: User, item: Equipmen
             raise _item_error("INVALID_ITEM_STATUS", "The branch of an item can only change while it is available", item)
         if not capacity.survives_removal_of_item(db, item, now):
             raise _item_error("ITEM_NEEDED_FOR_RESERVATION", "A reservation needs this item at its branch", item)
-    names = ("serial_no", "value", "branch_id")
-    old = {n: getattr(item, n) for n in names}
-    for name in names:
+    old = _item_snapshot(item)
+    for name in _ITEM_EDITABLE:
         if name in fields:
             setattr(item, name, fields[name])
-    diff = changes(
-        {n: format_amount(v) if n == "value" else v for n, v in old.items()},
-        {n: format_amount(getattr(item, n)) if n == "value" else getattr(item, n) for n in names},
-    )
+    diff = changes(old, _item_snapshot(item))
     if diff:
         record(
             db,
@@ -355,17 +358,6 @@ def item_list_stmt(
 
 
 # --- training ------------------------------------------------------------------------------
-
-
-def has_valid_training(db: Session, member_id: int, type_id: int, day: datetime.date) -> bool:
-    """LIB-EQ-11."""
-    stmt = sa.select(EquipmentTraining.id).where(
-        EquipmentTraining.member_id == member_id,
-        EquipmentTraining.type_id == type_id,
-        EquipmentTraining.completed_on <= day,
-        EquipmentTraining.valid_until >= day,
-    )
-    return db.scalar(stmt.limit(1)) is not None
 
 
 def record_training(

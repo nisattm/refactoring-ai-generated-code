@@ -31,9 +31,10 @@ def format_amount(value: decimal.Decimal) -> str:
 
 def parse_amount(text: str) -> decimal.Decimal:
     """Parse a request amount: a string with at most two decimal places."""
-    if not isinstance(text, str) or not _AMOUNT_RE.match(text.strip()):
+    stripped = text.strip() if isinstance(text, str) else None
+    if stripped is None or not _AMOUNT_RE.match(stripped):
         raise ValueError("amount must be a string with at most two decimal places")
-    return quantize(D(text.strip()))
+    return quantize(D(stripped))
 
 
 class _MoneyAnnotation:
@@ -43,9 +44,10 @@ class _MoneyAnnotation:
     def __get_pydantic_core_schema__(cls, source: Any, handler: GetCoreSchemaHandler) -> core_schema.CoreSchema:
         def validate(value: Any) -> decimal.Decimal:
             if isinstance(value, decimal.Decimal):
-                if value != quantize(value):
+                rounded = quantize(value)
+                if value != rounded:
                     raise PydanticCustomError("amount_precision", "amount must have at most two decimal places")
-                return quantize(value)
+                return rounded
             if not isinstance(value, str):
                 raise PydanticCustomError("amount_type", "amount must be a string such as \"12.50\"")
             try:
@@ -77,7 +79,7 @@ class MoneyType(sa.TypeDecorator[decimal.Decimal]):
     def process_bind_param(self, value: decimal.Decimal | None, dialect: Any) -> int | None:
         if value is None:
             return None
-        return int(quantize(value) * 100)
+        return int(quantize(value).scaleb(2))
 
     def process_result_value(self, value: int | None, dialect: Any) -> decimal.Decimal | None:
         if value is None:
