@@ -567,6 +567,22 @@ def test_prompt_placeholders_and_roles():
     assert sorted(agents) == ["refactoring", "reviewer"]
 
 
+OPENAPI_RULE = ("The REST API includes its OpenAPI schema, and that schema must stay exactly the same: the names of the "
+                "route functions and of the models, the types, defaults and constraints of the fields (also whether a field "
+                "accepts null), and the docstrings of models and routes, of which none may be added, changed or removed. "
+                "These names and docstrings appear in the schema; an alias does not keep a model's old name there, and a "
+                "model name used in two files also carries the path of its file.")
+
+
+@pytest.mark.parametrize("name, order", [
+    ("analyzer-prep.md", "List no change that would alter the schema."),
+    ("refactoring.md", "Make no change that would alter the schema, even if the list or the reasons ask for it."),
+])
+def test_the_roles_that_decide_a_change_are_told_about_the_openapi_schema(name, order):
+    """ADR 005, addendum of 4 December 2026: the stopper of a module run rejects any change of the schema."""
+    assert f"{OPENAPI_RULE} {order}" in prompt(name)
+
+
 def test_the_reviewer_gets_the_module_and_the_test_output_only():
     assert ("Call the reviewer subagent and give it the module name, the files of the module and the output of the "
             "test command unchanged. Give it nothing else.") in prompt("orchestrator.md")

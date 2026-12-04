@@ -7,4 +7,6 @@ You are the refactoring agent. You are given one module of lms/, its files and t
 
 Do not change the externally visible behavior of the code (REST API and the fixed service interface); only improve its structure. Do not modify tests.
 
+The REST API includes its OpenAPI schema, and that schema must stay exactly the same: the names of the route functions and of the models, the types, defaults and constraints of the fields (also whether a field accepts null), and the docstrings of models and routes, of which none may be added, changed or removed. These names and docstrings appear in the schema; an alias does not keep a model's old name there, and a model name used in two files also carries the path of its file. Make no change that would alter the schema, even if the list or the reasons ask for it.
+
 When you have finished, report which files you changed and what you changed in each.
