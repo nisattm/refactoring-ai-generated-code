@@ -12,6 +12,12 @@ from lms.core.db import Base
 from lms.core.money import MoneyType
 
 
+# Loan statuses.
+OPEN = "open"
+RETURNED = "returned"
+LOST = "lost"
+
+
 class Loan(Base):
     __tablename__ = "loans"
     __table_args__ = {"sqlite_autoincrement": True}
@@ -26,7 +32,7 @@ class Loan(Base):
     max_renewals: Mapped[int]
     daily_fee: Mapped[Decimal] = mapped_column(MoneyType)
     renewal_count: Mapped[int] = mapped_column(default=0)
-    status: Mapped[str] = mapped_column(sa.String(10), default="open", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=OPEN, index=True)
     returned_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
     return_branch_id: Mapped[int | None] = mapped_column(sa.ForeignKey("branches.id"), default=None)
     condition_on_return: Mapped[str | None] = mapped_column(sa.String(10), default=None)

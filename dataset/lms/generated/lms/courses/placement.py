@@ -1,4 +1,4 @@
-"""Placing copies on reserve (LIB-CRS-13, LIB-CRS-19, LIB-CRS-22) and the counts of 29.1.
+"""Placing copies on reserve (LIB-CRS-13, LIB-CRS-19, LIB-CRS-22).
 
 Imports no module that depends on the reservation module, so that the release procedure (LIB-RES-08) can use it.
 """
@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.catalog.models import Book, Copy
+from lms.courses.counts import count_reserved
 from lms.courses.models import (
     OPEN_COURSE_STATUSES,
     Course,
@@ -20,23 +21,6 @@ from lms.courses.models import (
     ReserveLoan,
 )
 from lms.notifications.service import notify_course
-
-
-def copies_on_reserve_of_item(db: Session, item_id: int) -> list[Copy]:
-    stmt = sa.select(Copy).where(Copy.reserve_item_id == item_id, Copy.status == "on_reserve").order_by(Copy.id)
-    return list(db.scalars(stmt))
-
-
-def count_reserved(db: Session, item_id: int) -> int:
-    stmt = sa.select(sa.func.count()).select_from(Copy).where(Copy.reserve_item_id == item_id, Copy.status == "on_reserve")
-    return db.scalar(stmt) or 0
-
-
-def count_reserved_for_course(db: Session, course_id: int) -> int:
-    stmt = sa.select(sa.func.count()).select_from(Copy).where(
-        Copy.reserve_course_id == course_id, Copy.status == "on_reserve"
-    )
-    return db.scalar(stmt) or 0
 
 
 def open_loan_ids(db: Session, *conditions: sa.ColumnElement[bool]) -> list[int]:
