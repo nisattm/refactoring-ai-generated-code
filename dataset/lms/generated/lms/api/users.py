@@ -5,27 +5,35 @@ from __future__ import annotations
 from typing import Annotated
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Path, Query, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 
+from lms.api.common import PositiveId, apply_filters, changed_fields, no_content, now_of, search_needle, search_page
 from lms.auth import service
 from lms.auth.deps import AdminOnly, CurrentPrincipal
 from lms.auth.models import User
 from lms.auth.schemas import ResetPasswordIn, Role, UserCreateIn, UserOut, UserPatchIn, user_out
-from lms.core.clock import local_now
 from lms.core.db import SessionDep
 from lms.core.errors import Forbidden
-from lms.core.pagination import Page, PageDep, paginate, paginate_sequence
+from lms.core.pagination import Page, PageDep
 from lms.core.text import normalize
 
 router = APIRouter(prefix="/users", tags=["users"])
 
-UserId = Annotated[int, Path(ge=1)]
+UserId = PositiveId
+
+
+def _user_list_stmt(role: str | None, is_active: bool | None) -> sa.Select[tuple[User]]:
+    stmt = sa.select(User).order_by(User.id)
+    return apply_filters(stmt, (User.role, role), (User.is_active, is_active))
+
+
+def _user_matches(user: User, needle: str) -> bool:
+    return needle in user.email_key or needle in normalize(user.full_name)
 
 
 @router.post("", response_model=UserOut, status_code=201)
 def create_user(body: UserCreateIn, request: Request, db: SessionDep, admin: AdminOnly) -> UserOut:
-    now = local_now(request.app.state.settings.clock)
-    user = service.create_user(db, now, admin.user, body.email, body.full_name, body.role, body.password)
+    user = service.create_user(db, now_of(request), admin.user, body.email, body.full_name, body.role, body.password)
     return user_out(user)
 
 
@@ -38,21 +46,8 @@ def list_users(
     is_active: Annotated[bool | None, Query()] = None,
     q: Annotated[str | None, Query()] = None,
 ) -> Page[UserOut]:
-    stmt = sa.select(User).order_by(User.id)
-    if role is not None:
-        stmt = stmt.where(User.role == role)
-    if is_active is not None:
-        stmt = stmt.where(User.is_active == is_active)
-    needle = normalize(q.strip()) if q is not None else ""
-    if not needle:
-        return paginate(db, stmt, page, user_out)
-    # Case-insensitive matching follows LIB-COM-30, which SQLite cannot do for Turkish letters.
-    matches = [
-        user_out(u)
-        for u in db.scalars(stmt)
-        if needle in u.email_key or needle in normalize(u.full_name)
-    ]
-    return paginate_sequence(matches, page)
+    stmt = _user_list_stmt(role, is_active)
+    return search_page(db, stmt, page, search_needle(q), _user_matches, user_out)
 
 
 @router.get("/{user_id}", response_model=UserOut)
@@ -65,15 +60,14 @@ def get_user(user_id: UserId, db: SessionDep, principal: CurrentPrincipal) -> Us
 
 @router.patch("/{user_id}", response_model=UserOut)
 def update_user(user_id: UserId, body: UserPatchIn, request: Request, db: SessionDep, admin: AdminOnly) -> UserOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     user = service.get_user_or_404(db, user_id)
-    fields = {name: getattr(body, name) for name in body.model_fields_set}
-    return user_out(service.update_user(db, now, admin.user, user, fields))
+    return user_out(service.update_user(db, now, admin.user, user, changed_fields(body)))
 
 
 @router.post("/{user_id}/reset-password", status_code=204)
 def reset_password(user_id: UserId, body: ResetPasswordIn, request: Request, db: SessionDep, admin: AdminOnly) -> Response:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     user = service.get_user_or_404(db, user_id)
     service.reset_password(db, now, admin.user, user, body.new_password)
-    return Response(status_code=204)
+    return no_content()
