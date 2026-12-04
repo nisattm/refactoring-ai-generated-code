@@ -11,6 +11,12 @@ from lms.core.db import Base
 from lms.core.timeutil import TZDateTime
 
 
+STATUS_ACTIVE = "active"
+STATUS_PASSIVE = "passive"
+# Role of the user account that belongs to a member (section 6).
+MEMBER_ROLE = "member"
+
+
 class Member(Base):
     __tablename__ = "members"
     __table_args__ = {"sqlite_autoincrement": True}
@@ -24,7 +30,7 @@ class Member(Base):
     # Normalized university_id (LIB-COM-30): the uniqueness key; NULL for guests.
     university_id_key: Mapped[str | None] = mapped_column(sa.String(20), unique=True, default=None)
     home_branch_id: Mapped[int] = mapped_column(sa.ForeignKey("branches.id"), index=True)
-    status: Mapped[str] = mapped_column(sa.String(10), default="active")
+    status: Mapped[str] = mapped_column(sa.String(10), default=STATUS_ACTIVE)
     membership_start: Mapped[datetime.date] = mapped_column(sa.Date)
     valid_until: Mapped[datetime.date] = mapped_column(sa.Date)
     user_id: Mapped[int] = mapped_column(sa.ForeignKey("users.id"), unique=True)
@@ -37,4 +43,4 @@ class Member(Base):
 
     def is_valid_on(self, day: datetime.date) -> bool:
         """LIB-MEM-04."""
-        return self.status == "active" and day <= self.valid_until
+        return self.status == STATUS_ACTIVE and day <= self.valid_until

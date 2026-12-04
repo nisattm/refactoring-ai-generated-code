@@ -2,26 +2,35 @@
 
 from __future__ import annotations
 
+import datetime
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, field_validator
 
 from lms.auth.passwords import password_problem
-from lms.auth.schemas import RawPassword
+from lms.auth.schemas import FullName, RawPassword
 from lms.core.schemas import RequestModel
 from lms.core.text import is_valid_email
 from lms.core.timeutil import format_datetime
 from lms.fines.schemas import BalanceOut
 from lms.members.models import Member
+from lms.members.types import MembershipTypeName
 
-MembershipTypeName = Literal["student", "academic", "staff", "guest"]
 MemberStatus = Literal["active", "passive"]
 
 _PHONE_RE = re.compile(r"^\+?[0-9 ]+$")
 _UNIVERSITY_ID_RE = re.compile(r"^[A-Za-z0-9]{4,20}$")
 
-FullName = Annotated[str, Field(min_length=1, max_length=200)]
+
+def _check_password_policy(value: str) -> str:
+    problem = password_problem(value)
+    if problem is not None:
+        raise ValueError(problem)
+    return value
+
+
+PolicyPassword = Annotated[RawPassword, AfterValidator(_check_password_policy)]
 
 
 def check_email(value: str) -> str:
@@ -74,15 +83,7 @@ class MemberCreateIn(_MemberFieldChecks, RequestModel):
     membership_type: MembershipTypeName
     university_id: str | None = None
     home_branch_id: int
-    password: RawPassword
-
-    @field_validator("password")
-    @classmethod
-    def _policy(cls, value: str) -> str:
-        problem = password_problem(value)
-        if problem is not None:
-            raise ValueError(problem)
-        return value
+    password: PolicyPassword
 
 
 class MemberPatchIn(_MemberFieldChecks, RequestModel):
@@ -112,7 +113,7 @@ class MemberOut(BaseModel):
     membership_valid: bool
 
 
-def member_out(member: Member, today) -> MemberOut:  # noqa: ANN001
+def member_out(member: Member, today: datetime.date) -> MemberOut:
     return MemberOut(
         id=member.id,
         member_no=member.member_no,
