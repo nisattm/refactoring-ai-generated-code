@@ -576,7 +576,8 @@ OPENAPI_RULE = ("The REST API includes its OpenAPI schema, and that schema must 
 
 @pytest.mark.parametrize("name, order", [
     ("analyzer-prep.md", "List no change that would alter the schema."),
-    ("refactoring.md", "Make no change that would alter the schema, even if the list or the reasons ask for it."),
+    ("refactoring.md", "Make no change that would alter the schema. This also holds when the list or the reasons ask "
+                       "for such a change."),
 ])
 def test_the_roles_that_decide_a_change_are_told_about_the_openapi_schema(name, order):
     """ADR 005, addendum of 4 December 2026: the stopper of a module run rejects any change of the schema."""
