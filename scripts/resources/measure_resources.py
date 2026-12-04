@@ -12,8 +12,9 @@ imported database. Writes ``raw.csv`` (one row per run), ``summary.csv`` (median
 ``machine.json`` (CPU, RAM, Python, code version). The code is exported with ``git archive`` into ``.work/``
 inside the repository (not the system temp folder, see pilot-sm01) and removed at the end.
 
-Inputs: ``<inputs>/books-<size>.json`` in the import format (requirements section 22.1); the generator, seed and
-proportions are in ``dataset/lms/inputs/`` (Şevval Sıla).
+Inputs: ``<inputs>/books-<size>.json`` in the import format (requirements section 22.1), built by
+``dataset/lms/inputs/generate_inputs.py --check`` (Şevval Sıla). When ``checksums.sha256`` is in the same folder, every
+input must match it, or nothing is measured; the SHA-256 of each input goes into ``machine.json``.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
+import hashlib
 import json
 import os
 import platform
@@ -33,7 +35,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 CODE_PATH = "dataset/lms/generated"
-MEASURES = {"time": ("wall_s", "cpu_s", "peak_rss_bytes"), "memory": ("heap_peak_bytes",)}
+MEASURES = {"time": ("wall_s", "cpu_s", "peak_rss_bytes", "rss_growth_bytes"), "memory": ("heap_peak_bytes",)}
 
 
 def export_code(ref: str, dest: Path) -> str:
@@ -44,6 +46,28 @@ def export_code(ref: str, dest: Path) -> str:
     archive = subprocess.run([*git, "archive", "--format=tar", sha, CODE_PATH], check=True, capture_output=True).stdout
     subprocess.run(["tar", "-x", "-C", str(dest)], input=archive, check=True)
     return sha
+
+
+def check_inputs(inputs: Path, sizes: list[str]) -> dict[str, str]:
+    """SHA-256 of every input; with ``checksums.sha256`` next to them (dataset/lms/inputs) they must match it."""
+    expected = {}
+    listing = inputs / "checksums.sha256"
+    if listing.is_file():
+        for line in listing.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                digest, name = line.split()
+                expected[name] = digest
+    found = {}
+    for size in sizes:
+        name = f"books-{size}.json"
+        path = inputs / name
+        if not path.is_file():
+            raise SystemExit(f"missing input {path}; build it with: python dataset/lms/inputs/generate_inputs.py --check")
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if expected and expected.get(name) != digest:
+            raise SystemExit(f"{name}: SHA-256 {digest} differs from {listing}; rebuild with generate_inputs.py --check")
+        found[name] = digest
+    return found
 
 
 def one_run(code: Path, input_file: Path, workload: str, mode: str, template: Path) -> dict:
@@ -62,8 +86,8 @@ def quartiles(values: list[float]) -> tuple[float, float, float]:
     return q1, median, q3
 
 
-def machine_info(ref: str, sha: str) -> dict:
-    info = {"ref": ref, "code_sha": sha, "measured_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+def machine_info(ref: str, sha: str, inputs: dict[str, str]) -> dict:
+    info = {"ref": ref, "code_sha": sha, "inputs_sha256": inputs, "measured_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
             "python": platform.python_version(), "platform": platform.platform(), "cpu_count": os.cpu_count()}
     try:
         info["cpu_model"] = next(line.split(":", 1)[1].strip() for line in open("/proc/cpuinfo")
@@ -86,6 +110,7 @@ def main(argv=None) -> int:
     parser.add_argument("--warmup", type=int, default=2)
     args = parser.parse_args(argv)
 
+    input_sha = check_inputs(args.inputs, args.sizes.split(","))
     work = REPO / ".work" / f"resources-{os.getpid()}"
     rows: list[dict] = []
     try:
@@ -93,8 +118,6 @@ def main(argv=None) -> int:
         code = work / "code" / CODE_PATH
         for size in args.sizes.split(","):
             input_file = (args.inputs / f"books-{size}.json").resolve()
-            if not input_file.is_file():
-                raise SystemExit(f"missing input {input_file}")
             template = work / f"db-{size}.sqlite"
             for workload in args.workloads.split(","):
                 for _ in range(args.warmup):  # the first warm-up also writes the template database
@@ -104,12 +127,13 @@ def main(argv=None) -> int:
                         result = one_run(code, input_file, workload, mode, template)
                         rows.append({"size": size, "repetition": repetition, **result})
                         print(f"{workload} {size} {mode} {repetition}/{args.repeat}: "
-                              + ", ".join(f"{k}={result[k]}" for k in MEASURES[mode]), flush=True)
+                              + ", ".join(f"{k}={result.get(k)}" for k in MEASURES[mode]), flush=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
     args.out.mkdir(parents=True, exist_ok=True)
-    fields = ["workload", "size", "mode", "repetition", "requests", "wall_s", "cpu_s", "peak_rss_bytes", "heap_peak_bytes"]
+    fields = ["workload", "size", "mode", "repetition", "requests", "wall_s", "cpu_s", "peak_rss_bytes",
+              "rss_growth_bytes", "peak_rss_scope", "heap_peak_bytes"]
     with (args.out / "raw.csv").open("w", newline="", encoding="utf-8") as handle:
         writer = csv.DictWriter(handle, fieldnames=fields, lineterminator="\n", extrasaction="ignore")
         writer.writeheader()
@@ -121,11 +145,13 @@ def main(argv=None) -> int:
             for size in args.sizes.split(","):
                 for mode, measures in MEASURES.items():
                     for measure in measures:
-                        values = [r[measure] for r in rows
-                                  if r["workload"] == workload and r["size"] == size and r["mode"] == mode]
+                        values = [r[measure] for r in rows if r["workload"] == workload and r["size"] == size
+                                  and r["mode"] == mode and r.get(measure) is not None]
+                        if not values:
+                            continue  # rss_growth_bytes exists only on Linux
                         q1, median, q3 = quartiles(values)
                         writer.writerow([workload, size, measure, len(values), median, q1, q3, q3 - q1])
-    (args.out / "machine.json").write_text(json.dumps(machine_info(args.ref, sha), indent=2) + "\n", encoding="utf-8")
+    (args.out / "machine.json").write_text(json.dumps(machine_info(args.ref, sha, input_sha), indent=2) + "\n", encoding="utf-8")
     print(f"written: {args.out}/raw.csv, summary.csv, machine.json")
     return 0
 
