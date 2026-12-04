@@ -8,11 +8,11 @@ import sqlalchemy as sa
 from fastapi import APIRouter, Path, Query, Request
 from sqlalchemy.orm import Session
 
-from lms.auth.deps import CurrentPrincipal, Principal, StaffOnly
+from lms.api.common import BookId, MemberId, acting_member_id, now_of, own_or_staff_guard
+from lms.auth.deps import CurrentPrincipal, StaffOnly
 from lms.catalog.models import Book
-from lms.core.clock import local_now
 from lms.core.db import SessionDep
-from lms.core.errors import Forbidden, NotFound, ValidationFailed
+from lms.core.errors import NotFound
 from lms.core.pagination import Page, PageDep, paginate
 from lms.members.service import get_member_or_404
 from lms.reservations import service
@@ -28,14 +28,9 @@ from lms.reservations.schemas import (
 router = APIRouter(tags=["reservations"])
 
 ReservationId = Annotated[int, Path(ge=1)]
-MemberId = Annotated[int, Path(ge=1)]
-BookId = Annotated[int, Path(ge=1)]
 
-
-def _own_or_staff(principal: Principal, member_id: int) -> None:
-    """LIB-AUTH-25: a member may only address their own reservations."""
-    if principal.user.role == "member" and principal.user.member_id != member_id:
-        raise Forbidden("Only your own reservations can be accessed")
+# LIB-AUTH-25: a member may only address their own reservations.
+_own_or_staff = own_or_staff_guard("Only your own reservations can be accessed")
 
 
 def _page_out(db: Session, stmt: sa.Select[tuple[Reservation]], page) -> Page[ReservationOut]:  # noqa: ANN001
@@ -47,18 +42,15 @@ def create_reservation(
     body: ReservationCreateIn, request: Request, db: SessionDep, principal: CurrentPrincipal
 ) -> ReservationOut:
     user = principal.user
-    if user.role == "member":
-        if body.member_id is not None:
-            raise ValidationFailed.single("member_id", "a member reserves for themselves and must not send member_id")
-        if user.member_id is None:
-            raise Forbidden("The user has no member record")
-        member_id = user.member_id
-    else:
-        if body.member_id is None:
-            raise ValidationFailed.single("member_id", "member_id is required")
-        member_id = body.member_id
+    member_id = acting_member_id(
+        principal,
+        body.member_id,
+        sent_by_member="a member reserves for themselves and must not send member_id",
+        missing_for_staff="member_id is required",
+        no_member_record="The user has no member record",
+    )
     settings = request.app.state.settings
-    now = local_now(settings.clock)
+    now = now_of(request)
     reservation = service.create_reservation(
         db,
         now,
@@ -96,7 +88,7 @@ def list_reservations(
 @router.post("/reservations/process-expired", response_model=ExpiredOut)
 def process_expired(request: Request, db: SessionDep, staff: StaffOnly) -> ExpiredOut:
     settings = request.app.state.settings
-    now = local_now(settings.clock)
+    now = now_of(request)
     return ExpiredOut(expired=service.process_expired(db, now, staff.user, settings.holidays))
 
 
@@ -147,7 +139,7 @@ def cancel_reservation(
     reservation_id: ReservationId, request: Request, db: SessionDep, principal: CurrentPrincipal
 ) -> ReservationOut:
     settings = request.app.state.settings
-    now = local_now(settings.clock)
+    now = now_of(request)
     reservation = service.get_reservation_or_404(db, reservation_id)
     _own_or_staff(principal, reservation.member_id)
     reason = "member_request" if principal.user.role == "member" else "staff_request"

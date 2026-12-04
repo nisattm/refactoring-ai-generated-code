@@ -18,7 +18,12 @@ from lms.core.money import format_amount
 from lms.core.timeutil import format_datetime
 from lms.members.models import Member
 
-DEFAULTS: dict[str, Any] = {"capacity": None, "guest_entry": True, "day_passes": True, "day_pass_price": DEFAULT_DAY_PASS_PRICE}
+DEFAULTS: dict[str, Any] = {
+    "capacity": None,
+    "guest_entry": True,
+    "day_passes": True,
+    "day_pass_price": DEFAULT_DAY_PASS_PRICE,
+}
 
 
 def settings_of(db: Session, branch_id: int) -> dict[str, Any]:
@@ -61,8 +66,12 @@ def count_inside(db: Session, branch_id: int) -> tuple[int, int]:
 
 
 def occupancy(db: Session, branch_id: int) -> int:
-    members, visitors = count_inside(db, branch_id)
-    return members + visitors
+    return sum(count_inside(db, branch_id))
+
+
+def _plain(values: dict[str, Any]) -> dict[str, Any]:
+    """The settings with amounts as strings, for the audit log."""
+    return {k: format_amount(v) if isinstance(v, Decimal) else v for k, v in values.items()}
 
 
 def update_settings(
@@ -89,10 +98,6 @@ def update_settings(
     row.day_passes = new["day_passes"]
     row.day_pass_price = new["day_pass_price"]
     db.flush()
-
-    def plain(values: dict[str, Any]) -> dict[str, Any]:
-        return {k: format_amount(v) if isinstance(v, Decimal) else v for k, v in values.items()}
-
     record(
         db,
         at=now,
@@ -100,7 +105,7 @@ def update_settings(
         actor_user_id=actor.id,
         entity_type="access_settings",
         entity_id=branch_id,
-        details=changes(plain(old), plain(new)),
+        details=changes(_plain(old), _plain(new)),
     )
     return settings_out(db, branch_id)
 
