@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from typing import Any
 
 import sqlalchemy as sa
@@ -15,11 +15,11 @@ from lms.branches.models import Branch
 from lms.core.errors import Conflict, NotFound, ValidationFailed
 from lms.members.models import Member
 from lms.messaging import usage
-from lms.messaging.models import Announcement, ReadMark
-from lms.messaging.rules import MAX_ANNOUNCEMENT_DAYS, PIN_LIMIT
-from lms.messaging.schemas import AnnouncementOut, ReadOut, StatsOut, announcement_out
-from lms.notifications.service import notify_announcement
 from lms.core.timeutil import format_datetime
+from lms.messaging.models import Announcement, ReadMark, is_live_condition, not_expired
+from lms.messaging.rules import MAX_ANNOUNCEMENT_DAYS, PIN_LIMIT
+from lms.messaging.schemas import AnnouncementOut, ReadOut, StatsOut, announcement_out, format_tenths
+from lms.notifications.service import notify_announcement
 
 
 def get_announcement_or_404(db: Session, announcement_id: int) -> Announcement:
@@ -70,6 +70,20 @@ def _iso(value: Any) -> Any:
     return format_datetime(value) if isinstance(value, datetime.datetime) else value
 
 
+def _audit(
+    db: Session, now: datetime.datetime, actor: User, event: str, announcement: Announcement, details: dict[str, Any]
+) -> None:
+    record(
+        db,
+        at=now,
+        event=event,
+        actor_user_id=actor.id,
+        entity_type="announcement",
+        entity_id=announcement.id,
+        details=details,
+    )
+
+
 # --- create and change --------------------------------------------------------------------------
 
 
@@ -81,14 +95,13 @@ def create_announcement(db: Session, now: datetime.datetime, actor: User, data: 
     announcement = Announcement(**{**data, "publish_at": publish_at}, status="draft", created_at=now)
     db.add(announcement)
     db.flush()
-    record(
+    _audit(
         db,
-        at=now,
-        event="announcement_created",
-        actor_user_id=actor.id,
-        entity_type="announcement",
-        entity_id=announcement.id,
-        details={
+        now,
+        actor,
+        "announcement_created",
+        announcement,
+        {
             "title": announcement.title,
             "branch_id": announcement.branch_id,
             "audience": list(announcement.audience),
@@ -125,14 +138,13 @@ def update_announcement(
     if announcement.status == "published" and ("title" in diff or "body" in diff):
         db.execute(sa.delete(ReadMark).where(ReadMark.announcement_id == announcement.id))
     if diff:
-        record(
+        _audit(
             db,
-            at=now,
-            event="announcement_updated",
-            actor_user_id=actor.id,
-            entity_type="announcement",
-            entity_id=announcement.id,
-            details={name: {"old": _iso(c["old"]), "new": _iso(c["new"])} for name, c in diff.items()},
+            now,
+            actor,
+            "announcement_updated",
+            announcement,
+            {name: {"old": _iso(c["old"]), "new": _iso(c["new"])} for name, c in diff.items()},
         )
     return announcement
 
@@ -146,6 +158,29 @@ def notify_audience(db: Session, now: datetime.datetime, announcement: Announcem
         notify_announcement(db, now, member.id, announcement.title, announcement_id=announcement.id)
 
 
+def _pinned_count(db: Session, now: datetime.datetime, announcement: Announcement) -> int:
+    """Other published, unexpired pinned announcements of the same branch scope."""
+    same_scope = (
+        Announcement.branch_id.is_(None)
+        if announcement.branch_id is None
+        else Announcement.branch_id == announcement.branch_id
+    )
+    return (
+        db.scalar(
+            sa.select(sa.func.count())
+            .select_from(Announcement)
+            .where(
+                Announcement.id != announcement.id,
+                Announcement.status == "published",
+                Announcement.pinned.is_(True),
+                not_expired(now),
+                same_scope,
+            )
+        )
+        or 0
+    )
+
+
 def publish(db: Session, now: datetime.datetime, actor: User, announcement: Announcement) -> Announcement:
     """LIB-MSG-03 and LIB-MSG-04."""
     if announcement.status != "draft":
@@ -156,38 +191,19 @@ def publish(db: Session, now: datetime.datetime, actor: User, announcement: Anno
             code="ANNOUNCEMENT_EXPIRED",
             details={"expires_at": format_datetime(announcement.expires_at)},
         )
-    if announcement.pinned:
-        pinned = db.scalar(
-            sa.select(sa.func.count())
-            .select_from(Announcement)
-            .where(
-                Announcement.id != announcement.id,
-                Announcement.status == "published",
-                Announcement.pinned.is_(True),
-                sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
-                Announcement.branch_id.is_(None)
-                if announcement.branch_id is None
-                else Announcement.branch_id == announcement.branch_id,
-            )
-        )
-        if (pinned or 0) >= PIN_LIMIT:
-            raise Conflict(
-                "Too many pinned announcements",
-                code="PIN_LIMIT_REACHED",
-                details={"limit": PIN_LIMIT},
-            )
+    if announcement.pinned and _pinned_count(db, now, announcement) >= PIN_LIMIT:
+        raise Conflict("Too many pinned announcements", code="PIN_LIMIT_REACHED", details={"limit": PIN_LIMIT})
     announcement.status = "published"
     released = announcement.publish_at <= now
     if released:
         announcement.published_at = now
-    record(
+    _audit(
         db,
-        at=now,
-        event="announcement_published",
-        actor_user_id=actor.id,
-        entity_type="announcement",
-        entity_id=announcement.id,
-        details={"publish_at": format_datetime(announcement.publish_at), "scheduled": not released},
+        now,
+        actor,
+        "announcement_published",
+        announcement,
+        {"publish_at": format_datetime(announcement.publish_at), "scheduled": not released},
     )
     if released and announcement.priority == "important":
         notify_audience(db, now, announcement)
@@ -200,15 +216,7 @@ def withdraw(db: Session, now: datetime.datetime, actor: User, announcement: Ann
         raise _status_error(announcement)
     announcement.status = "withdrawn"
     announcement.withdrawn_at = now
-    record(
-        db,
-        at=now,
-        event="announcement_withdrawn",
-        actor_user_id=actor.id,
-        entity_type="announcement",
-        entity_id=announcement.id,
-        details={},
-    )
+    _audit(db, now, actor, "announcement_withdrawn", announcement, {})
     return announcement
 
 
@@ -249,11 +257,7 @@ def list_stmt(
         stmt = stmt.where(Announcement.status == status)
     if branch_id is not None:
         stmt = stmt.where(Announcement.branch_id == branch_id)
-    is_live = sa.and_(
-        Announcement.status == "published",
-        Announcement.publish_at <= now,
-        sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
-    )
+    is_live = is_live_condition(now)
     if live is not None:
         stmt = stmt.where(is_live if live else sa.not_(is_live))
     if scheduled is not None:
@@ -294,7 +298,5 @@ def stats(db: Session, announcement: Announcement) -> StatsOut:
     reads = db.scalar(
         sa.select(sa.func.count()).select_from(ReadMark).where(ReadMark.announcement_id == announcement.id)
     ) or 0
-    rate = "0.0"
-    if audience_size:
-        rate = format((Decimal(reads) * 100 / Decimal(audience_size)).quantize(Decimal("0.1"), ROUND_HALF_UP), "f")
+    rate = format_tenths(Decimal(reads) * 100 / Decimal(audience_size)) if audience_size else "0.0"
     return StatsOut(audience_size=audience_size, reads=reads, read_rate=rate)
