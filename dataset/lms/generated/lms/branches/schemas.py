@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import re
 from typing import Annotated
 
@@ -17,6 +18,18 @@ BranchName = Annotated[str, Field(min_length=1, max_length=200)]
 BranchAddress = Annotated[str, Field(max_length=300)]
 
 
+def normalize_branch_code(value: str) -> str:
+    """Upper-case a branch code and check it; ``ValueError`` if it is not 2-10 of A-Z and 0-9."""
+    value = value.upper()
+    if not _CODE_RE.match(value):
+        raise ValueError("code must be 2-10 characters from A-Z and 0-9")
+    return value
+
+
+def _iso_or_none(value: datetime.date | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
 class BranchCreateIn(RequestModel):
     code: str
     name: BranchName
@@ -25,10 +38,7 @@ class BranchCreateIn(RequestModel):
     @field_validator("code")
     @classmethod
     def _code(cls, value: str) -> str:
-        value = value.upper()
-        if not _CODE_RE.match(value):
-            raise ValueError("code must be 2-10 characters from A-Z and 0-9")
-        return value
+        return normalize_branch_code(value)
 
 
 class BranchPatchIn(RequestModel):
@@ -92,5 +102,5 @@ def transfer_out(transfer: Transfer) -> TransferOut:
         started_on=transfer.started_on.isoformat(),
         expected_on=transfer.expected_on.isoformat(),
         status=transfer.status,
-        received_on=transfer.received_on.isoformat() if transfer.received_on is not None else None,
+        received_on=_iso_or_none(transfer.received_on),
     )

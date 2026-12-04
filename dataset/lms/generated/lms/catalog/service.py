@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Container
-from typing import Any
+from decimal import Decimal
+from typing import Any, TypeVar
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -16,40 +17,50 @@ from lms.catalog.models import Author, Book, BookAuthor, Copy, Publisher
 from lms.catalog.release import release_copy
 from lms.catalog.schemas import (
     MIN_PUBLICATION_YEAR,
-    AuthorOut,
     AvailabilityOut,
     BookOut,
-    PublisherOut,
+    availability_out,
+    book_view,
+    normalize_barcode,
 )
-from lms.catalog.status import GONE_STATUSES, invalid_status, set_status
+from lms.catalog.status import GONE_STATUSES, WITHDRAWABLE_STATUSES, invalid_status, set_status
+from lms.catalog.status_values import AVAILABLE, DAMAGED, WITHDRAWN
 from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_found
+from lms.core.money import format_amount
 from lms.core.text import normalize
-from lms.core.timeutil import format_datetime
+
+_Model = TypeVar("_Model", Author, Publisher, Book, Copy)
 
 
-def _not_found(resource: str, resource_id: int) -> NotFound:
-    return NotFound(f"{resource.capitalize()} {resource_id} does not exist", details={"resource": resource, "id": resource_id})
+def _get_or_404(db: Session, model: type[_Model], resource_id: int, resource: str) -> _Model:
+    instance = db.get(model, resource_id)
+    if instance is None:
+        raise NotFound(
+            f"{resource.capitalize()} {resource_id} does not exist", details={"resource": resource, "id": resource_id}
+        )
+    return instance
 
 
 # --- authors and publishers ---------------------------------------------------
 
 
 def get_author_or_404(db: Session, author_id: int) -> Author:
-    author = db.get(Author, author_id)
-    if author is None:
-        raise _not_found("author", author_id)
-    return author
+    return _get_or_404(db, Author, author_id, "author")
 
 
 def get_publisher_or_404(db: Session, publisher_id: int) -> Publisher:
-    publisher = db.get(Publisher, publisher_id)
-    if publisher is None:
-        raise _not_found("publisher", publisher_id)
-    return publisher
+    return _get_or_404(db, Publisher, publisher_id, "publisher")
+
+
+def _set_name(entity: Author | Publisher, name: str) -> None:
+    """Set the name and its normalized key (LIB-COM-30)."""
+    entity.name = name
+    entity.name_key = normalize(name)
 
 
 def create_author(db: Session, name: str) -> Author:
-    author = Author(name=name, name_key=normalize(name))
+    author = Author()
+    _set_name(author, name)
     db.add(author)
     db.flush()
     return author
@@ -57,8 +68,7 @@ def create_author(db: Session, name: str) -> Author:
 
 def update_author(author: Author, name: str | None) -> Author:
     if name is not None:
-        author.name = name
-        author.name_key = normalize(name)
+        _set_name(author, name)
     return author
 
 
@@ -78,7 +88,8 @@ def _check_unique_publisher(db: Session, name: str, *, own_id: int | None = None
 
 def create_publisher(db: Session, name: str) -> Publisher:
     _check_unique_publisher(db, name)
-    publisher = Publisher(name=name, name_key=normalize(name))
+    publisher = Publisher()
+    _set_name(publisher, name)
     db.add(publisher)
     db.flush()
     return publisher
@@ -87,8 +98,7 @@ def create_publisher(db: Session, name: str) -> Publisher:
 def update_publisher(db: Session, publisher: Publisher, name: str | None) -> Publisher:
     if name is not None:
         _check_unique_publisher(db, name, own_id=publisher.id)
-        publisher.name = name
-        publisher.name_key = normalize(name)
+        _set_name(publisher, name)
     return publisher
 
 
@@ -102,10 +112,7 @@ def delete_publisher(db: Session, publisher: Publisher) -> None:
 
 
 def get_book_or_404(db: Session, book_id: int) -> Book:
-    book = db.get(Book, book_id)
-    if book is None:
-        raise _not_found("book", book_id)
-    return book
+    return _get_or_404(db, Book, book_id, "book")
 
 
 def check_publication_year(year: int, today: datetime.date) -> None:
@@ -147,6 +154,20 @@ def _set_authors(db: Session, book: Book, author_ids: list[int]) -> None:
     db.flush()
 
 
+def _book_created_details(book: Book, author_ids: list[int]) -> dict[str, Any]:
+    """The audit details of a new book, taken from the saved values."""
+    return {
+        "isbn": book.isbn,
+        "title": book.title,
+        "subtitle": book.subtitle,
+        "author_ids": author_ids,
+        "publisher_id": book.publisher_id,
+        "publication_year": book.publication_year,
+        "language": book.language,
+        "classification": book.classification,
+    }
+
+
 def create_book(
     db: Session,
     now: datetime.datetime,
@@ -186,22 +207,13 @@ def create_book(
         actor_user_id=actor.id,
         entity_type="book",
         entity_id=book.id,
-        details={
-            "isbn": isbn,
-            "title": title,
-            "subtitle": subtitle,
-            "author_ids": author_ids,
-            "publisher_id": publisher_id,
-            "publication_year": publication_year,
-            "language": language,
-            "classification": classification,
-        },
+        details=_book_created_details(book, author_ids),
     )
     return book
 
 
-def update_book(db: Session, now: datetime.datetime, actor: User, book: Book, fields: dict[str, Any]) -> Book:
-    """LIB-CAT-05. ``fields`` holds only the fields present in the request."""
+def _check_book_references(db: Session, book: Book, fields: dict[str, Any]) -> None:
+    """The referenced authors and publisher exist and the ISBN is not taken by another book."""
     if "author_ids" in fields:
         _require_authors(db, fields["author_ids"])
     if "publisher_id" in fields:
@@ -209,16 +221,28 @@ def update_book(db: Session, now: datetime.datetime, actor: User, book: Book, fi
     if "isbn" in fields:
         _check_unique_isbn(db, fields["isbn"], own_id=book.id)
 
-    old = {name: book_author_ids(db, book.id) if name == "author_ids" else getattr(book, name) for name in fields}
-    diff = changes(old, fields)
+
+def _current_book_values(db: Session, book: Book, fields: dict[str, Any]) -> dict[str, Any]:
+    """The present values of the fields named in ``fields``."""
+    return {name: book_author_ids(db, book.id) if name == "author_ids" else getattr(book, name) for name in fields}
+
+
+def _apply_book_fields(db: Session, book: Book, fields: dict[str, Any], diff: dict[str, Any]) -> None:
+    """Write ``fields`` to ``book``; the author list is rewritten only if it changed (``diff``)."""
     for name, value in fields.items():
-        if name == "author_ids":
-            if "author_ids" in diff:
-                _set_authors(db, book, value)
-        else:
+        if name != "author_ids":
             setattr(book, name, value)
     if "title" in fields:
         book.title_key = normalize(book.title)
+    if "author_ids" in diff:
+        _set_authors(db, book, fields["author_ids"])
+
+
+def update_book(db: Session, now: datetime.datetime, actor: User, book: Book, fields: dict[str, Any]) -> Book:
+    """LIB-CAT-05. ``fields`` holds only the fields present in the request."""
+    _check_book_references(db, book, fields)
+    diff = changes(_current_book_values(db, book, fields), fields)
+    _apply_book_fields(db, book, fields, diff)
     if diff:
         record(
             db, at=now, event="book_updated", actor_user_id=actor.id, entity_type="book", entity_id=book.id, details=diff
@@ -248,14 +272,14 @@ def availability(db: Session, book_id: int) -> list[AvailabilityOut]:
     rows = db.execute(
         sa.select(
             Copy.current_branch_id,
-            sa.func.coalesce(sa.func.sum(sa.case((Copy.status == "available", 1), else_=0)), 0),
+            sa.func.coalesce(sa.func.sum(sa.case((Copy.status == AVAILABLE, 1), else_=0)), 0),
             sa.func.coalesce(sa.func.sum(sa.case((Copy.status.in_(GONE_STATUSES), 0), else_=1)), 0),
         )
         .where(Copy.book_id == book_id, Copy.current_branch_id.is_not(None))
         .group_by(Copy.current_branch_id)
         .order_by(Copy.current_branch_id)
     )
-    return [AvailabilityOut(branch_id=b, available=int(a), total=int(t)) for b, a, t in rows]
+    return availability_out((b, a, t) for b, a, t in rows)
 
 
 def book_out(db: Session, book: Book) -> BookOut:
@@ -265,35 +289,20 @@ def book_out(db: Session, book: Book) -> BookOut:
         .where(BookAuthor.book_id == book.id)
         .order_by(BookAuthor.position)
     )
-    publisher = db.get(Publisher, book.publisher_id)
-    assert publisher is not None
-    return BookOut(
-        id=book.id,
-        isbn=book.isbn,
-        title=book.title,
-        subtitle=book.subtitle,
-        authors=[AuthorOut(id=i, name=n) for i, n in author_rows],
-        publisher=PublisherOut(id=publisher.id, name=publisher.name),
-        publication_year=book.publication_year,
-        language=book.language,
-        classification=book.classification,
-        created_at=format_datetime(book.created_at),
-        availability=availability(db, book.id),
-    )
+    authors = [(i, n) for i, n in author_rows]
+    publisher = get_publisher_or_404(db, book.publisher_id)
+    return book_view(book, authors, publisher, availability(db, book.id))
 
 
 # --- copies -----------------------------------------------------------------------
 
 
 def get_copy_or_404(db: Session, copy_id: int) -> Copy:
-    copy = db.get(Copy, copy_id)
-    if copy is None:
-        raise _not_found("copy", copy_id)
-    return copy
+    return _get_or_404(db, Copy, copy_id, "copy")
 
 
 def get_copy_by_barcode_or_404(db: Session, barcode: str) -> Copy:
-    copy = db.scalar(sa.select(Copy).where(Copy.barcode == barcode.upper()))
+    copy = db.scalar(sa.select(Copy).where(Copy.barcode == normalize_barcode(barcode)))
     if copy is None:
         raise NotFound(f"No copy has barcode {barcode}", details={"resource": "copy", "barcode": barcode})
     return copy
@@ -305,6 +314,26 @@ def check_acquired_on(acquired_on: datetime.date, today: datetime.date) -> None:
         raise ValidationFailed.single("acquired_on", "acquired_on must not be after today")
 
 
+def _copy_added_details(copy: Copy) -> dict[str, Any]:
+    """The audit details of a new copy, taken from the saved values."""
+    return {
+        "book_id": copy.book_id,
+        "barcode": copy.barcode,
+        "home_branch_id": copy.home_branch_id,
+        "price": format_amount(copy.price),
+        "acquired_on": copy.acquired_on.isoformat(),
+        "shelf_location": copy.shelf_location,
+    }
+
+
+def _with_formatted_price(diff: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """``diff`` as shown in the audit log: the old and new price as money strings."""
+    return {
+        field: {side: format_amount(value) if field == "price" else value for side, value in change.items()}
+        for field, change in diff.items()
+    }
+
+
 def add_copy(
     db: Session,
     now: datetime.datetime,
@@ -313,7 +342,7 @@ def add_copy(
     *,
     barcode: str,
     home_branch_id: int,
-    price: Any,
+    price: Decimal,
     acquired_on: datetime.date,
     shelf_location: str | None,
     holidays: Container[datetime.date],
@@ -328,7 +357,7 @@ def add_copy(
         home_branch_id=home_branch_id,
         current_branch_id=home_branch_id,
         price=price,
-        status="available",
+        status=AVAILABLE,
         acquired_on=acquired_on,
         shelf_location=shelf_location,
     )
@@ -341,14 +370,7 @@ def add_copy(
         actor_user_id=actor.id,
         entity_type="copy",
         entity_id=copy.id,
-        details={
-            "book_id": book.id,
-            "barcode": barcode,
-            "home_branch_id": home_branch_id,
-            "price": format(price, ".2f"),
-            "acquired_on": acquired_on.isoformat(),
-            "shelf_location": shelf_location,
-        },
+        details=_copy_added_details(copy),
     )
     release_copy(db, copy, now, holidays, actor.id)
     return copy
@@ -359,7 +381,7 @@ def update_copy(db: Session, now: datetime.datetime, actor: User, copy: Copy, fi
     new_home = fields.get("home_branch_id")
     if new_home is not None and new_home != copy.home_branch_id:
         require_active_branch(db, "home_branch_id", new_home)
-        if copy.status != "available" or copy.current_branch_id != copy.home_branch_id:
+        if copy.status != AVAILABLE or copy.current_branch_id != copy.home_branch_id:
             raise invalid_status(copy, "change of home branch")
 
     old = {name: getattr(copy, name) for name in fields}
@@ -369,18 +391,23 @@ def update_copy(db: Session, now: datetime.datetime, actor: User, copy: Copy, fi
     if "home_branch_id" in diff:
         copy.current_branch_id = copy.home_branch_id
     if diff:
-        shown = {k: {f: (format(v, ".2f") if k == "price" else v) for f, v in d.items()} for k, d in diff.items()}
         record(
-            db, at=now, event="copy_updated", actor_user_id=actor.id, entity_type="copy", entity_id=copy.id, details=shown
+            db,
+            at=now,
+            event="copy_updated",
+            actor_user_id=actor.id,
+            entity_type="copy",
+            entity_id=copy.id,
+            details=_with_formatted_price(diff),
         )
     return copy
 
 
 def withdraw_copy(db: Session, now: datetime.datetime, actor: User, copy: Copy, reason: str) -> Copy:
     """LIB-CAT-10."""
-    if copy.status not in ("available", "damaged", "lost"):
+    if copy.status not in WITHDRAWABLE_STATUSES:
         raise invalid_status(copy, "withdrawal")
-    set_status(copy, "withdrawn")
+    set_status(copy, WITHDRAWN)
     copy.withdrawn_reason = reason
     record(
         db,
@@ -398,7 +425,7 @@ def repair_copy(
     db: Session, now: datetime.datetime, actor: User, copy: Copy, holidays: Container[datetime.date]
 ) -> Copy:
     """LIB-CAT-11."""
-    if copy.status != "damaged":
+    if copy.status != DAMAGED:
         raise invalid_status(copy, "repair")
     record(db, at=now, event="copy_repaired", actor_user_id=actor.id, entity_type="copy", entity_id=copy.id, details={})
     release_copy(db, copy, now, holidays, actor.id)

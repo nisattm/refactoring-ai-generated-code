@@ -5,10 +5,10 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Annotated
 
-from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from lms.catalog.schemas import check_barcode
-from lms.core.money import Money, format_amount
+from lms.core.money import ZERO, Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime
 from lms.members.schemas import check_email, check_phone
@@ -17,6 +17,13 @@ from lms.purchasing.models import PurchaseOrder, PurchaseOrderLine, Supplier
 MAX_LINES = 50
 MIN_UNIT_PRICE = Decimal("0.01")
 MAX_UNIT_PRICE = Decimal("100000.00")
+
+
+def check_unit_price(value: Decimal) -> Decimal:
+    if not MIN_UNIT_PRICE <= value <= MAX_UNIT_PRICE:
+        raise ValueError("unit_price must be between 0.01 and 100000.00")
+    return value
+
 
 SupplierName = Annotated[str, Field(min_length=1, max_length=200)]
 
@@ -73,18 +80,16 @@ class LineIn(RequestModel):
     @field_validator("unit_price")
     @classmethod
     def _price(cls, value: Decimal) -> Decimal:
-        if not MIN_UNIT_PRICE <= value <= MAX_UNIT_PRICE:
-            raise ValueError("unit_price must be between 0.01 and 100000.00")
-        return value
+        return check_unit_price(value)
 
 
-def _distinct_books(lines: list[LineIn]) -> list[LineIn]:
+def check_distinct_books(lines: list[LineIn]) -> list[LineIn]:
     if len({line.book_id for line in lines}) != len(lines):
         raise ValueError("a book may appear only once per order")
     return lines
 
 
-Lines = Annotated[list[LineIn], Field(max_length=MAX_LINES)]
+Lines = Annotated[list[LineIn], Field(max_length=MAX_LINES), AfterValidator(check_distinct_books)]
 
 
 class OrderCreateIn(RequestModel):
@@ -92,21 +97,11 @@ class OrderCreateIn(RequestModel):
     branch_id: StrictInt
     lines: Lines = Field(default_factory=list)
 
-    @field_validator("lines")
-    @classmethod
-    def _lines(cls, value: list[LineIn]) -> list[LineIn]:
-        return _distinct_books(value)
-
 
 class OrderPatchIn(RequestModel):
     supplier_id: StrictInt = None  # type: ignore[assignment]
     branch_id: StrictInt = None  # type: ignore[assignment]
     lines: Lines = None  # type: ignore[assignment]
-
-    @field_validator("lines")
-    @classmethod
-    def _lines(cls, value: list[LineIn]) -> list[LineIn]:
-        return _distinct_books(value)
 
 
 class ReceiveLineIn(RequestModel):
@@ -160,8 +155,11 @@ def line_out(line: PurchaseOrderLine) -> LineOut:
     )
 
 
+def order_total(lines: list[PurchaseOrderLine]) -> Decimal:
+    return sum((line.quantity * line.unit_price for line in lines), ZERO)
+
+
 def order_out(order: PurchaseOrder, lines: list[PurchaseOrderLine]) -> OrderOut:
-    total = sum((line.quantity * line.unit_price for line in lines), Decimal("0"))
     return OrderOut(
         id=order.id,
         supplier_id=order.supplier_id,
@@ -171,5 +169,5 @@ def order_out(order: PurchaseOrder, lines: list[PurchaseOrderLine]) -> OrderOut:
         created_by=order.created_by,
         created_at=format_datetime(order.created_at),
         ordered_on=order.ordered_on.isoformat() if order.ordered_on is not None else None,
-        total=format_amount(total),
+        total=format_amount(order_total(lines)),
     )

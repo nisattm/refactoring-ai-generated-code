@@ -5,8 +5,10 @@ from __future__ import annotations
 from typing import Literal
 
 from lms.catalog.models import Copy
+from lms.catalog.status_values import AVAILABLE, DAMAGED, LOST, WITHDRAWN
 from lms.core.errors import Conflict
 
+# Must list the same values as the constants in ``status_values.py``.
 CopyStatus = Literal["available", "on_loan", "on_hold", "in_transfer", "damaged", "lost", "withdrawn"]
 
 ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
@@ -22,7 +24,10 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
 }
 
 # Statuses that do not count towards a book's lendability or availability totals (LIB-CAT-12).
-GONE_STATUSES = ("lost", "withdrawn")
+GONE_STATUSES = (LOST, WITHDRAWN)
+
+# Statuses from which a copy may be withdrawn (LIB-CAT-10).
+WITHDRAWABLE_STATUSES = (AVAILABLE, DAMAGED, LOST)
 
 
 def invalid_status(copy: Copy, action: str) -> Conflict:
