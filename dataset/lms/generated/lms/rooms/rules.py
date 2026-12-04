@@ -5,11 +5,15 @@ from __future__ import annotations
 import dataclasses
 import datetime
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
+
+from lms.core.errors import Conflict
 
 NO_SHOW_GRACE = datetime.timedelta(minutes=15)
 CHECK_IN_EARLY = datetime.timedelta(minutes=10)
 LATE_CANCELLATION_WINDOW = datetime.timedelta(hours=2)
-NO_SHOW_FEE = Decimal("10.00")
+SLOT = datetime.timedelta(minutes=30)
+NO_SHOW_FEE =Decimal("10.00")
 INCIDENT_BAN_THRESHOLD = 3
 INCIDENT_WINDOW_DAYS = 30
 INCIDENT_BAN_DAYS = 14
@@ -48,5 +52,15 @@ def week_start(day: datetime.date) -> datetime.date:
     return day - datetime.timedelta(days=day.weekday())
 
 
+def minutes_of(value: datetime.time) -> int:
+    """Minutes since midnight."""
+    return value.hour * 60 + value.minute
+
+
 def minutes_between(start: datetime.time, end: datetime.time) -> int:
-    return (end.hour * 60 + end.minute) - (start.hour * 60 + start.minute)
+    return minutes_of(end) - minutes_of(start)
+
+
+def rule_violation(code: str, message: str, **details: Any) -> Conflict:
+    """The ``409`` error of a business rule of module 15."""
+    return Conflict(message, code=code, details=details)

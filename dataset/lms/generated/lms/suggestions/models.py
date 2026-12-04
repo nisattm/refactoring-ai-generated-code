@@ -13,6 +13,9 @@ from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
 
 OPEN_STATUSES = ("submitted", "approved", "ordered")
+REVIEWABLE_STATUSES = ("submitted", "approved")  # may still be rejected or merged into
+PENDING_PURCHASE_STATUSES = ("approved", "ordered")  # approved, but the copies have not arrived yet
+BOOK_BOUND_STATUSES = ("approved", "ordered", "available")  # statuses that hold on to ``book_id``
 
 
 class Suggestion(Base):

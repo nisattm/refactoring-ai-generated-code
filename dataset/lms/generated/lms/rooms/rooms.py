@@ -19,8 +19,8 @@ from lms.core.errors import Conflict, NotFound, ValidationFailed
 from lms.events.queries import events_using_room
 from lms.rooms.lifecycle import cancel_booking
 from lms.rooms.models import Room, RoomBooking
-from lms.rooms.queries import bookings_on, is_active, is_person
-from lms.rooms.rules import ACTIVE_STATUSES
+from lms.rooms.queries import BOOKING_ORDER, bookings_on, is_active, is_person, overlaps, rooms_stmt
+from lms.rooms.rules import ACTIVE_STATUSES, SLOT, rule_violation
 from lms.rooms.schemas import (
     AvailabilityOut,
     SlotOut,
@@ -29,9 +29,6 @@ from lms.rooms.schemas import (
     room_hours_problems,
 )
 from lms.staff.schedule import has_closure_on
-
-_SLOT = datetime.timedelta(minutes=30)
-
 
 def get_room_or_404(db: Session, room_id: int) -> Room:
     room = db.get(Room, room_id)
@@ -150,11 +147,7 @@ def update_room(db: Session, now: datetime.datetime, actor: User, room: Room, fi
 
     conflicts = _conflicting_bookings(db, now, room, new, fields)
     if conflicts:
-        raise Conflict(
-            "The change conflicts with active bookings",
-            code="ROOM_HAS_BOOKINGS",
-            details={"booking_ids": conflicts},
-        )
+        raise rule_violation("ROOM_HAS_BOOKINGS", "The change conflicts with active bookings", booking_ids=conflicts)
 
     old = _snapshot(room)
     deactivating = room.is_active and new["is_active"] is False
@@ -169,7 +162,7 @@ def update_room(db: Session, now: datetime.datetime, actor: User, room: Room, fi
         stmt = (
             sa.select(RoomBooking)
             .where(RoomBooking.room_id == room.id, RoomBooking.status == "booked", RoomBooking.date >= now.date())
-            .order_by(RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
+            .order_by(*BOOKING_ORDER)
         )
         for booking in list(db.scalars(stmt)):
             if booking.start_at > now:
@@ -194,8 +187,8 @@ def _slots(room: Room) -> list[tuple[datetime.time, datetime.time]]:
     end = datetime.datetime.combine(anchor, room.closes_at)
     slots = []
     while cursor < end:
-        slots.append((cursor.time(), (cursor + _SLOT).time()))
-        cursor += _SLOT
+        slots.append((cursor.time(), (cursor + SLOT).time()))
+        cursor += SLOT
     return slots
 
 
@@ -217,7 +210,7 @@ def availability(
     slots: list[SlotOut] = []
     for start, end in _slots(room):
         booking = next((b for b in active if b.start_time <= start and end <= b.end_time), None)
-        in_event = any(e.start_time < end and start < e.end_time for e in events)
+        in_event = any(overlaps(start, end, e.start_time, e.end_time) for e in events)
         shown = booking is not None and (staff or (member_id is not None and is_person(booking, member_id)))
         slots.append(
             SlotOut(
@@ -240,11 +233,7 @@ def filter_rooms(
     features: list[str] | None = None,
 ) -> list[Room]:
     """LIB-ROOM-03: rooms ordered by branch and code."""
-    stmt = sa.select(Room).order_by(Room.branch_id, Room.code, Room.id)
-    if branch_id is not None:
-        stmt = stmt.where(Room.branch_id == branch_id)
-    if kind is not None:
-        stmt = stmt.where(Room.kind == kind)
+    stmt = rooms_stmt(branch_id=branch_id, kind=kind)
     if is_active is not None:
         stmt = stmt.where(Room.is_active == is_active)
     if min_capacity is not None:
@@ -275,9 +264,9 @@ def free_rooms(
             continue
         if start < room.opens_at or end > room.closes_at:
             continue
-        if any(b.start_time < end and start < b.end_time for b in busy[room.id]):
+        if any(overlaps(start, end, b.start_time, b.end_time) for b in busy[room.id]):
             continue
-        if any(e.start_time < end and start < e.end_time for e in events_using_room(db, room.id, day)):
+        if any(overlaps(start, end, e.start_time, e.end_time) for e in events_using_room(db, room.id, day)):
             continue
         result.append(room)
     return result

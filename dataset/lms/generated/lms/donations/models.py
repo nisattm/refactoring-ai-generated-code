@@ -12,7 +12,8 @@ from lms.core.db import Base
 from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
 
-OPEN_STATUSES = ("offered", "accepted", "partially_received")
+PENDING_RECEIVE_STATUSES = ("accepted", "partially_received")
+OPEN_STATUSES = ("offered", *PENDING_RECEIVE_STATUSES)
 
 
 class Donor(Base):
