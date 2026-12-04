@@ -78,6 +78,11 @@ class Visit(Base):
             return None
         return int((self.left_at - self.entered_at).total_seconds() // 60)
 
+    def close(self, at: datetime.datetime, closed_by: str) -> None:
+        """End the visit at ``at``; ``closed_by`` is ``exit``, ``staff`` or ``closing``."""
+        self.left_at = at
+        self.closed_by = closed_by
+
 
 class AccessBan(Base):
     __tablename__ = "access_bans"

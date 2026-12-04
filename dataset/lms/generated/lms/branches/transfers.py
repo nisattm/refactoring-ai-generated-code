@@ -1,4 +1,4 @@
-"""Transfers between branches (LIB-BR-05 to LIB-BR-09). The start of a transfer is ``start_transfer``."""
+"""Transfers between branches (LIB-BR-06 to LIB-BR-09). The start of a transfer is ``start_transfer``."""
 
 from __future__ import annotations
 
@@ -10,8 +10,15 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.auth.models import User
-from lms.branches.models import Branch, Transfer
-from lms.branches.service import start_transfer
+from lms.branches.dispatch import start_transfer
+from lms.branches.models import (
+    REASON_RELOCATION,
+    REASON_RESERVATION,
+    TRANSFER_IN_TRANSIT,
+    TRANSFER_RECEIVED,
+    Transfer,
+)
+from lms.branches.service import require_active_branch
 from lms.catalog.models import Copy
 from lms.catalog.status import invalid_status
 from lms.core.errors import Conflict, NotFound, reference_not_found
@@ -40,15 +47,7 @@ def relocate(
     copy = db.get(Copy, copy_id)
     if copy is None:
         raise reference_not_found("copy_id", copy_id)
-    branch = db.get(Branch, to_branch_id)
-    if branch is None:
-        raise reference_not_found("to_branch_id", to_branch_id)
-    if not branch.is_active:
-        raise Conflict(
-            f"Branch {branch.code} is inactive",
-            code="BRANCH_INACTIVE",
-            details={"field": "to_branch_id", "id": to_branch_id},
-        )
+    require_active_branch(db, "to_branch_id", to_branch_id)
     require_not_in_count(db, copy.id)  # LIB-INV-13
     if copy.status != "available":
         raise invalid_status(copy, "relocate")
@@ -56,7 +55,7 @@ def relocate(
         raise Conflict(
             "The copy is already at the target branch", code="SAME_BRANCH", details={"branch_id": to_branch_id}
         )
-    return start_transfer(db, now, actor.id, copy, to_branch_id, "relocation", holidays)
+    return start_transfer(db, now, actor.id, copy, to_branch_id, REASON_RELOCATION, holidays)
 
 
 def process_arrivals(
@@ -66,36 +65,49 @@ def process_arrivals(
     today = now.date()
     due = db.scalars(
         sa.select(Transfer)
-        .where(Transfer.status == "in_transit", Transfer.expected_on <= today)
+        .where(Transfer.status == TRANSFER_IN_TRANSIT, Transfer.expected_on <= today)
         .order_by(Transfer.expected_on, Transfer.id)
     ).all()
     for transfer in due:
-        copy = db.get(Copy, transfer.copy_id)
-        assert copy is not None
-        transfer.status = "received"
-        transfer.received_on = today
-        copy.current_branch_id = transfer.to_branch_id
-        record(
-            db,
-            at=now,
-            event="transfer_received",
-            actor_user_id=actor.id,
-            entity_type="transfer",
-            entity_id=transfer.id,
-            details={"copy_id": copy.id, "to_branch_id": transfer.to_branch_id, "reason": transfer.reason},
-        )
-        reservation = (
-            db.get(Reservation, transfer.reservation_id)
-            if transfer.reason == "reservation" and transfer.reservation_id is not None
-            else None
-        )
-        if transfer.reason == "relocation":
-            copy.home_branch_id = transfer.to_branch_id
-        if reservation is not None and reservation.status == "in_transit":
-            reservations.make_ready(db, now, reservation, copy, holidays, actor.id)
-        else:
-            reservations.release_copy(db, copy, now, holidays, actor.id)
+        _receive(db, now, actor, holidays, transfer)
     return len(due)
+
+
+def _receive(
+    db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date], transfer: Transfer
+) -> None:
+    """Book the arrival of one transfer and hand the copy on to the reservation module."""
+    copy = db.get(Copy, transfer.copy_id)
+    assert copy is not None
+    transfer.status = TRANSFER_RECEIVED
+    transfer.received_on = now.date()
+    copy.current_branch_id = transfer.to_branch_id
+    record(
+        db,
+        at=now,
+        event="transfer_received",
+        actor_user_id=actor.id,
+        entity_type="transfer",
+        entity_id=transfer.id,
+        details={"copy_id": copy.id, "to_branch_id": transfer.to_branch_id, "reason": transfer.reason},
+    )
+    if transfer.reason == REASON_RELOCATION:
+        copy.home_branch_id = transfer.to_branch_id
+    reservation = _awaiting_reservation(db, transfer)
+    if reservation is not None:
+        reservations.make_ready(db, now, reservation, copy, holidays, actor.id)
+    else:
+        reservations.release_copy(db, copy, now, holidays, actor.id)
+
+
+def _awaiting_reservation(db: Session, transfer: Transfer) -> Reservation | None:
+    """The reservation that waits for this transfer, if it is still ``in_transit``."""
+    if transfer.reason != REASON_RESERVATION or transfer.reservation_id is None:
+        return None
+    reservation = db.get(Reservation, transfer.reservation_id)
+    if reservation is None or reservation.status != "in_transit":
+        return None
+    return reservation
 
 
 def transfer_list_stmt(
