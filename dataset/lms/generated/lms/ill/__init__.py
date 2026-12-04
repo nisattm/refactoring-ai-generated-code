@@ -1,1 +1,1 @@
-"""Module 18: Interlibrary loans (section 26)."""
+"""Interlibrary loans: partner libraries, incoming and outgoing requests, late-fee accrual and usage hooks."""

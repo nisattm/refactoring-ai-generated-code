@@ -11,6 +11,21 @@ from sqlalchemy.orm import Mapped, mapped_column
 from lms.core.db import Base
 from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
+from lms.digital.rules import (
+    HOLD_ACTIVE_STATUSES,
+    HOLD_CANCELLED,
+    HOLD_EXPIRED,
+    HOLD_FULFILLED,
+    HOLD_READY,
+    HOLD_WAITING,
+    LICENSE_ACTIVE,
+    LICENSE_CANCELLED,
+    LICENSE_ENDED,
+    LICENSE_PENDING,
+    LOAN_EXPIRED,
+    LOAN_OPEN,
+    LOAN_RETURNED,
+)
 
 
 class DigitalResource(Base):
@@ -53,12 +68,12 @@ class DigitalLicense(Base):
 
     def status_on(self, today: datetime.date) -> str:
         if self.cancelled_on is not None:
-            return "cancelled"
+            return LICENSE_CANCELLED
         if today < self.starts_on:
-            return "pending"
+            return LICENSE_PENDING
         if self.ends_on is not None and self.ends_on < today:
-            return "ended"
-        return "active"
+            return LICENSE_ENDED
+        return LICENSE_ACTIVE
 
 
 class DigitalLoan(Base):
@@ -73,22 +88,31 @@ class DigitalLoan(Base):
     due_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
     renewed: Mapped[bool] = mapped_column(default=False)
     renewed_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
-    status: Mapped[str] = mapped_column(sa.String(10), default="open", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=LOAN_OPEN, index=True)
     ended_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
 
     def is_active(self, now: datetime.datetime) -> bool:
         """An ``open`` loan before its ``due_at`` (25.1)."""
-        return self.status == "open" and now < self.due_at
+        return self.status == LOAN_OPEN and now < self.due_at
+
+    def _has_run_out(self, now: datetime.datetime) -> bool:
+        """An ``open`` loan whose ``due_at`` has been reached (it is shown as ``expired``)."""
+        return self.status == LOAN_OPEN and not self.is_active(now)
 
     def effective_status(self, now: datetime.datetime) -> str:
-        if self.status == "open" and now >= self.due_at:
-            return "expired"
-        return self.status
+        return LOAN_EXPIRED if self._has_run_out(now) else self.status
 
     def effective_ended_at(self, now: datetime.datetime) -> datetime.datetime | None:
-        if self.status == "open" and now >= self.due_at:
-            return self.due_at
-        return self.ended_at
+        return self.due_at if self._has_run_out(now) else self.ended_at
+
+    def mark_returned(self, now: datetime.datetime) -> None:
+        self.status = LOAN_RETURNED
+        self.ended_at = now
+
+    def mark_expired(self) -> None:
+        """The loan ended by itself: it ended at its ``due_at``."""
+        self.status = LOAN_EXPIRED
+        self.ended_at = self.due_at
 
 
 class DigitalHold(Base):
@@ -98,7 +122,7 @@ class DigitalHold(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     resource_id: Mapped[int] = mapped_column(sa.ForeignKey("digital_resources.id"), index=True)
     member_id: Mapped[int] = mapped_column(sa.ForeignKey("members.id"), index=True)
-    status: Mapped[str] = mapped_column(sa.String(10), default="waiting", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=HOLD_WAITING, index=True)
     created_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
     ready_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
     ready_until: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
@@ -107,10 +131,35 @@ class DigitalHold(Base):
 
     def is_lapsed(self, now: datetime.datetime) -> bool:
         """A ``ready`` hold past its ``ready_until`` (25.1)."""
-        return self.status == "ready" and self.ready_until is not None and now > self.ready_until
+        return self.status == HOLD_READY and self.ready_until is not None and now > self.ready_until
 
     def is_kept(self, now: datetime.datetime) -> bool:
-        return self.status == "ready" and not self.is_lapsed(now)
+        return self.status == HOLD_READY and not self.is_lapsed(now)
+
+    def is_active(self, now: datetime.datetime) -> bool:
+        """A ``waiting`` hold or a ``ready`` hold that has not lapsed: it can be cancelled."""
+        return self.status in HOLD_ACTIVE_STATUSES and not self.is_lapsed(now)
+
+    def mark_ready(self, now: datetime.datetime, keep: datetime.timedelta) -> datetime.datetime:
+        """Keep a copy for the member for ``keep``; returns the ``ready_until`` moment."""
+        self.status = HOLD_READY
+        self.ready_at = now
+        ready_until = now + keep
+        self.ready_until = ready_until
+        return ready_until
+
+    def mark_fulfilled(self, now: datetime.datetime) -> None:
+        self.status = HOLD_FULFILLED
+        self.closed_at = now
+
+    def mark_expired(self, now: datetime.datetime) -> None:
+        self.status = HOLD_EXPIRED
+        self.closed_at = now
+
+    def mark_cancelled(self, now: datetime.datetime, reason: str) -> None:
+        self.status = HOLD_CANCELLED
+        self.closed_at = now
+        self.cancel_reason = reason
 
 
 class DigitalSession(Base):
@@ -126,3 +175,6 @@ class DigitalSession(Base):
 
     def is_open(self, now: datetime.datetime) -> bool:
         return self.closed_at is None and now < self.expires_at
+
+    def close(self, now: datetime.datetime) -> None:
+        self.closed_at = now
