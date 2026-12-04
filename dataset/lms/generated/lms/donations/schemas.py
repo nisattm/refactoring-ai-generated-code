@@ -1,29 +1,68 @@
-"""Request and response schemas of module 22 (section 30)."""
+"""Request and response schemas of the donations package."""
 
 from __future__ import annotations
 
-from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
-from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    StrictInt,
+    ValidationInfo,
+    create_model,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import PydanticCustomError
 
 from lms.catalog.isbn import normalize_isbn
 from lms.catalog.schemas import check_barcode
 from lms.core.money import Money
 from lms.core.schemas import RequestModel
-from lms.donations.rules import MAX_ITEMS, MAX_TOTAL_QUANTITY
+from lms.donations.rules import (
+    DECISION_ACCEPTED,
+    DECLINE_REASONS,
+    MAX_ESTIMATED,
+    MAX_ITEM_QUANTITY,
+    MAX_ITEMS,
+    MAX_NOTE_LENGTH,
+    MAX_TOTAL_QUANTITY,
+    MIN_ESTIMATED,
+    MIN_PUBLICATION_YEAR,
+    DeclineReason,
+    DonorKind,
+)
+from lms.donations.rules import Decision, DonationStatus  # noqa: F401  (the types live in rules.py; kept importable)
 from lms.members.schemas import check_email, check_phone
 
-DonorKind = Literal["person", "organization"]
-DonationStatus = Literal["offered", "accepted", "rejected", "partially_received", "received", "expired", "cancelled"]
 Condition = Literal["new", "good", "fair", "poor"]
-Decision = Literal["pending", "accepted", "declined"]
-DeclineReason = Literal["duplicate", "poor_condition", "out_of_scope", "too_old", "other"]
-DECLINE_REASONS = ("duplicate", "poor_condition", "out_of_scope", "too_old", "other")
 
 DonorName = Annotated[str, Field(min_length=1, max_length=200)]
-MIN_ESTIMATED = Decimal("0.01")
-MAX_ESTIMATED = Decimal("5000.00")
+
+# The type error that pydantic reports for a null, by the field that does not accept it:
+# the error type and the message.
+_NULL_ERRORS = {
+    "string": ("string_type", "Input should be a valid string"),
+    "boolean": ("bool_type", "Input should be a valid boolean"),
+    "integer": ("int_type", "Input should be a valid integer"),
+    "list": ("list_type", "Input should be a valid list"),
+}
+
+
+class _RejectNulls:
+    """A patch model may omit a field, but for the fields in ``not_null_fields`` (field name to kind of value) an
+    explicit ``null`` is a validation error, as for the field of that kind without a default."""
+
+    not_null_fields: ClassVar[dict[str, str]] = {}
+
+    @field_validator("*", mode="before", check_fields=False)
+    @classmethod
+    def _reject_null(cls, value: Any, info: ValidationInfo) -> Any:
+        if value is None and info.field_name in cls.not_null_fields:
+            error_type, message = _NULL_ERRORS[cls.not_null_fields[info.field_name]]
+            raise PydanticCustomError(error_type, message)
+        return value
 
 
 # --- donors -------------------------------------------------------------------------------
@@ -50,14 +89,16 @@ class DonorCreateIn(_DonorChecks, RequestModel):
     anonymous: bool = False
 
 
-class DonorPatchIn(_DonorChecks, RequestModel):
+class DonorPatchIn(_RejectNulls, _DonorChecks, RequestModel):
     """Any subset of the fields; ``email`` and ``phone`` may be ``null``."""
 
-    name: DonorName = None  # type: ignore[assignment]
+    not_null_fields: ClassVar[dict[str, str]] = {"name": "string", "anonymous": "boolean", "is_active": "boolean"}
+
+    name: DonorName | None = None
     email: str | None = None
     phone: str | None = None
-    anonymous: bool = None  # type: ignore[assignment]
-    is_active: bool = None  # type: ignore[assignment]
+    anonymous: bool | None = None
+    is_active: bool | None = None
 
 
 class MergeIn(RequestModel):
@@ -79,10 +120,13 @@ class DonorOut(BaseModel):
     value_this_year: str
 
 
-class YearOut(BaseModel):
+class DonorYearOut(BaseModel):
     year: int
     value: str
     level: str
+
+
+YearOut = DonorYearOut
 
 
 class HistoryOut(BaseModel):
@@ -93,7 +137,7 @@ class HistoryOut(BaseModel):
     value_received: str
     first_received_on: str | None
     last_received_on: str | None
-    years: list[YearOut]
+    years: list[DonorYearOut]
 
 
 class WallDonorOut(BaseModel):
@@ -114,9 +158,9 @@ class ItemIn(RequestModel):
     title: Annotated[str, Field(min_length=1, max_length=300)]
     author_text: Annotated[str, Field(max_length=200)] = ""
     isbn: str | None = None
-    publication_year: Annotated[StrictInt, Field(ge=1450)]
+    publication_year: Annotated[StrictInt, Field(ge=MIN_PUBLICATION_YEAR)]
     condition: Condition
-    quantity: Annotated[StrictInt, Field(ge=1, le=20)]
+    quantity: Annotated[StrictInt, Field(ge=1, le=MAX_ITEM_QUANTITY)]
 
     @field_validator("isbn")
     @classmethod
@@ -133,33 +177,26 @@ def _check_items(items: list[ItemIn]) -> list[ItemIn]:
     return items
 
 
-Items = Annotated[list[ItemIn], Field(min_length=1, max_length=MAX_ITEMS)]
+Items = Annotated[list[ItemIn], Field(min_length=1, max_length=MAX_ITEMS), AfterValidator(_check_items)]
+Note = Annotated[str, Field(max_length=MAX_NOTE_LENGTH)]
 
 
 class DonationCreateIn(RequestModel):
     donor_id: StrictInt | None = None
     branch_id: StrictInt
-    note: Annotated[str, Field(max_length=500)] = ""
+    note: Note = ""
     items: Items
 
-    @field_validator("items")
-    @classmethod
-    def _items(cls, value: list[ItemIn]) -> list[ItemIn]:
-        return _check_items(value)
+
+class DonationPatchIn(_RejectNulls, RequestModel):
+    not_null_fields: ClassVar[dict[str, str]] = {"branch_id": "integer", "note": "string", "items": "list"}
+
+    branch_id: StrictInt | None = None
+    note: Note | None = None
+    items: Items | None = None
 
 
-class DonationPatchIn(RequestModel):
-    branch_id: StrictInt = None  # type: ignore[assignment]
-    note: Annotated[str, Field(max_length=500)] = None  # type: ignore[assignment]
-    items: Items = None  # type: ignore[assignment]
-
-    @field_validator("items")
-    @classmethod
-    def _items(cls, value: list[ItemIn]) -> list[ItemIn]:
-        return _check_items(value)
-
-
-class ItemOut(BaseModel):
+class DonationItemOut(BaseModel):
     id: int
     title: str
     author_text: str
@@ -175,13 +212,16 @@ class ItemOut(BaseModel):
     received_quantity: int
 
 
+ItemOut = DonationItemOut
+
+
 class DonationOut(BaseModel):
     id: int
     donor_id: int
     branch_id: int
     status: str
     note: str
-    items: list[ItemOut]
+    items: list[DonationItemOut]
     items_count: int
     copies_offered: int
     offered_at: str
@@ -216,20 +256,26 @@ class ReviewItemIn(RequestModel):
 
     @model_validator(mode="after")
     def _by_decision(self) -> ReviewItemIn:
-        accepted_fields = (self.book_id, self.accepted_quantity, self.estimated_value)
-        if self.decision == "accepted":
-            if any(v is None for v in accepted_fields):
-                raise ValueError("an accepted item needs book_id, accepted_quantity and estimated_value")
-            if self.decline_reason is not None:
-                raise ValueError("an accepted item must not have a decline_reason")
-            if not MIN_ESTIMATED <= self.estimated_value <= MAX_ESTIMATED:  # type: ignore[operator]
-                raise ValueError("estimated_value must be between 0.01 and 5000.00")
+        if self.decision == DECISION_ACCEPTED:
+            self._check_accepted()
         else:
-            if self.decline_reason is None:
-                raise ValueError("a declined item needs a decline_reason")
-            if any(v is not None for v in accepted_fields):
-                raise ValueError("a declined item must not have book_id, accepted_quantity or estimated_value")
+            self._check_declined()
         return self
+
+    def _check_accepted(self) -> None:
+        estimated = self.estimated_value
+        if self.book_id is None or self.accepted_quantity is None or estimated is None:
+            raise ValueError("an accepted item needs book_id, accepted_quantity and estimated_value")
+        if self.decline_reason is not None:
+            raise ValueError("an accepted item must not have a decline_reason")
+        if not MIN_ESTIMATED <= estimated <= MAX_ESTIMATED:
+            raise ValueError(f"estimated_value must be between {MIN_ESTIMATED} and {MAX_ESTIMATED}")
+
+    def _check_declined(self) -> None:
+        if self.decline_reason is None:
+            raise ValueError("a declined item needs a decline_reason")
+        if any(v is not None for v in (self.book_id, self.accepted_quantity, self.estimated_value)):
+            raise ValueError("a declined item must not have book_id, accepted_quantity or estimated_value")
 
 
 class ReviewIn(RequestModel):
@@ -286,19 +332,18 @@ class ReceiptOut(BaseModel):
     total_value: str
 
 
-class ProcessOut(BaseModel):
+class DonationProcessOut(BaseModel):
     expired: int
+
+
+ProcessOut = DonationProcessOut
 
 
 # --- reports ------------------------------------------------------------------------------------
 
-
-class DeclinedOut(BaseModel):
-    duplicate: int
-    poor_condition: int
-    out_of_scope: int
-    too_old: int
-    other: int
+# One integer field for each decline reason, in the order of DECLINE_REASONS.
+_DECLINED_FIELDS: dict[str, Any] = {reason: (int, ...) for reason in DECLINE_REASONS}
+DeclinedOut = create_model("DeclinedOut", __module__=__name__, **_DECLINED_FIELDS)
 
 
 class DonationReportOut(BaseModel):
@@ -308,7 +353,7 @@ class DonationReportOut(BaseModel):
     copies_accepted: int
     copies_received: int
     value_received: str
-    declined: DeclinedOut
+    declined: DeclinedOut  # type: ignore[valid-type]
 
 
 class DonorReportOut(BaseModel):

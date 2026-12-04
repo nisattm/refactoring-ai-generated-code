@@ -11,9 +11,20 @@ from sqlalchemy.orm import Mapped, mapped_column
 from lms.core.db import Base
 from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
+from lms.ill.rules import (
+    CANCELLABLE_STATUSES,
+    COLLECT_DAYS,
+    ON_LOAN,
+    OPEN_STATUSES,
+    PARTNER_OPEN_OUTGOING,
+    RECEIVED,
+    RENEWAL_NONE,
+    REQUESTED,
+    SENDABLE_STATUSES,
+    SHIPPED,
+)
 
-# Statuses of an open incoming request (26.2).
-OPEN_STATUSES = ("requested", "sent", "rejected", "received", "on_loan")
+__all__ = ["OPEN_STATUSES", "IllOutgoing", "IllPartner", "IllRequest", "IllRequestAction"]
 
 
 class IllPartner(Base):
@@ -36,30 +47,64 @@ class IllRequest(Base):
     __tablename__ = "ill_requests"
     __table_args__ = {"sqlite_autoincrement": True}
 
+    # --- API fields: what was asked for and where it stands ---
     id: Mapped[int] = mapped_column(primary_key=True)
     member_id: Mapped[int] = mapped_column(sa.ForeignKey("members.id"), index=True)
     title: Mapped[str] = mapped_column(sa.String(200))
     author: Mapped[str] = mapped_column(sa.String(200))
     isbn: Mapped[str | None] = mapped_column(sa.String(13), default=None)
-    status: Mapped[str] = mapped_column(sa.String(12), default="requested", index=True)
+    status: Mapped[str] = mapped_column(sa.String(12), default=REQUESTED, index=True)
     partner_id: Mapped[int | None] = mapped_column(sa.ForeignKey("ill_partners.id"), index=True, default=None)
     tried_partner_ids: Mapped[list[int]] = mapped_column(sa.JSON, default=list)
     pickup_branch_id: Mapped[int | None] = mapped_column(sa.ForeignKey("branches.id"), index=True, default=None)
+    replacement_cost: Mapped[Decimal | None] = mapped_column(MoneyType, default=None)
+    renewal: Mapped[str] = mapped_column(sa.String(10), default=RENEWAL_NONE)
+    cancel_reason: Mapped[str | None] = mapped_column(sa.String(30), default=None)
+    reject_reason: Mapped[str | None] = mapped_column(sa.String(200), default=None)
+    created_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
+
+    # --- API fields: lifecycle dates, set as the request moves along ---
     received_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
     collect_until: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
     partner_due_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
     due_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
-    replacement_cost: Mapped[Decimal | None] = mapped_column(MoneyType, default=None)
-    renewal: Mapped[str] = mapped_column(sa.String(10), default="none")
     collected_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
     returned_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
     closed_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
-    cancel_reason: Mapped[str | None] = mapped_column(sa.String(30), default=None)
-    reject_reason: Mapped[str | None] = mapped_column(sa.String(200), default=None)
-    created_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
-    # Fees of the partner at the time of sending (LIB-ILL-02); not part of the API.
+
+    # --- Not part of the API: fees of the partner at the time of sending (LIB-ILL-02) ---
     stored_request_fee: Mapped[Decimal | None] = mapped_column(MoneyType, default=None)
     stored_daily_late_fee: Mapped[Decimal | None] = mapped_column(MoneyType, default=None)
+
+    def is_open(self) -> bool:
+        return self.status in OPEN_STATUSES
+
+    def can_cancel(self) -> bool:
+        return self.status in CANCELLABLE_STATUSES
+
+    def can_send(self) -> bool:
+        return self.status in SENDABLE_STATUSES
+
+    def is_overdue_on(self, today: datetime.date) -> bool:
+        return self.status == ON_LOAN and self.due_on is not None and today > self.due_on
+
+    def mark_received(
+        self,
+        today: datetime.date,
+        *,
+        partner_due_on: datetime.date,
+        due_on: datetime.date,
+        replacement_cost: Decimal,
+        pickup_branch_id: int,
+    ) -> None:
+        """The book has arrived: it can be collected for ``COLLECT_DAYS`` days."""
+        self.status = RECEIVED
+        self.received_on = today
+        self.collect_until = today + datetime.timedelta(days=COLLECT_DAYS)
+        self.partner_due_on = partner_due_on
+        self.due_on = due_on
+        self.replacement_cost = replacement_cost
+        self.pickup_branch_id = pickup_branch_id
 
 
 class IllRequestAction(Base):
@@ -84,7 +129,7 @@ class IllOutgoing(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     partner_id: Mapped[int] = mapped_column(sa.ForeignKey("ill_partners.id"), index=True)
     book_id: Mapped[int] = mapped_column(sa.ForeignKey("books.id"), index=True)
-    status: Mapped[str] = mapped_column(sa.String(10), default="requested", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=REQUESTED, index=True)
     copy_id: Mapped[int | None] = mapped_column(sa.ForeignKey("copies.id"), default=None)
     shipped_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
     due_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
@@ -93,3 +138,9 @@ class IllOutgoing(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
     # Not part of the API: the date it was reported lost, for the activity report (LIB-ILL-38).
     lost_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
+
+    def is_open(self) -> bool:
+        return self.status in PARTNER_OPEN_OUTGOING
+
+    def is_overdue_on(self, today: datetime.date) -> bool:
+        return self.status == SHIPPED and self.due_on is not None and today > self.due_on
