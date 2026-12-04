@@ -55,12 +55,7 @@ def create_shipment(
         if job is None:
             raise reference_not_found("job_ids", job_id)
         found.append(job)
-    if not supplier.is_active:
-        raise Conflict(
-            f"Supplier {supplier.id} is inactive",
-            code="SUPPLIER_INACTIVE",
-            details={"field": "supplier_id", "id": supplier.id},
-        )
+    jobs.check_supplier_active(supplier)
     branch_id = found[0].branch_id
     for job in found:
         if (
