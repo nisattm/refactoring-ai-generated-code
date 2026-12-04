@@ -12,34 +12,30 @@ from sqlalchemy.orm import Session
 from lms.audit.service import changes, record
 from lms.auth.models import User
 from lms.branches.models import Branch
-from lms.core.clock import LOCAL_TZ
 from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_found
 from lms.core.money import format_amount
 from lms.core.text import normalize
 from lms.events import queries
+from lms.events.checks import check_event, check_on_shift, shape_problems
+from lms.events.errors import rule_violation as _error
 from lms.events.lifecycle import (
-    active_registrations,
     cancel_event,
     event_label,
     promote_waiting,
 )
 from lms.events.models import Event, EventSeries
-from lms.events.rules import (
-    MAX_DURATION_MINUTES,
-    MIN_DURATION_MINUTES,
-    MIN_LEAD_TO_PUBLISH,
-)
+from lms.events.rules import MIN_LEAD_TO_PUBLISH
 from lms.events.schemas import EventOut, event_out
 from lms.notifications.service import notify_event
 from lms.rooms.models import Room
-from lms.rooms.queries import active_bookings_of_room
-from lms.rooms.schemas import format_time, minutes_of
+from lms.rooms.schemas import format_time
 from lms.staff.models import StaffProfile
-from lms.staff.schedule import load_schedule
 
+# Fields of an event that an update may change.
+_UPDATABLE_FIELDS = ("title", "description", "room_id", "date", "start_time", "end_time", "capacity", "fee", "staff_id")
 
-def _error(code: str, message: str, **details: Any) -> Conflict:
-    return Conflict(message, code=code, details=details)
+# Changes to these fields notify the members of a published event.
+_SCHEDULE_FIELDS = ("date", "start_time", "end_time", "room_id")
 
 
 def get_event_or_404(db: Session, event_id: int) -> Event:
@@ -56,104 +52,6 @@ def to_out(db: Session, event: Event) -> EventOut:
         waitlisted=queries.count_with_status(db, event.id, "waitlisted"),
         staff_covered=queries.staff_covered(db, event),
     )
-
-
-# --- 422 checks -----------------------------------------------------------------------------------------
-
-
-def shape_problems(
-    db: Session,
-    *,
-    branch_id: int,
-    room_id: int | None,
-    staff_id: int,
-    start: datetime.time,
-    end: datetime.time,
-    capacity: int,
-    check_room: bool = True,
-    check_staff: bool = True,
-) -> tuple[list[dict[str, str]], Room | None, StaffProfile | None]:
-    """The request-level rules of 28.1 that need the database: unknown ``room_id`` / ``staff_id``, a room that is
-    not a ``group`` room of the branch, a capacity above the room's, and the 1 to 4 hour duration."""
-    problems: list[dict[str, str]] = []
-    length = minutes_of(end) - minutes_of(start)
-    if start >= end:
-        problems.append({"field": "end_time", "problem": "end_time must be after start_time"})
-    elif not MIN_DURATION_MINUTES <= length <= MAX_DURATION_MINUTES:
-        problems.append({"field": "end_time", "problem": "an event must last 1 to 4 hours"})
-    room: Room | None = None
-    if room_id is not None:
-        room = db.get(Room, room_id)
-        if room is None:
-            if check_room:
-                problems.append({"field": "room_id", "problem": f"room {room_id} does not exist"})
-        elif room.kind != "group" or room.branch_id != branch_id:
-            if check_room:
-                problems.append({"field": "room_id", "problem": "room_id must be a group room of the event's branch"})
-        elif capacity > room.capacity and check_room:
-            problems.append({"field": "capacity", "problem": f"capacity must not exceed the room capacity {room.capacity}"})
-    staff = db.get(StaffProfile, staff_id)
-    if staff is None and check_staff:
-        problems.append({"field": "staff_id", "problem": f"staff {staff_id} does not exist"})
-    return problems, room, staff
-
-
-# --- LIB-EVT-02 -----------------------------------------------------------------------------------------
-
-
-def check_event(
-    db: Session,
-    now: datetime.datetime,
-    holidays: Container[datetime.date],
-    branch: Branch,
-    room: Room | None,
-    staff: StaffProfile,
-    day: datetime.date,
-    start: datetime.time,
-    end: datetime.time,
-    *,
-    exclude_id: int | None = None,
-) -> None:
-    """The seven checks of LIB-EVT-02, in order."""
-    if not branch.is_active:
-        raise _error("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", field="branch_id", id=branch.id)
-    if datetime.datetime.combine(day, start, LOCAL_TZ) <= now:
-        raise _error("EVENT_IN_PAST", "The event does not start in the future")
-    schedule = load_schedule(db, branch.id)
-    reason = schedule.closed_reason(day, holidays)
-    if reason is not None:
-        raise _error(
-            "BRANCH_NOT_OPEN", "The branch is not open on this date", reason=reason.split(":")[0], date=day.isoformat()
-        )
-    outside = start < schedule.opens_at or end > schedule.closes_at
-    if room is not None and (start < room.opens_at or end > room.closes_at):
-        outside = True
-    if outside:
-        raise _error(
-            "OUTSIDE_BRANCH_HOURS",
-            "The event is outside the opening hours",
-            opens_at=format_time(schedule.opens_at),
-            closes_at=format_time(schedule.closes_at),
-        )
-    if room is not None:
-        if not room.is_active:
-            raise _error("ROOM_INACTIVE", "The room is inactive", id=room.id)
-        for booking in active_bookings_of_room(db, room.id, day, now):
-            if queries.overlaps(start, end, booking.start_time, booking.end_time):
-                raise _error("ROOM_NOT_AVAILABLE", "The room is booked", booking_id=booking.id)
-        for other in queries.events_using_room(db, room.id, day, statuses=("draft", "published", "completed"), exclude_id=exclude_id):
-            if queries.overlaps(start, end, other.start_time, other.end_time):
-                raise _error("ROOM_NOT_AVAILABLE", "The room is used by another event", event_id=other.id)
-    if not staff.is_active:
-        raise _error("STAFF_INACTIVE", "The staff profile is inactive")
-
-
-def check_on_shift(db: Session, event: Event) -> None:
-    """LIB-EVT-03 (9)."""
-    if not queries.staff_covered(db, event):
-        raise _error(
-            "STAFF_NOT_ON_SHIFT", "The responsible staff member has no shift covering the event", staff_id=event.staff_id
-        )
 
 
 # --- create ------------------------------------------------------------------------------------------
@@ -255,8 +153,19 @@ def create_event(
 
 
 def _require_open(event: Event, now: datetime.datetime) -> None:
-    if not (event.status == "draft" or event.is_upcoming(now)):
+    if not event.is_open(now):
         raise _error("INVALID_EVENT_STATUS", "The event cannot be changed in its status", status=event.status)
+
+
+def _check_update_against_registrations(db: Session, event: Event, fields: dict[str, Any]) -> None:
+    """The fee is locked by registrations; the capacity cannot drop below the number of registered members."""
+    if "fee" in fields and fields["fee"] != event.fee and queries.has_registration(db, event.id):
+        raise _error("FEE_LOCKED", "The fee cannot be changed once the event has registrations")
+    registered = queries.count_with_status(db, event.id, "registered")
+    if "capacity" in fields and fields["capacity"] < registered:
+        raise _error(
+            "CAPACITY_BELOW_REGISTERED", "The capacity is below the number of registrations", registered=registered
+        )
 
 
 def update_event(
@@ -268,10 +177,7 @@ def update_event(
     fields: dict[str, Any],
 ) -> Event:
     """LIB-EVT-04 to LIB-EVT-07."""
-    new = {
-        name: fields.get(name, getattr(event, name))
-        for name in ("title", "description", "room_id", "date", "start_time", "end_time", "capacity", "fee", "staff_id")
-    }
+    new = {name: fields.get(name, getattr(event, name)) for name in _UPDATABLE_FIELDS}
     problems, room, staff = shape_problems(
         db,
         branch_id=event.branch_id,
@@ -292,23 +198,16 @@ def update_event(
     check_event(
         db, now, holidays, branch, room, staff, new["date"], new["start_time"], new["end_time"], exclude_id=event.id
     )
-    candidate = Event(
-        branch_id=event.branch_id,
-        staff_id=new["staff_id"],
-        date=new["date"],
-        start_time=new["start_time"],
-        end_time=new["end_time"],
-    )
     if event.status == "published":
-        check_on_shift(db, candidate)
-
-    if "fee" in fields and fields["fee"] != event.fee and queries.has_registration(db, event.id):
-        raise _error("FEE_LOCKED", "The fee cannot be changed once the event has registrations")
-    registered = queries.count_with_status(db, event.id, "registered")
-    if "capacity" in fields and fields["capacity"] < registered:
-        raise _error(
-            "CAPACITY_BELOW_REGISTERED", "The capacity is below the number of registrations", registered=registered
+        candidate = Event(
+            branch_id=event.branch_id,
+            staff_id=new["staff_id"],
+            date=new["date"],
+            start_time=new["start_time"],
+            end_time=new["end_time"],
         )
+        check_on_shift(db, candidate)
+    _check_update_against_registrations(db, event, fields)
 
     old = _snapshot(event)
     old_capacity = event.capacity
@@ -319,8 +218,8 @@ def update_event(
         record(
             db, at=now, event="event_updated", actor_user_id=actor.id, entity_type="event", entity_id=event.id, details=diff
         )
-    if event.status == "published" and any(k in diff for k in ("date", "start_time", "end_time", "room_id")):
-        for reg in active_registrations(db, event.id):
+    if event.status == "published" and any(k in diff for k in _SCHEDULE_FIELDS):
+        for reg in queries.active_registrations(db, event.id):
             notify_event(
                 db,
                 now,
@@ -448,7 +347,7 @@ def cancel_for_closure(db: Session, now: datetime.datetime, actor: User, branch_
     """The ``draft`` and ``published`` events of the branch on a closure date are cancelled (``branch_closed``)."""
     events = db.scalars(
         sa.select(Event)
-        .where(Event.branch_id == branch_id, Event.date == day, Event.status.in_(("draft", "published")))
+        .where(Event.branch_id == branch_id, Event.date == day, Event.status.in_(queries.OPEN_STATUSES))
         .order_by(Event.start_time, Event.id)
     ).all()
     for event in events:
@@ -472,7 +371,7 @@ def list_events(
     q: str | None = None,
 ) -> sa.Select[tuple[Event]] | list[Event]:
     """LIB-EVT-08. Returns a statement, or a list when ``q`` needs the normalization of LIB-COM-30."""
-    stmt = sa.select(Event).order_by(Event.date, Event.start_time, Event.id)
+    stmt = sa.select(Event).order_by(*queries.EVENT_ORDER)
     if not include_drafts:
         stmt = stmt.where(Event.status != "draft")
     if branch_id is not None:
@@ -491,5 +390,3 @@ def list_events(
     if not needle:
         return stmt
     return [e for e in db.scalars(stmt) if needle in normalize(e.title)]
-
-

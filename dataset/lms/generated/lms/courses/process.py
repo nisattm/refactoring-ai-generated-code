@@ -10,10 +10,10 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.auth.models import User
-from lms.catalog.models import Book
 from lms.core.timeutil import format_datetime
 from lms.courses.courses import finish_close, open_loan_ids
-from lms.courses.models import Course, ReadingListItem, ReserveLoan
+from lms.courses.loans import loan_labels
+from lms.courses.models import Course, ReserveLoan
 from lms.courses.schemas import ProcessOut
 from lms.notifications.service import notify_course, reserve_overdue_notice_sent
 
@@ -28,15 +28,7 @@ def process(db: Session, now: datetime.datetime, actor: User, holidays: Containe
     for loan in overdue:
         if reserve_overdue_notice_sent(db, loan.id):
             continue
-        code = db.scalar(sa.select(Course.code).where(Course.id == loan.course_id)) or ""
-        title = (
-            db.scalar(
-                sa.select(Book.title)
-                .join(ReadingListItem, ReadingListItem.book_id == Book.id)
-                .where(ReadingListItem.id == loan.item_id)
-            )
-            or ""
-        )
+        title, code = loan_labels(db, loan)
         notify_course(
             db,
             now,

@@ -16,25 +16,15 @@ from lms.digital.schemas import DigitalSummaryOut, DigitalUsageOut
 
 
 def member_summary(db: Session, now: datetime.datetime, member_id: int) -> DigitalSummaryOut:
-    waiting = db.scalar(
-        sa.select(sa.func.count()).select_from(DigitalHold).where(
-            DigitalHold.member_id == member_id, DigitalHold.status == "waiting"
-        )
-    )
-    ready = db.scalar(
-        sa.select(sa.func.count()).select_from(DigitalHold).where(
-            DigitalHold.member_id == member_id, DigitalHold.status == "ready", DigitalHold.ready_until >= now
-        )
-    )
     return DigitalSummaryOut(
-        open_loans=state.member_active_loans(db, member_id, now), waiting_holds=waiting or 0, ready_holds=ready or 0
+        open_loans=state.member_active_loans(db, member_id, now),
+        waiting_holds=state.member_waiting_holds(db, member_id),
+        ready_holds=state.member_ready_holds(db, member_id, now),
     )
 
 
-def digital_usage(
-    db: Session, first: datetime.date, last: datetime.date, *, kind: str | None = None
-) -> list[DigitalUsageOut]:
-    """One item per resource, ordered by title then id."""
+def _activity_counts(db: Session, first: datetime.date, last: datetime.date) -> dict[int, dict[str, int]]:
+    """Loans, renewals, holds and sessions in the period, per resource id."""
 
     def in_range(moment: datetime.datetime | None) -> bool:
         return moment is not None and first <= moment.date() <= last
@@ -55,12 +45,25 @@ def digital_usage(
     for session in db.scalars(sa.select(DigitalSession)):
         if in_range(session.started_at):
             counts[session.resource_id]["sessions"] += 1
+    return counts
+
+
+def _license_costs(db: Session, first: datetime.date, last: datetime.date) -> dict[int, Decimal]:
+    """Cost of the licenses that start in the period, per resource id."""
     cost: dict[int, Decimal] = defaultdict(lambda: ZERO)
     for lic in db.scalars(sa.select(DigitalLicense)):
         if first <= lic.starts_on <= last:
             cost[lic.resource_id] += lic.cost
+    return cost
 
-    stmt = sa.select(DigitalResource).order_by(DigitalResource.title_key, DigitalResource.id)
+
+def digital_usage(
+    db: Session, first: datetime.date, last: datetime.date, *, kind: str | None = None
+) -> list[DigitalUsageOut]:
+    """One item per resource, ordered by title then id."""
+    counts = _activity_counts(db, first, last)
+    cost = _license_costs(db, first, last)
+    stmt =sa.select(DigitalResource).order_by(DigitalResource.title_key, DigitalResource.id)
     if kind is not None:
         stmt = stmt.where(DigitalResource.kind == kind)
     items = []

@@ -8,7 +8,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import changes, record
+from lms.audit.service import changes
 from lms.auth.models import User
 from lms.branches.models import Branch
 from lms.catalog.models import Book
@@ -16,7 +16,17 @@ from lms.core.errors import Conflict, NotFound, ValidationFailed
 from lms.core.money import format_amount
 from lms.core.text import normalize
 from lms.notifications.service import notify_program
-from lms.programs.models import Participation, Program, ProgramBook
+from lms.programs import trail
+from lms.programs.errors import invalid_program_status
+from lms.programs.lookups import book_titles
+from lms.programs.models import (
+    COUNTED_STATUSES,
+    MEMBER_VISIBLE_PROGRAM_STATUSES,
+    OPEN_PROGRAM_STATUSES,
+    Participation,
+    Program,
+    ProgramBook,
+)
 from lms.programs.rules import MAX_DAYS, MIN_DAYS
 from lms.programs.schemas import ProgramOut, program_out
 
@@ -30,12 +40,6 @@ def get_program_or_404(db: Session, program_id: int) -> Program:
     return program
 
 
-def _status_error(program: Program) -> Conflict:
-    return Conflict(
-        "The program status does not allow this", code="INVALID_PROGRAM_STATUS", details={"status": program.status}
-    )
-
-
 # --- figures ------------------------------------------------------------------------------------
 
 
@@ -43,7 +47,7 @@ def counts(db: Session, program_id: int) -> tuple[int, int]:
     """``(participants, completed)``: ``active`` and ``completed`` participations, and the completed ones."""
     rows = db.execute(
         sa.select(Participation.status, sa.func.count())
-        .where(Participation.program_id == program_id, Participation.status.in_(("active", "completed")))
+        .where(Participation.program_id == program_id, Participation.status.in_(COUNTED_STATUSES))
         .group_by(Participation.status)
     ).all()
     by_status = {status: n for status, n in rows}
@@ -80,33 +84,35 @@ def check_branch(db: Session, branch_id: int | None) -> Branch | None:
     return branch
 
 
-def check_name_free(db: Session, name: str, *, except_id: int | None = None) -> None:
+def _name_taken(db: Session, name: str, *, except_id: int | None = None) -> bool:
+    """LIB-RDP-01: names are unique among the programs that are not ``cancelled`` (LIB-COM-30)."""
     stmt = sa.select(Program.id).where(Program.name_key == normalize(name), Program.status != "cancelled")
     if except_id is not None:
         stmt = stmt.where(Program.id != except_id)
-    if db.scalar(stmt.limit(1)) is not None:
+    return db.scalar(stmt.limit(1)) is not None
+
+
+def check_name_free(db: Session, name: str, *, except_id: int | None = None) -> None:
+    if _name_taken(db, name, except_id=except_id):
         raise Conflict("A program with this name exists", code="CONFLICT", details={"field": "name"})
 
 
 # --- create and change --------------------------------------------------------------------------
 
 
-def _created(db: Session, now: datetime.datetime, actor: User, program: Program, **extra: Any) -> None:
-    record(
+def _record_created(db: Session, now: datetime.datetime, actor: User, program: Program, **extra: Any) -> None:
+    trail.program_event(
         db,
-        at=now,
-        event="program_created",
-        actor_user_id=actor.id,
-        entity_type="program",
-        entity_id=program.id,
-        details={
-            "name": program.name,
-            "branch_id": program.branch_id,
-            "starts_on": program.starts_on.isoformat(),
-            "ends_on": program.ends_on.isoformat(),
-            "goal_books": program.goal_books,
-            **extra,
-        },
+        now,
+        actor.id,
+        "program_created",
+        program.id,
+        name=program.name,
+        branch_id=program.branch_id,
+        starts_on=program.starts_on.isoformat(),
+        ends_on=program.ends_on.isoformat(),
+        goal_books=program.goal_books,
+        **extra,
     )
 
 
@@ -118,8 +124,31 @@ def create_program(db: Session, now: datetime.datetime, actor: User, data: dict[
     program = Program(**data, name_key=normalize(data["name"]), status="draft", created_at=now)
     db.add(program)
     db.flush()
-    _created(db, now, actor, program)
+    _record_created(db, now, actor, program)
     return program
+
+
+def _check_published_change(db: Session, today: datetime.date, program: Program, fields: dict[str, Any]) -> None:
+    """LIB-RDP-02: what may change on a ``published`` program."""
+    locked = [name for name in fields if name not in PUBLISHED_FIELDS]
+    if locked:
+        raise Conflict(
+            "Only description, ends_on and max_participants can change on a published program",
+            code="PROGRAM_PUBLISHED",
+            details={"fields": locked},
+        )
+    ends_on = fields.get("ends_on")
+    if ends_on is not None and (ends_on < today or ends_on < program.ends_on):
+        raise ValidationFailed.single("ends_on", "ends_on must not be earlier than today or the current ends_on")
+    limit = fields.get("max_participants")
+    if limit is not None:
+        participants, _ = counts(db, program.id)
+        if limit < participants:
+            raise Conflict(
+                "max_participants is below the number of participants",
+                code="PARTICIPANTS_ABOVE_LIMIT",
+                details={"participants": participants},
+            )
 
 
 def update_program(
@@ -127,28 +156,9 @@ def update_program(
 ) -> Program:
     """LIB-RDP-02."""
     if program.status in ("closed", "cancelled"):
-        raise _status_error(program)
-    today = now.date()
+        raise invalid_program_status(program)
     if program.status == "published":
-        locked = [name for name in fields if name not in PUBLISHED_FIELDS]
-        if locked:
-            raise Conflict(
-                "Only description, ends_on and max_participants can change on a published program",
-                code="PROGRAM_PUBLISHED",
-                details={"fields": locked},
-            )
-        ends_on = fields.get("ends_on")
-        if ends_on is not None and (ends_on < today or ends_on < program.ends_on):
-            raise ValidationFailed.single("ends_on", "ends_on must not be earlier than today or the current ends_on")
-        limit = fields.get("max_participants")
-        if limit is not None:
-            participants, _ = counts(db, program.id)
-            if limit < participants:
-                raise Conflict(
-                    "max_participants is below the number of participants",
-                    code="PARTICIPANTS_ABOVE_LIMIT",
-                    details={"participants": participants},
-                )
+        _check_published_change(db, now.date(), program, fields)
     check_span(fields.get("starts_on", program.starts_on), fields.get("ends_on", program.ends_on))
     if "branch_id" in fields and fields["branch_id"] != program.branch_id:
         check_branch(db, fields["branch_id"])
@@ -162,27 +172,27 @@ def update_program(
     if "name" in fields:
         program.name_key = normalize(fields["name"])
     if diff:
-        record(
+        trail.program_event(
             db,
-            at=now,
-            event="program_updated",
-            actor_user_id=actor.id,
-            entity_type="program",
-            entity_id=program.id,
-            details={name: _jsonable(change) for name, change in diff.items()},
+            now,
+            actor.id,
+            "program_updated",
+            program.id,
+            **{name: _audit_change(change) for name, change in diff.items()},
         )
     return program
 
 
-def _jsonable(change: dict[str, Any]) -> dict[str, Any]:
-    def convert(value: Any) -> Any:
-        if isinstance(value, datetime.date):
-            return value.isoformat()
-        if hasattr(value, "quantize"):
-            return format_amount(value)
-        return value
+def _audit_value(value: Any) -> Any:
+    if isinstance(value, datetime.date):
+        return value.isoformat()
+    if hasattr(value, "quantize"):
+        return format_amount(value)
+    return value
 
-    return {"old": convert(change["old"]), "new": convert(change["new"])}
+
+def _audit_change(change: dict[str, Any]) -> dict[str, Any]:
+    return {"old": _audit_value(change["old"]), "new": _audit_value(change["new"])}
 
 
 # --- publish and cancel -------------------------------------------------------------------------
@@ -191,27 +201,29 @@ def _jsonable(change: dict[str, Any]) -> dict[str, Any]:
 def publish(db: Session, now: datetime.datetime, actor: User, program: Program) -> Program:
     """LIB-RDP-03."""
     if program.status != "draft":
-        raise _status_error(program)
+        raise invalid_program_status(program)
     if program.ends_on < now.date():
-        raise Conflict("The program has already ended", code="PROGRAM_ENDED", details={"ends_on": program.ends_on.isoformat()})
+        raise Conflict(
+            "The program has already ended", code="PROGRAM_ENDED", details={"ends_on": program.ends_on.isoformat()}
+        )
     program.status = "published"
     program.published_at = now
-    record(
+    trail.program_event(
         db,
-        at=now,
-        event="program_published",
-        actor_user_id=actor.id,
-        entity_type="program",
-        entity_id=program.id,
-        details={"starts_on": program.starts_on.isoformat(), "ends_on": program.ends_on.isoformat()},
+        now,
+        actor.id,
+        "program_published",
+        program.id,
+        starts_on=program.starts_on.isoformat(),
+        ends_on=program.ends_on.isoformat(),
     )
     return program
 
 
 def cancel(db: Session, now: datetime.datetime, actor: User, program: Program) -> Program:
     """LIB-RDP-04."""
-    if program.status not in ("draft", "published"):
-        raise _status_error(program)
+    if program.status not in OPEN_PROGRAM_STATUSES:
+        raise invalid_program_status(program)
     program.status = "cancelled"
     active = db.scalars(
         sa.select(Participation)
@@ -230,15 +242,7 @@ def cancel(db: Session, now: datetime.datetime, actor: User, program: Program) -
             f'The reading program "{program.name}" was cancelled.',
             program_id=program.id,
         )
-    record(
-        db,
-        at=now,
-        event="program_cancelled",
-        actor_user_id=actor.id,
-        entity_type="program",
-        entity_id=program.id,
-        details={"participants_left": len(active)},
-    )
+    trail.program_event(db, now, actor.id, "program_cancelled", program.id, participants_left=len(active))
     return program
 
 
@@ -247,18 +251,17 @@ def cancel(db: Session, now: datetime.datetime, actor: User, program: Program) -
 
 def featured_books(db: Session, program_id: int) -> list[tuple[int, str]]:
     """LIB-RDP-08: ``(book_id, title)`` ordered by ``title``, then ``id``."""
-    rows = db.execute(
-        sa.select(Book.id, Book.title)
-        .join(ProgramBook, ProgramBook.book_id == Book.id)
-        .where(ProgramBook.program_id == program_id)
-    ).all()
-    return sorted(((book_id, title) for book_id, title in rows), key=lambda row: (normalize(row[1]), row[0]))
+    book_ids = db.scalars(select_books(program_id)).all()
+    titles = book_titles(db, book_ids)
+    rows = [(book_id, titles[book_id]) for book_id in book_ids if book_id in titles]
+    return sorted(rows, key=lambda row: (normalize(row[1]), row[0]))
 
 
-def set_books(
-    db: Session, now: datetime.datetime, actor: User, program: Program, book_ids: list[int]
-) -> list[tuple[int, str]]:
-    """LIB-RDP-08."""
+def select_books(program_id: int) -> sa.Select[tuple[int]]:
+    return sa.select(ProgramBook.book_id).where(ProgramBook.program_id == program_id).order_by(ProgramBook.book_id)
+
+
+def _check_book_ids(db: Session, book_ids: list[int]) -> None:
     problems = []
     if len(set(book_ids)) != len(book_ids):
         problems.append({"field": "book_ids", "problem": "book_ids must be distinct"})
@@ -268,21 +271,20 @@ def set_books(
             problems.append({"field": f"book_ids.{index}", "problem": f"book {book_id} does not exist"})
     if problems:
         raise ValidationFailed(problems)
-    if program.status not in ("draft", "published"):
-        raise _status_error(program)
+
+
+def set_books(
+    db: Session, now: datetime.datetime, actor: User, program: Program, book_ids: list[int]
+) -> list[tuple[int, str]]:
+    """LIB-RDP-08."""
+    _check_book_ids(db, book_ids)
+    if program.status not in OPEN_PROGRAM_STATUSES:
+        raise invalid_program_status(program)
     db.execute(sa.delete(ProgramBook).where(ProgramBook.program_id == program.id))
     for book_id in book_ids:
         db.add(ProgramBook(program_id=program.id, book_id=book_id))
     db.flush()
-    record(
-        db,
-        at=now,
-        event="program_books_set",
-        actor_user_id=actor.id,
-        entity_type="program",
-        entity_id=program.id,
-        details={"book_ids": sorted(book_ids)},
-    )
+    trail.program_event(db, now, actor.id, "program_books_set", program.id, book_ids=sorted(book_ids))
     return featured_books(db, program.id)
 
 
@@ -292,9 +294,7 @@ def set_books(
 def _copy_name(db: Session, name: str) -> str:
     candidate = f"{name} (copy)"
     n = 1
-    while db.scalar(
-        sa.select(Program.id).where(Program.name_key == normalize(candidate), Program.status != "cancelled").limit(1)
-    ):
+    while _name_taken(db, candidate):
         n += 1
         candidate = f"{name} (copy {n})"
     return candidate
@@ -324,12 +324,8 @@ def copy_program(
     for book_id in db.scalars(select_books(source.id)):
         db.add(ProgramBook(program_id=program.id, book_id=book_id))
     db.flush()
-    _created(db, now, actor, program, copied_from=source.id)
+    _record_created(db, now, actor, program, copied_from=source.id)
     return program
-
-
-def select_books(program_id: int) -> sa.Select[tuple[int]]:
-    return sa.select(ProgramBook.book_id).where(ProgramBook.program_id == program_id).order_by(ProgramBook.book_id)
 
 
 # --- reading ------------------------------------------------------------------------------------
@@ -341,12 +337,12 @@ def list_stmt(
     """LIB-RDP-07."""
     stmt = sa.select(Program).order_by(Program.starts_on, Program.id)
     if member_view:
-        stmt = stmt.where(Program.status.in_(("published", "closed")))
+        stmt = stmt.where(Program.status.in_(MEMBER_VISIBLE_PROGRAM_STATUSES))
     if status is not None:
         stmt = stmt.where(Program.status == status)
     if branch_id is not None:
         stmt = stmt.where(Program.branch_id == branch_id)
     if running is not None:
-        is_running = sa.and_(Program.status == "published", Program.starts_on <= today, Program.ends_on >= today)
+        is_running = Program.running_clause(today)
         stmt = stmt.where(is_running if running else sa.not_(is_running))
     return stmt
