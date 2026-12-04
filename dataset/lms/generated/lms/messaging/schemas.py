@@ -1,29 +1,56 @@
-"""Request and response schemas of module 27 (section 35)."""
+"""Request and response schemas of announcements and threads, and the converters from the models to the responses."""
 
 from __future__ import annotations
 
 import datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
-from pydantic import BaseModel, BeforeValidator, Field, StrictBool, StrictInt, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    Field,
+    StrictBool,
+    StrictInt,
+    create_model,
+    field_validator,
+)
 
 from lms.core.clock import LOCAL_TZ
-from lms.core.money import format_amount
+from lms.core.pagination import Page
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime, parse_datetime
-from lms.messaging.models import MEMBERSHIP_TYPES, Announcement, Message, Thread
+from lms.messaging.models import (
+    ANNOUNCEMENT_STATUSES,
+    CATEGORIES,
+    MEMBERSHIP_TYPES,
+    PRIORITIES,
+    THREAD_STATUSES,
+    Announcement,
+    Message,
+    Thread,
+)
+from lms.messaging.rules import (
+    BODY_MAX_LENGTH,
+    MESSAGE_MAX_LENGTH,
+    RATING_MAX,
+    RATING_MIN,
+    SUBJECT_MAX_LENGTH,
+    TITLE_MAX_LENGTH,
+)
 
-Priority = Literal["normal", "important"]
-AnnouncementStatus = Literal["draft", "published", "withdrawn"]
-Category = Literal["general", "loan", "fee", "room", "other"]
-ThreadStatus = Literal["open", "answered", "closed"]
+Priority = Literal[*PRIORITIES]
+AnnouncementStatus = Literal[*ANNOUNCEMENT_STATUSES]
+Category = Literal[*CATEGORIES]
+ThreadStatus = Literal[*THREAD_STATUSES]
 
-# The examples of LIB-MSG-13 name the types in the plural; both forms are accepted and kept as sent.
+# Besides the singular membership types, an audience may name the plural form of student, academic and guest. Both
+# forms are accepted and kept as sent.
 _ALIASES = {"students": "student", "academics": "academic", "guests": "guest"}
 
 
 def audience_key(value: str) -> str:
-    """The membership type (7.1) an audience value stands for."""
+    """The membership type an audience value stands for (the plural forms are mapped to the singular type)."""
     return _ALIASES.get(value, value)
 
 
@@ -31,13 +58,6 @@ def _parse_dt(value: Any) -> datetime.datetime:
     if isinstance(value, datetime.datetime) and value.tzinfo is not None:
         return value.astimezone(LOCAL_TZ)
     return parse_datetime(value).astimezone(LOCAL_TZ)
-
-
-DateTimeValue = Annotated[datetime.datetime, BeforeValidator(_parse_dt)]
-Title = Annotated[str, Field(min_length=1, max_length=200)]
-Body = Annotated[str, Field(min_length=1, max_length=5000)]
-Subject = Annotated[str, Field(min_length=1, max_length=200)]
-MessageBody = Annotated[str, Field(min_length=1, max_length=2000)]
 
 
 def _check_audience(value: list[str]) -> list[str]:
@@ -54,6 +74,14 @@ def _check_audience(value: list[str]) -> list[str]:
     return value
 
 
+DateTimeValue = Annotated[datetime.datetime, BeforeValidator(_parse_dt)]
+Title = Annotated[str, Field(min_length=1, max_length=TITLE_MAX_LENGTH)]
+Body = Annotated[str, Field(min_length=1, max_length=BODY_MAX_LENGTH)]
+Subject = Annotated[str, Field(min_length=1, max_length=SUBJECT_MAX_LENGTH)]
+MessageBody = Annotated[str, Field(min_length=1, max_length=MESSAGE_MAX_LENGTH)]
+Audience = Annotated[list[str], AfterValidator(_check_audience)]
+
+
 # --- requests --------------------------------------------------------------------------------
 
 
@@ -61,34 +89,24 @@ class AnnouncementCreateIn(RequestModel):
     title: Title
     body: Body
     branch_id: StrictInt | None = None
-    audience: list[str] = list(MEMBERSHIP_TYPES)
+    audience: Audience = list(MEMBERSHIP_TYPES)
     priority: Priority = "normal"
     pinned: StrictBool = False
     publish_at: DateTimeValue | None = None
     expires_at: DateTimeValue | None = None
 
-    @field_validator("audience")
-    @classmethod
-    def _audience(cls, value: list[str]) -> list[str]:
-        return _check_audience(value)
-
 
 class AnnouncementPatchIn(RequestModel):
-    """Any subset of the fields of LIB-MSG-01."""
+    """Any subset of the fields of the create request. Only ``branch_id`` and ``expires_at`` can be set to ``null``."""
 
-    title: Title = None  # type: ignore[assignment]
-    body: Body = None  # type: ignore[assignment]
+    title: Title | None = None
+    body: Body | None = None
     branch_id: StrictInt | None = None
-    audience: list[str] = None  # type: ignore[assignment]
-    priority: Priority = None  # type: ignore[assignment]
-    pinned: StrictBool = None  # type: ignore[assignment]
-    publish_at: DateTimeValue = None  # type: ignore[assignment]
+    audience: Audience | None = None
+    priority: Priority | None = None
+    pinned: StrictBool | None = None
+    publish_at: DateTimeValue | None = None
     expires_at: DateTimeValue | None = None
-
-    @field_validator("audience")
-    @classmethod
-    def _audience(cls, value: list[str] | None) -> list[str] | None:
-        return None if value is None else _check_audience(value)
 
     @field_validator("title", "body", "audience", "priority", "pinned", "publish_at", mode="before")
     @classmethod
@@ -117,7 +135,7 @@ class AssignIn(RequestModel):
 
 
 class RateIn(RequestModel):
-    rating: Annotated[StrictInt, Field(ge=1, le=5)]
+    rating: Annotated[StrictInt, Field(ge=RATING_MIN, le=RATING_MAX)]
 
 
 # --- responses -------------------------------------------------------------------------------
@@ -125,6 +143,23 @@ class RateIn(RequestModel):
 
 def _dt(value: datetime.datetime | None) -> str | None:
     return None if value is None else format_datetime(value)
+
+
+def _format_dt(value: Any) -> Any:
+    """Date-times of the models are written as text in the responses; other values pass unchanged."""
+    return _dt(value) if isinstance(value, datetime.datetime) else value
+
+
+OutDateTime = Annotated[str, BeforeValidator(_format_dt)]
+
+
+def _build[R: BaseModel](model: type[R], source: object, **values: Any) -> R:
+    """``model`` filled from the attributes of ``source`` that have a field of the same name, plus ``values``.
+
+    ``values`` also replaces an attribute of ``source`` of the same name.
+    """
+    attributes = {name: getattr(source, name) for name in model.model_fields if hasattr(source, name)}
+    return model(**{**attributes, **values})
 
 
 class AnnouncementOut(BaseModel):
@@ -135,41 +170,24 @@ class AnnouncementOut(BaseModel):
     audience: list[str]
     priority: str
     pinned: bool
-    publish_at: str
-    expires_at: str | None
+    publish_at: OutDateTime
+    expires_at: OutDateTime | None
     status: str
-    published_at: str | None
-    withdrawn_at: str | None
+    published_at: OutDateTime | None
+    withdrawn_at: OutDateTime | None
     live: bool
     scheduled: bool
-    # Only for members (LIB-MSG-09): left out of the response when not set.
+    # Only for members: left out of the response when not set.
     read: bool | None = None
 
 
-def announcement_out(a: Announcement, now: datetime.datetime) -> AnnouncementOut:
-    return AnnouncementOut(
-        id=a.id,
-        title=a.title,
-        body=a.body,
-        branch_id=a.branch_id,
-        audience=list(a.audience),
-        priority=a.priority,
-        pinned=a.pinned,
-        publish_at=format_datetime(a.publish_at),
-        expires_at=_dt(a.expires_at),
-        status=a.status,
-        published_at=_dt(a.published_at),
-        withdrawn_at=_dt(a.withdrawn_at),
-        live=a.is_live(now),
-        scheduled=a.status == "published" and a.publish_at > now,
-    )
+def announcement_out(a: Announcement, now: datetime.datetime, *, read: bool | None = None) -> AnnouncementOut:
+    """The response for ``a``; ``read`` is given only in the member view."""
+    extra = {} if read is None else {"read": read}
+    return _build(AnnouncementOut, a, live=a.is_live(now), scheduled=a.is_scheduled(now), **extra)
 
 
-class FeedPage(BaseModel):
-    items: list[AnnouncementOut]
-    page: int
-    page_size: int
-    total: int
+class FeedPage(Page[AnnouncementOut]):
     unread: int
 
 
@@ -190,20 +208,12 @@ class MessageOut(BaseModel):
     user_id: int | None
     body: str
     internal: bool
-    created_at: str
-    read_at: str | None
+    created_at: OutDateTime
+    read_at: OutDateTime | None
 
 
 def message_out(m: Message) -> MessageOut:
-    return MessageOut(
-        id=m.id,
-        author=m.author,
-        user_id=m.user_id,
-        body=m.body,
-        internal=m.internal,
-        created_at=format_datetime(m.created_at),
-        read_at=_dt(m.read_at),
-    )
+    return _build(MessageOut, m)
 
 
 class ThreadMemberOut(BaseModel):
@@ -236,17 +246,17 @@ class ThreadOut(BaseModel):
     fee_id: int | None
     status: str
     assigned_to: int | None
-    due_at: str | None
+    due_at: OutDateTime | None
     close_reason: str | None
     rating: int | None
-    created_at: str
-    closed_at: str | None
-    first_reply_at: str | None
-    last_message_at: str | None
+    created_at: OutDateTime
+    closed_at: OutDateTime | None
+    first_reply_at: OutDateTime | None
+    last_message_at: OutDateTime | None
     unread: int
     is_overdue: bool
     overdue_by_hours: int | None
-    # Only for staff (LIB-MSG-21) and in a single thread: left out of the response when not set.
+    # Only for staff and in a single thread: left out of the response when not set.
     member: ThreadMemberOut | None = None
     loan: ThreadLoanOut | None = None
     fee: ThreadFeeOut | None = None
@@ -254,36 +264,30 @@ class ThreadOut(BaseModel):
 
 
 def thread_out(
-    t: Thread, *, last_message_at: datetime.datetime | None, unread: int, now: datetime.datetime
+    t: Thread, *, last_message_at: datetime.datetime | None, unread: int, now: datetime.datetime, **optional: Any
 ) -> ThreadOut:
-    overdue = t.status == "open" and t.due_at is not None and now > t.due_at
-    hours = int((now - t.due_at).total_seconds() // 3600) if overdue and t.due_at is not None else None
-    return ThreadOut(
-        id=t.id,
-        member_id=t.member_id,
-        branch_id=t.branch_id,
-        subject=t.subject,
-        category=t.category,
-        loan_id=t.loan_id,
-        fee_id=t.fee_id,
-        status=t.status,
-        assigned_to=t.assigned_to,
-        due_at=_dt(t.due_at),
-        close_reason=t.close_reason,
-        rating=t.rating,
-        created_at=format_datetime(t.created_at),
-        closed_at=_dt(t.closed_at),
-        first_reply_at=_dt(t.first_reply_at),
-        last_message_at=_dt(last_message_at),
+    """The response for ``t``; ``optional`` holds the staff-only and single-thread fields (member, loan, ...)."""
+    overdue = t.is_overdue(now)
+    # An overdue thread always has a due time.
+    hours = int((now - cast(datetime.datetime, t.due_at)).total_seconds() // 3600) if overdue else None
+    return _build(
+        ThreadOut,
+        t,
+        last_message_at=last_message_at,
         unread=unread,
         is_overdue=overdue,
         overdue_by_hours=hours,
+        **optional,
     )
 
 
-class ProcessOut(BaseModel):
+class MessagingProcessOut(BaseModel):
     announcements_released: int
     threads_closed: int
+
+
+# The name used by ``process.py`` and the API layer.
+ProcessOut = MessagingProcessOut
 
 
 class MessagesSummaryOut(BaseModel):
@@ -292,12 +296,8 @@ class MessagesSummaryOut(BaseModel):
     unread_replies: int
 
 
-class ByCategoryOut(BaseModel):
-    general: int
-    loan: int
-    fee: int
-    room: int
-    other: int
+# One integer field for each thread category.
+ByCategoryOut = create_model("ByCategoryOut", __module__=__name__, **{category: (int, ...) for category in CATEGORIES})
 
 
 class AnnouncementsReportOut(BaseModel):
@@ -308,7 +308,7 @@ class AnnouncementsReportOut(BaseModel):
 
 class MessagingReportOut(BaseModel):
     threads: int
-    by_category: ByCategoryOut
+    by_category: ByCategoryOut  # type: ignore[valid-type]
     answered: int
     average_first_reply_hours: str | None
     overdue_now: int

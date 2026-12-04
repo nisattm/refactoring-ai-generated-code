@@ -16,6 +16,8 @@ class MostBorrowedItemOut(BaseModel):
 
 
 class MostBorrowedOut(BaseModel):
+    # ``from`` is a Python keyword, so the field is named ``from_`` and aliased to ``from`` in JSON.
+    # ``populate_by_name`` lets callers construct the model with ``from_=...`` as well as ``from=...``.
     model_config = ConfigDict(populate_by_name=True)
 
     from_: str = Field(serialization_alias="from", validation_alias="from")

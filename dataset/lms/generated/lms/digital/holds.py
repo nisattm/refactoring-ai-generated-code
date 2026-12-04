@@ -9,19 +9,15 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.auth.models import User
-from lms.core.errors import NotFound
 from lms.digital import state
-from lms.digital.models import DigitalHold, DigitalLoan, DigitalResource
+from lms.digital.models import DigitalHold, DigitalResource
 from lms.digital.queue import cancel_hold, move_queue
-from lms.digital.rules import DIGITAL_RULES
+from lms.digital.rules import CANCEL_MEMBER_REQUEST, CANCEL_STAFF_REQUEST, DIGITAL_RULES, HOLD_READY, HOLD_WAITING
 from lms.members.models import Member
 
 
 def get_hold_or_404(db: Session, hold_id: int) -> DigitalHold:
-    hold = db.get(DigitalHold, hold_id)
-    if hold is None:
-        raise NotFound(f"Digital hold {hold_id} does not exist", details={"resource": "digital_hold", "id": hold_id})
-    return hold
+    return state.get_or_404(db, DigitalHold, hold_id, "digital_hold")
 
 
 def place_hold(
@@ -33,21 +29,11 @@ def place_hold(
     member: Member,
 ) -> DigitalHold:
     """LIB-DIG-22, LIB-DIG-23."""
-    if resource.kind != "ebook":
-        raise state.error("WRONG_RESOURCE_KIND", "The resource is a database, not an e-book", kind=resource.kind)
+    state.require_ebook(resource)
     state.check_member_and_resource(db, now, holidays, resource, member)
-    already = db.scalar(
-        sa.select(DigitalLoan.id)
-        .where(
-            DigitalLoan.member_id == member.id,
-            DigitalLoan.resource_id == resource.id,
-            DigitalLoan.status == "open",
-            DigitalLoan.due_at > now,
-        )
-        .limit(1)
-    )
-    if already is not None:
-        raise state.error("ALREADY_BORROWED", "The member has already borrowed this e-book", loan_id=already)
+    loan_id = state.open_loan_id(db, member.id, resource.id, now)
+    if loan_id is not None:
+        raise state.error("ALREADY_BORROWED", "The member has already borrowed this e-book", loan_id=loan_id)
     if state.current_hold(db, member.id, resource.id, now) is not None:
         raise state.error("DUPLICATE_HOLD", "The member already has a hold on this e-book")
     limit = DIGITAL_RULES[member.membership_type].holds
@@ -57,21 +43,27 @@ def place_hold(
         raise state.error("NO_ACTIVE_LICENSE", "The resource has no active license")
     if state.free_copies(db, resource.id, now) > 0:
         raise state.error("HOLD_NOT_NEEDED", "A copy is available: borrow it now")
-    hold = DigitalHold(resource_id=resource.id, member_id=member.id, status="waiting", created_at=now)
+    hold = DigitalHold(resource_id=resource.id, member_id=member.id, status=HOLD_WAITING, created_at=now)
     db.add(hold)
     db.flush()
     state.audit(
-        db, now, actor.id, "digital_hold_created", "digital_hold", hold.id, resource_id=resource.id, member_id=member.id
+        db,
+        now,
+        actor.id,
+        "digital_hold_created",
+        ("digital_hold", hold.id),
+        resource_id=resource.id,
+        member_id=member.id,
     )
     return hold
 
 
 def cancel(db: Session, now: datetime.datetime, actor: User, hold: DigitalHold, *, by_member: bool) -> DigitalHold:
     """LIB-DIG-25."""
-    if hold.status not in ("waiting", "ready") or hold.is_lapsed(now):
+    if not hold.is_active(now):
         raise state.error("HOLD_NOT_ACTIVE", "The hold is not active", status=hold.status)
-    was_ready = hold.status == "ready"
-    cancel_hold(db, now, actor.id, hold, "member_request" if by_member else "staff_request")
+    was_ready = hold.status == HOLD_READY
+    cancel_hold(db, now, actor.id, hold, CANCEL_MEMBER_REQUEST if by_member else CANCEL_STAFF_REQUEST)
     if was_ready:
         resource = state.get_resource_or_404(db, hold.resource_id)
         move_queue(db, now, actor.id, resource)
@@ -80,15 +72,11 @@ def cancel(db: Session, now: datetime.datetime, actor: User, hold: DigitalHold, 
 
 def resource_hold_stmt(resource_id: int, status: str) -> sa.Select[tuple[DigitalHold]]:
     """LIB-DIG-24."""
-    return (
-        sa.select(DigitalHold)
-        .where(DigitalHold.resource_id == resource_id, DigitalHold.status == status)
-        .order_by(DigitalHold.created_at, DigitalHold.id)
-    )
+    return state.hold_queue_stmt(DigitalHold.resource_id == resource_id, DigitalHold.status == status)
 
 
 def member_hold_stmt(member_id: int, status: str | None) -> sa.Select[tuple[DigitalHold]]:
-    stmt = sa.select(DigitalHold).where(DigitalHold.member_id == member_id).order_by(DigitalHold.created_at, DigitalHold.id)
+    conditions = [DigitalHold.member_id == member_id]
     if status is not None:
-        stmt = stmt.where(DigitalHold.status == status)
-    return stmt
+        conditions.append(DigitalHold.status == status)
+    return state.hold_queue_stmt(*conditions)
