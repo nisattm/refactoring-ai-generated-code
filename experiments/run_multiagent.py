@@ -1006,10 +1006,10 @@ class MultiAgentModuleHooks:
             work, hidden = "/work", tuple(MOUNTS.values())
         common.write_json(config_dir / "config.json", {**paths, "max_runs": MAX_TEST_RUNS,
                                                        "timeout": run.settings["test_timeout"]})
-        prompt = fill_module_prompt(common.load_prompt(run.prompts / MODULE_PROMPTS, "orchestrator.md"),
-                                    module=module["name"], module_paths=", ".join(module["paths"]),
-                                    findings_path=findings_path, test_command=command,
-                                    max_refactoring_calls=MAX_REFACTORING_CALLS, max_test_runs=MAX_TEST_RUNS)
+        prompt = common.retry_prefix(run.prompts, module) + fill_module_prompt(
+            common.load_prompt(run.prompts / MODULE_PROMPTS, "orchestrator.md"),
+            module=module["name"], module_paths=", ".join(module["paths"]), findings_path=findings_path,
+            test_command=command, max_refactoring_calls=MAX_REFACTORING_CALLS, max_test_runs=MAX_TEST_RUNS)
         agents = agents_json(run.prompts / MODULE_PROMPTS, MODULE_ROLES)
         allowed = (*READ_TOOLS, *EDIT_TOOLS, SPAWN_TOOL, f"Bash({command})")
         disallowed = deny_rules(hidden) + tuple(f"Agent({a})" for a in BUILTIN_AGENTS)

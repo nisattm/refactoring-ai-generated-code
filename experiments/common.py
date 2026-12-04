@@ -89,6 +89,12 @@ ACCEPTED_TEXT = "Your previous changes were kept."
 PLACEHOLDERS = ("{round}", "{max_rounds}", "{feedback}", "{reverted}")          # Iterative (ADR 004)
 MULTIAGENT_PLACEHOLDERS = ("{test_command}", "{max_refactoring_calls}", "{max_test_runs}")
 MODULE_PLACEHOLDERS = ("{module_name}", "{module_paths}")                       # module mode (Week 7)
+RETRY_PLACEHOLDERS = ("{attempt}", "{retry_feedback}")                           # module-retry.md (4 December)
+RETRY_PROMPT = "module-retry.md"
+# A call that failed because the API server could not be reached (sm01, 3 December: ENOTFOUND) or was overloaded:
+# in module mode the attempt starts again after a pause (run_modules.network_retry); elsewhere the run is invalid.
+NETWORK_PATTERN = re.compile(r"ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|can.t reach the api server|"
+                             r"connection error|socket hang up|fetch failed|network error|overloaded|\b529\b", re.I)
 
 LIMIT_PATTERN = re.compile(r"usage limit|rate.?limit|limit reached|quota|too many requests|\b429\b", re.I)
 
@@ -485,7 +491,7 @@ def prepare_tests(tests_src: Path, modules: str | None, ws: Workspace) -> list[s
 def fill_prompt(text: str, **values: Any) -> str:
     """Only the four placeholders are filled; the text itself is never changed (Aslınur's contract)."""
     for key, value in values.items():
-        if f"{{{key}}}" not in PLACEHOLDERS + MULTIAGENT_PLACEHOLDERS + MODULE_PLACEHOLDERS:
+        if f"{{{key}}}" not in PLACEHOLDERS + MULTIAGENT_PLACEHOLDERS + MODULE_PLACEHOLDERS + RETRY_PLACEHOLDERS:
             raise ValueError(f"unknown placeholder {key}")
         text = text.replace(f"{{{key}}}", str(value))
     return text
@@ -496,6 +502,17 @@ def load_prompt(prompts: Path, name: str) -> str:
     if not path.is_file():
         raise EngineError(f"prompt file not found: {path} (Aslınur's prompt PR)")
     return path.read_text(encoding="utf-8")
+
+
+def retry_prefix(prompts: Path, module: dict) -> str:
+    """Module mode, attempt 2 and 3 (4 December, Nisa): what the module check found after the previous attempt
+    (failing tests with their messages, the API differences), put before the attempt's first prompt in all three
+    approaches. Behaviour only: the stopper never fails on metrics, so no metric reaches the model. Empty for the
+    first attempt."""
+    if module.get("attempt", 1) <= 1 or not module.get("retry_feedback"):
+        return ""
+    return fill_prompt(load_prompt(prompts, RETRY_PROMPT), attempt=module["attempt"],
+                       retry_feedback=module["retry_feedback"].rstrip("\n")).rstrip("\n") + "\n\n"
 
 
 def fixed_sentence(prompts: Path, name: str, default: str) -> str:
@@ -576,12 +593,17 @@ def check_call(parsed: dict, stderr: str, expected_version: str | None, tools: t
     init, result = parsed["init"], parsed["result"]
     invalid: list[str] = []
     if result is None:
-        status = "limit" if LIMIT_PATTERN.search(stderr or "") else "error"
-        return status, ([] if status == "limit" else ["no result event in the stream (call did not finish)"])
+        if LIMIT_PATTERN.search(stderr or ""):
+            return "limit", []
+        if NETWORK_PATTERN.search(stderr or ""):
+            return "network", [f"the API server could not be reached: {(stderr or '').strip()[-200:]}"]
+        return "error", ["no result event in the stream (call did not finish)"]
     text = " ".join(str(result.get(k) or "") for k in ("result", "terminal_reason", "subtype"))
     if result.get("is_error") or result.get("subtype") != "success":
         if result.get("api_error_status") == 429 or LIMIT_PATTERN.search(text):
             return "limit", []
+        if result.get("api_error_status") == 529 or NETWORK_PATTERN.search(text):
+            return "network", [f"call returned an error: {text.strip()[:200]}"]
         invalid.append(f"call returned an error: {text.strip()[:200]}")
     if init is None:
         invalid.append("no init event: tool list, model and version cannot be checked")

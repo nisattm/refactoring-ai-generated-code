@@ -3,7 +3,7 @@
 The scenario (path in FAKE_CLAUDE_SCENARIO) is a JSON list with one entry per call:
 
     {"write": {"lms/core.py": "..."}, "delete": ["lms/x.py"], "text": "REFACTORING_DONE", "subagents": 0,
-     "tools": [...], "denied": ["Write"], "limit": false, "no_result": false, "cost": 0.5, "version": "9.9.9"}
+     "tools": [...], "denied": ["Write"], "limit": false, "network": false, "no_result": false, "cost": 0.5, "version": "9.9.9"}
 
 Every call's arguments are saved as CLAUDE_CONFIG_DIR/fake-call-N.json.
 """
@@ -123,6 +123,12 @@ def main() -> int:
     n = totals["calls"]
     usage = {"claude-sonnet-5-5": {"inputTokens": 10 * n, "outputTokens": 20 * n, "cacheReadInputTokens": 100 * n,
                                    "cacheCreationInputTokens": 50 * n, "costUSD": totals["usd"]}}
+    if spec.get("network"):           # sm01 (3 December): the API server could not be reached
+        emit({"type": "result", "subtype": "success", "is_error": True, "terminal_reason": "api_error",
+              "result": "API Error: Can't reach the API server \u2014 check your internet or DNS (ENOTFOUND)",
+              "session_id": session_id, "total_cost_usd": totals["usd"], "modelUsage": usage,
+              "subagent_stats": {"spawned": 0}, "permission_denials": []})
+        return 1
     if spec.get("limit"):
         if "resets_at" in spec:      # the last rate_limit_event of scale-m01: rejected, the window full, resetsAt
             weekly = bool(spec.get("weekly"))

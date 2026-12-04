@@ -89,6 +89,49 @@ def api_change_kind(before: dict, after: dict) -> str:
     return "real API change"
 
 
+def _short(value, width: int = 160) -> str:
+    text = "(missing)" if value is _MISSING else json.dumps(value, sort_keys=True, ensure_ascii=False)
+    return text if len(text) <= width else text[:width - 3] + "..."
+
+
+_MISSING = object()
+
+
+def _leaf_diffs(before, after, where: str, out: list[str]) -> None:
+    if isinstance(before, dict) and isinstance(after, dict):
+        for key in sorted(set(before) | set(after), key=str):
+            _leaf_diffs(before.get(key, _MISSING), after.get(key, _MISSING), f"{where}/{key}", out)
+    elif isinstance(before, list) and isinstance(after, list) and len(before) == len(after):
+        for i, (b, a) in enumerate(zip(before, after)):
+            _leaf_diffs(b, a, f"{where}/{i}", out)
+    elif before != after:
+        out.append(f"{where}: {_short(before)} -> {_short(after)}")
+
+
+def api_diff_lines(before: dict, after: dict, limit: int = 40) -> list[str]:
+    """What changed in the API, for the prompt of the next module attempt: one line per differing value of an
+    operation (``PATCH /books/{book_id} requestBody/.../title/type: "string" -> (missing)``), with the referenced
+    schemas inlined so that a renamed schema class is not listed; at most ``limit`` lines."""
+    flat = lambda s: _inline(s.get("paths", {}), s.get("components", {}).get("schemas", {}))  # noqa: E731
+    b_paths, a_paths, lines = flat(before), flat(after), []
+    for path in sorted(set(b_paths) | set(a_paths)):
+        b_ops, a_ops = b_paths.get(path, {}), a_paths.get(path, {})
+        for method in sorted(set(b_ops) | set(a_ops)):
+            b_op, a_op = b_ops.get(method, _MISSING), a_ops.get(method, _MISSING)
+            if b_op == a_op:
+                continue
+            name = f"{method.upper()} {path}"
+            if b_op is _MISSING or a_op is _MISSING:
+                lines.append(f"{name}: {'removed' if a_op is _MISSING else 'added'}")
+                continue
+            found: list[str] = []
+            _leaf_diffs(b_op, a_op, "", found)
+            lines += [f"{name} {x.lstrip('/')}" for x in found]
+    if not lines and before != after:
+        lines.append("the schema differs outside the operations (schema names or top-level fields)")
+    return lines if len(lines) <= limit else lines[:limit] + [f"... and {len(lines) - limit} more difference(s)"]
+
+
 def dump_schema(code: Path, dest: Path) -> dict | None:
     with tempfile.TemporaryDirectory(prefix="schema-") as neutral:
         proc = subprocess.run([sys.executable, "-c", SCHEMA_SNIPPET, str(code.resolve())], cwd=neutral,
@@ -197,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
         a = dump_schema(args.code, out / "openapi" / "after.json")
         info["api_change_kind"] = "code does not load" if a is None else (
             "unclassified" if b is None else api_change_kind(b, a))
+        if a is not None and b is not None:
+            (out / "openapi" / "diff.txt").write_text("\n".join(api_diff_lines(b, a)) + "\n", encoding="utf-8")
     return finish()
 
 
