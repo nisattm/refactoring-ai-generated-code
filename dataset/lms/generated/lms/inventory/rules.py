@@ -7,6 +7,17 @@ from decimal import ROUND_HALF_UP, Decimal
 from lms.core.text import normalize
 
 SHELF_STATUSES = ("available", "on_hold", "damaged", "on_reserve")  # 32.1
+UNSHELVED_STATUSES = ("lost", "missing")  # copies that a scan or a count can find again
+
+COUNT_OPEN = "open"
+COUNT_CLOSED = "closed"
+COUNT_APPLIED = "applied"
+COUNT_CANCELLED = "cancelled"
+
+OUTCOME_FOUND = "found"
+OUTCOME_MISSING = "missing"
+OUTCOME_MOVED = "moved"
+
 APPLY_ADMIN_LIMIT = 10  # LIB-INV-19: more missing lines than this are applied only by an admin
 COUNT_EXPIRY_DAYS = 7  # LIB-INV-23
 MISSING_LOST_DAYS = 90  # LIB-INV-23
