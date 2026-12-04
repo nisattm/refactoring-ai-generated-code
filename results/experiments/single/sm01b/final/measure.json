@@ -1,0 +1,26 @@
+{
+  "label": "sm01b-final",
+  "code_sha": "3a7f4e360a9b7eaf2975e1a0e6e69dce047ea0ab",
+  "set": "both",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 34.6
+    },
+    {
+      "name": "tests",
+      "exit": 1,
+      "seconds": 2311.0
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 51.6
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}

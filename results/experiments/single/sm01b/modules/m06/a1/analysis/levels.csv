@@ -1,0 +1,11 @@
+run_label,schema_version,level,aggregation,modules,files,sloc,smells,mean_cc,mean_cognitive,mi_weighted,smells_per_ksloc,duplication_pct,note
+sm01b-modules-m06-a1,1.0,simple,module mean,2,16,576,13,2.5000,1.5714,58.1204,21.1608,0.0000,descriptive only (2 modules)
+sm01b-modules-m06-a1,1.0,simple,pooled units,2,16,576,13,2.2414,1.3571,61.3413,22.5694,0.0000,descriptive only (2 modules)
+sm01b-modules-m06-a1,1.0,medium,module mean,5,58,7188,85,2.5339,1.6069,48.6938,12.4796,2.1515,
+sm01b-modules-m06-a1,1.0,medium,pooled units,5,58,7188,85,1.8044,0.8102,48.1488,11.8253,3.7013,
+sm01b-modules-m06-a1,1.0,complex,module mean,22,215,22679,246,3.2523,2.3271,39.5680,11.1846,1.7724,
+sm01b-modules-m06-a1,1.0,complex,pooled units,22,215,22679,246,3.1413,2.2092,38.7693,10.8470,1.9241,
+sm01b-modules-m06-a1,1.0,complex 2-7 and 13,module mean,7,41,3584,49,3.5466,2.7459,41.6998,13.6435,1.1744,sensitivity row
+sm01b-modules-m06-a1,1.0,complex 2-7 and 13,pooled units,7,41,3584,49,3.3646,2.6421,41.4885,13.6719,1.2064,sensitivity row
+sm01b-modules-m06-a1,1.0,complex 15-29,module mean,15,174,19095,197,3.1150,2.1317,38.5732,10.0371,2.0515,sensitivity row
+sm01b-modules-m06-a1,1.0,complex 15-29,pooled units,15,174,19095,197,3.1043,2.1379,38.2589,10.3168,2.0591,sensitivity row
