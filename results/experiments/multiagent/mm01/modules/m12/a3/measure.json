@@ -1,0 +1,26 @@
+{
+  "label": "mm01-modules-m12-a3",
+  "code_sha": "a4a6eaa38a132cc44f5c6db91fac0c25ee0bcf07",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 37.8
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 220.7
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 16.5
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": "real API change"
+}

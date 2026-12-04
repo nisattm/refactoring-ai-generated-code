@@ -1,0 +1,499 @@
+diff --git a/lms/reports/__init__.py b/lms/reports/__init__.py
+index b7f4789..b6c5950 100644
+--- a/lms/reports/__init__.py
++++ b/lms/reports/__init__.py
+@@ -1 +1,5 @@
+-"""Module placeholder; implemented in a later step."""
++"""Module 10: reports (section 16).
++
++Most borrowed books, overdue loans with accrued late fees, the monthly summary,
++the copy inventory per branch and status, and CSV rendering of report rows.
++"""
+diff --git a/lms/reports/csvutil.py b/lms/reports/csvutil.py
+new file mode 100644
+index 0000000..6f5c2a5
+--- /dev/null
++++ b/lms/reports/csvutil.py
+@@ -0,0 +1,27 @@
++"""CSV rendering shared by the report endpoints (LIB-IO-13, LIB-IO-14)."""
++
++from __future__ import annotations
++
++import csv
++import io
++from collections.abc import Iterable, Sequence
++from typing import Any
++
++
++def csv_value(value: Any) -> Any:
++    """Convert one cell: null becomes an empty field, booleans become ``true``/``false``."""
++    if value is None:
++        return ""
++    if isinstance(value, bool):
++        return "true" if value else "false"
++    return value
++
++
++def to_csv(columns: Sequence[str], rows: Iterable[dict[str, Any]]) -> str:
++    """LIB-IO-13, LIB-IO-14: header row, ``\\r\\n`` line ends, RFC 4180 quoting, null as an empty field."""
++    out = io.StringIO(newline="")
++    writer = csv.writer(out)
++    writer.writerow(columns)
++    for row in rows:
++        writer.writerow([csv_value(row[c]) for c in columns])
++    return out.getvalue()
+diff --git a/lms/reports/schemas.py b/lms/reports/schemas.py
+index 4fb8cea..ea606ee 100644
+--- a/lms/reports/schemas.py
++++ b/lms/reports/schemas.py
+@@ -16,6 +16,8 @@ class MostBorrowedItemOut(BaseModel):
+ 
+ 
+ class MostBorrowedOut(BaseModel):
++    # ``from`` is a Python keyword, so the field is named ``from_`` and aliased to ``from`` in JSON.
++    # ``populate_by_name`` lets callers construct the model with ``from_=...`` as well as ``from=...``.
+     model_config = ConfigDict(populate_by_name=True)
+ 
+     from_: str = Field(serialization_alias="from", validation_alias="from")
+diff --git a/lms/reports/service.py b/lms/reports/service.py
+index e55df1a..65507a9 100644
+--- a/lms/reports/service.py
++++ b/lms/reports/service.py
+@@ -3,10 +3,8 @@
+ from __future__ import annotations
+ 
+ import calendar
+-import csv
+ import datetime
+-import io
+-from collections.abc import Container, Iterable, Sequence
++from collections.abc import Container, Iterable
+ from decimal import Decimal
+ from typing import Any
+ 
+@@ -24,6 +22,7 @@ from lms.fines.models import Fee, Payment, PaymentAllocation
+ from lms.fines.service import late_fee_amount
+ from lms.loans.models import Loan
+ from lms.members.models import Member
++from lms.reports.csvutil import to_csv
+ from lms.reports.schemas import (
+     InventoryItemOut,
+     MonthlySummaryOut,
+@@ -32,18 +31,81 @@ from lms.reports.schemas import (
+ )
+ from lms.reservations.models import Reservation
+ 
+-# Order of section 8.2.
+-STATUS_ORDER = ("available", "on_loan", "on_hold", "in_transfer", "damaged", "lost", "withdrawn", "at_partner", "on_reserve", "in_repair", "missing")
+-assert set(STATUS_ORDER) == set(ALLOWED_TRANSITIONS)
++__all__ = [
++    "STATUS_ORDER",
++    "inventory",
++    "month_range",
++    "monthly_summary",
++    "most_borrowed",
++    "overdue_items",
++    "overdue_total",
++    "to_csv",
++]
++
++# Status names used in the report queries.
++LOAN_OPEN = "open"
++LOAN_RETURNED = "returned"
++LOAN_LOST = "lost"
++RESERVATION_FULFILLED = "fulfilled"
++RESERVATION_EXPIRED = "expired"
++FEE_WAIVED = "waived"
++
++# Copy statuses in the order of section 8.2.
++STATUS_ORDER = (
++    "available",
++    "on_loan",
++    "on_hold",
++    "in_transfer",
++    "damaged",
++    "lost",
++    "withdrawn",
++    "at_partner",
++    "on_reserve",
++    "in_repair",
++    "missing",
++)
++if set(STATUS_ORDER) != set(ALLOWED_TRANSITIONS):
++    raise RuntimeError("STATUS_ORDER must list exactly the copy statuses defined by the catalog module")
++
++
++# --- Date ranges ----------------------------------------------------------------
+ 
+ 
+-def _bounds(first: datetime.date, last: datetime.date) -> tuple[datetime.datetime, datetime.datetime]:
++def _day_bounds(first: datetime.date, last: datetime.date) -> tuple[datetime.datetime, datetime.datetime]:
+     """Local date-times ``[start, end)`` covering the inclusive dates ``first`` to ``last``."""
+     start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
+     end = datetime.datetime.combine(last + datetime.timedelta(days=1), datetime.time.min, LOCAL_TZ)
+     return start, end
+ 
+ 
++def _month_bounds(year: int, month: int) -> tuple[datetime.date, datetime.date]:
++    """First and last date of the month."""
++    return datetime.date(year, month, 1), datetime.date(year, month, calendar.monthrange(year, month)[1])
++
++
++def month_range(year: int, month: int) -> tuple[datetime.date, datetime.date]:
++    return _month_bounds(year, month)
++
++
++def _date_in_range(column: sa.ColumnElement[Any], first: datetime.date, last: datetime.date) -> sa.ColumnElement[bool]:
++    """``first <= column <= last`` for a date column."""
++    return sa.and_(column >= first, column <= last)
++
++
++def _datetime_in_range(
++    column: sa.ColumnElement[Any], start: datetime.datetime, end: datetime.datetime
++) -> sa.ColumnElement[bool]:
++    """``start <= column < end`` for a date-time column."""
++    return sa.and_(column >= start, column < end)
++
++
++def _for_branch(stmt: sa.Select[Any], column: sa.ColumnElement[Any], branch_id: int | None) -> sa.Select[Any]:
++    """Restrict ``stmt`` to ``column == branch_id`` when a branch is given."""
++    if branch_id is None:
++        return stmt
++    return stmt.where(column == branch_id)
++
++
+ # --- LIB-REP-01 -----------------------------------------------------------------
+ 
+ 
+@@ -55,13 +117,12 @@ def most_borrowed(
+         sa.select(Book.id, Book.title, Book.isbn, loan_count.label("loan_count"))
+         .join(Copy, Copy.book_id == Book.id)
+         .join(Loan, Loan.copy_id == Copy.id)
+-        .where(Loan.loan_date >= first, Loan.loan_date <= last)
++        .where(_date_in_range(Loan.loan_date, first, last))
+         .group_by(Book.id)
+         .order_by(loan_count.desc(), Book.title_key, Book.id)
+         .limit(limit)
+     )
+-    if branch_id is not None:
+-        stmt = stmt.where(Loan.branch_id == branch_id)
++    stmt = _for_branch(stmt, Loan.branch_id, branch_id)
+     return [
+         MostBorrowedItemOut(rank=rank, book_id=book_id, title=title, isbn=isbn, loan_count=count)
+         for rank, (book_id, title, isbn, count) in enumerate(db.execute(stmt), start=1)
+@@ -72,12 +133,28 @@ def most_borrowed(
+ 
+ 
+ def _overdue_where(today: datetime.date, branch_id: int | None) -> list[sa.ColumnElement[bool]]:
+-    conditions = [Loan.status == "open", Loan.due_date < today]
++    conditions = [Loan.status == LOAN_OPEN, Loan.due_date < today]
+     if branch_id is not None:
+         conditions.append(Loan.branch_id == branch_id)
+     return conditions
+ 
+ 
++def _late_days(
++    due_date: datetime.date,
++    today: datetime.date,
++    holidays: Container[datetime.date],
++    cache: dict[datetime.date, int],
++) -> int:
++    """Working days between ``due_date`` and ``today``, memoized per due date in ``cache``."""
++    if due_date not in cache:
++        cache[due_date] = working_days_between(due_date, today, holidays)
++    return cache[due_date]
++
++
++def _accrued_fee(late_days: int, daily_fee: Decimal) -> Decimal:
++    return late_fee_amount(late_days, daily_fee)
++
++
+ def overdue_total(
+     db: Session, today: datetime.date, holidays: Container[datetime.date], branch_id: int | None
+ ) -> tuple[int, Decimal]:
+@@ -87,22 +164,17 @@ def overdue_total(
+         .where(*_overdue_where(today, branch_id))
+         .group_by(Loan.due_date, Loan.daily_fee)
+     )
++    cache: dict[datetime.date, int] = {}
+     count = 0
+     total = ZERO
+     for due_date, daily_fee, n in groups:
+         count += n
+-        total += n * late_fee_amount(working_days_between(due_date, today, holidays), daily_fee)
++        total += n * _accrued_fee(_late_days(due_date, today, holidays, cache), daily_fee)
+     return count, total
+ 
+ 
+-def overdue_items(
+-    db: Session,
+-    today: datetime.date,
+-    holidays: Container[datetime.date],
+-    branch_id: int | None,
+-    page: PageParams | None,
+-) -> list[OverdueItemOut]:
+-    """Overdue loans ordered by due date, then loan id; all of them when ``page`` is ``None``."""
++def _overdue_stmt(today: datetime.date, branch_id: int | None, page: PageParams | None) -> sa.Select[Any]:
++    """Overdue loans with member, book and copy barcode, ordered by due date, then loan id."""
+     stmt = (
+         sa.select(Loan, Member, Book, Copy.barcode)
+         .join(Member, Member.id == Loan.member_id)
+@@ -113,34 +185,40 @@ def overdue_items(
+     )
+     if page is not None:
+         stmt = stmt.limit(page.page_size).offset(page.offset)
+-    late_days_cache: dict[datetime.date, int] = {}
+-    items = []
+-    for loan, member, book, barcode in db.execute(stmt):
+-        if loan.due_date not in late_days_cache:
+-            late_days_cache[loan.due_date] = working_days_between(loan.due_date, today, holidays)
+-        late_days = late_days_cache[loan.due_date]
+-        items.append(
+-            OverdueItemOut(
+-                loan_id=loan.id,
+-                member_id=member.id,
+-                member_no=member.member_no,
+-                member_name=member.full_name,
+-                book_id=book.id,
+-                title=book.title,
+-                copy_barcode=barcode,
+-                due_date=loan.due_date.isoformat(),
+-                late_days=late_days,
+-                accrued_late_fee=format_amount(late_fee_amount(late_days, loan.daily_fee)),
+-            )
+-        )
+-    return items
++    return stmt
++
++
++def _overdue_row_out(loan: Loan, member: Member, book: Book, barcode: str, late_days: int) -> OverdueItemOut:
++    return OverdueItemOut(
++        loan_id=loan.id,
++        member_id=member.id,
++        member_no=member.member_no,
++        member_name=member.full_name,
++        book_id=book.id,
++        title=book.title,
++        copy_barcode=barcode,
++        due_date=loan.due_date.isoformat(),
++        late_days=late_days,
++        accrued_late_fee=format_amount(_accrued_fee(late_days, loan.daily_fee)),
++    )
+ 
+ 
+-# --- LIB-REP-03 -----------------------------------------------------------------
++def overdue_items(
++    db: Session,
++    today: datetime.date,
++    holidays: Container[datetime.date],
++    branch_id: int | None,
++    page: PageParams | None,
++) -> list[OverdueItemOut]:
++    """Overdue loans ordered by due date, then loan id; all of them when ``page`` is ``None``."""
++    cache: dict[datetime.date, int] = {}
++    return [
++        _overdue_row_out(loan, member, book, barcode, _late_days(loan.due_date, today, holidays, cache))
++        for loan, member, book, barcode in db.execute(_overdue_stmt(today, branch_id, page))
++    ]
+ 
+ 
+-def month_range(year: int, month: int) -> tuple[datetime.date, datetime.date]:
+-    return datetime.date(year, month, 1), datetime.date(year, month, calendar.monthrange(year, month)[1])
++# --- LIB-REP-03 -----------------------------------------------------------------
+ 
+ 
+ def _count(db: Session, stmt: sa.Select[Any]) -> int:
+@@ -151,108 +229,120 @@ def _sum(values: Iterable[Decimal]) -> Decimal:
+     return sum(values, ZERO)
+ 
+ 
+-def monthly_summary(db: Session, year: int, month: int, branch_id: int | None) -> MonthlySummaryOut:
+-    first, last = month_range(year, month)
+-    start, end = _bounds(first, last)
++def _member_counts(db: Session, first: datetime.date, last: datetime.date, branch_id: int | None) -> dict[str, int]:
++    members = sa.select(Member.id).where(_date_in_range(Member.membership_start, first, last))
++    members = _for_branch(members, Member.home_branch_id, branch_id)
++    return {"new_members": _count(db, members)}
+ 
+-    def in_month(column: sa.ColumnElement[Any]) -> sa.ColumnElement[bool]:
+-        return sa.and_(column >= first, column <= last)
+ 
+-    def at_in_month(column: sa.ColumnElement[Any]) -> sa.ColumnElement[bool]:
+-        return sa.and_(column >= start, column < end)
+-
+-    # Members
+-    members = sa.select(Member.id).where(in_month(Member.membership_start))
+-    if branch_id is not None:
+-        members = members.where(Member.home_branch_id == branch_id)
+-
+-    # Loans
+-    created = sa.select(Loan.id).where(in_month(Loan.loan_date))
+-    returned = sa.select(Loan.id).where(Loan.status == "returned", in_month(Loan.returned_on))
++def _loan_counts(
++    db: Session,
++    first: datetime.date,
++    last: datetime.date,
++    start: datetime.datetime,
++    end: datetime.datetime,
++    branch_id: int | None,
++) -> dict[str, int]:
++    created = sa.select(Loan.id).where(_date_in_range(Loan.loan_date, first, last))
++    returned = sa.select(Loan.id).where(Loan.status == LOAN_RETURNED, _date_in_range(Loan.returned_on, first, last))
+     lost = (
+         sa.select(Loan.id)
+         .join(AuditEntry, sa.and_(AuditEntry.entity_type == "loan", AuditEntry.entity_id == Loan.id))
+-        .where(Loan.status == "lost", AuditEntry.event == "loan_lost", at_in_month(AuditEntry.at))
++        .where(
++            Loan.status == LOAN_LOST,
++            AuditEntry.event == "loan_lost",
++            _datetime_in_range(AuditEntry.at, start, end),
++        )
+     )
+-    if branch_id is not None:
+-        created = created.where(Loan.branch_id == branch_id)
+-        returned = returned.where(Loan.return_branch_id == branch_id)
+-        lost = lost.where(Loan.branch_id == branch_id)
+-
+-    # Reservations
+-    res_created = sa.select(Reservation.id).where(at_in_month(Reservation.created_at))
+-    res_fulfilled = sa.select(Reservation.id).where(
+-        Reservation.status == "fulfilled", at_in_month(Reservation.closed_at)
++    return {
++        "loans_created": _count(db, _for_branch(created, Loan.branch_id, branch_id)),
++        "loans_returned": _count(db, _for_branch(returned, Loan.return_branch_id, branch_id)),
++        "loans_lost": _count(db, _for_branch(lost, Loan.branch_id, branch_id)),
++    }
++
++
++def _reservation_counts(
++    db: Session, start: datetime.datetime, end: datetime.datetime, branch_id: int | None
++) -> dict[str, int]:
++    created = sa.select(Reservation.id).where(_datetime_in_range(Reservation.created_at, start, end))
++    fulfilled = sa.select(Reservation.id).where(
++        Reservation.status == RESERVATION_FULFILLED, _datetime_in_range(Reservation.closed_at, start, end)
+     )
+-    res_expired = sa.select(Reservation.id).where(Reservation.status == "expired", at_in_month(Reservation.closed_at))
+-    if branch_id is not None:
+-        res_created = res_created.where(Reservation.pickup_branch_id == branch_id)
+-        res_fulfilled = res_fulfilled.where(Reservation.pickup_branch_id == branch_id)
+-        res_expired = res_expired.where(Reservation.pickup_branch_id == branch_id)
++    expired = sa.select(Reservation.id).where(
++        Reservation.status == RESERVATION_EXPIRED, _datetime_in_range(Reservation.closed_at, start, end)
++    )
++    return {
++        "reservations_created": _count(db, _for_branch(created, Reservation.pickup_branch_id, branch_id)),
++        "reservations_fulfilled": _count(db, _for_branch(fulfilled, Reservation.pickup_branch_id, branch_id)),
++        "reservations_expired": _count(db, _for_branch(expired, Reservation.pickup_branch_id, branch_id)),
++    }
+ 
+-    # Amounts. With a branch, the branch of the related loan counts and fees without a loan are excluded.
+-    fees = sa.select(Fee.amount).where(in_month(Fee.created_on))
+-    waived = sa.select(Fee.amount, Fee.paid_amount).where(Fee.status == "waived", at_in_month(Fee.waived_at))
++
++def _money_totals(
++    db: Session,
++    first: datetime.date,
++    last: datetime.date,
++    start: datetime.datetime,
++    end: datetime.datetime,
++    branch_id: int | None,
++) -> dict[str, str]:
++    """Fees created, payments received and fees waived.
++
++    With a branch, the branch of the related loan counts and fees without a loan are excluded.
++    """
++    fees = sa.select(Fee.amount).where(_date_in_range(Fee.created_on, first, last))
++    waived = sa.select(Fee.amount, Fee.paid_amount).where(
++        Fee.status == FEE_WAIVED, _datetime_in_range(Fee.waived_at, start, end)
++    )
+     if branch_id is None:
+-        payments = sa.select(Payment.amount).where(at_in_month(Payment.paid_at))
++        payments = sa.select(Payment.amount).where(_datetime_in_range(Payment.paid_at, start, end))
+     else:
+-        fees = fees.join(Loan, Loan.id == Fee.loan_id).where(Loan.branch_id == branch_id)
+-        waived = waived.join(Loan, Loan.id == Fee.loan_id).where(Loan.branch_id == branch_id)
++        fees = fees.join(Loan, Loan.id == Fee.loan_id)
++        waived = waived.join(Loan, Loan.id == Fee.loan_id)
+         payments = (
+             sa.select(PaymentAllocation.amount)
+             .join(Payment, Payment.id == PaymentAllocation.payment_id)
+             .join(Fee, Fee.id == PaymentAllocation.fee_id)
+             .join(Loan, Loan.id == Fee.loan_id)
+-            .where(Loan.branch_id == branch_id, at_in_month(Payment.paid_at))
++            .where(_datetime_in_range(Payment.paid_at, start, end))
+         )
++        fees = _for_branch(fees, Loan.branch_id, branch_id)
++        waived = _for_branch(waived, Loan.branch_id, branch_id)
++        payments = _for_branch(payments, Loan.branch_id, branch_id)
++    return {
++        "fees_created": format_amount(_sum(db.scalars(fees))),
++        "payments_received": format_amount(_sum(db.scalars(payments))),
++        "fees_waived": format_amount(_sum(amount - paid for amount, paid in db.execute(waived))),
++    }
+ 
++
++def monthly_summary(db: Session, year: int, month: int, branch_id: int | None) -> MonthlySummaryOut:
++    first, last = _month_bounds(year, month)
++    start, end = _day_bounds(first, last)
+     return MonthlySummaryOut(
+         year=year,
+         month=month,
+         branch_id=branch_id,
+-        new_members=_count(db, members),
+-        loans_created=_count(db, created),
+-        loans_returned=_count(db, returned),
+-        loans_lost=_count(db, lost),
+-        reservations_created=_count(db, res_created),
+-        reservations_fulfilled=_count(db, res_fulfilled),
+-        reservations_expired=_count(db, res_expired),
+-        fees_created=format_amount(_sum(db.scalars(fees))),
+-        payments_received=format_amount(_sum(db.scalars(payments))),
+-        fees_waived=format_amount(_sum(amount - paid for amount, paid in db.execute(waived))),
++        **_member_counts(db, first, last, branch_id),
++        **_loan_counts(db, first, last, start, end, branch_id),
++        **_reservation_counts(db, start, end, branch_id),
++        **_money_totals(db, first, last, start, end, branch_id),
+     )
+ 
+ 
+ # --- LIB-REP-04 -----------------------------------------------------------------
+ 
+ 
++def _inventory_sort_key(row: tuple[int | None, str, int]) -> tuple[bool, int, int]:
++    """Order by branch id (copies without a branch last), then by the status order of section 8.2."""
++    branch_id, status, _ = row
++    return branch_id is None, branch_id or 0, STATUS_ORDER.index(status)
++
++
+ def inventory(db: Session, branch_id: int | None) -> list[InventoryItemOut]:
+     stmt = sa.select(Copy.current_branch_id, Copy.status, sa.func.count(Copy.id)).group_by(
+         Copy.current_branch_id, Copy.status
+     )
+-    if branch_id is not None:
+-        stmt = stmt.where(Copy.current_branch_id == branch_id)
+-    rows = [(b, s, n) for b, s, n in db.execute(stmt) if n > 0]
+-    rows.sort(key=lambda r: (r[0] is None, r[0] or 0, STATUS_ORDER.index(r[1])))
++    stmt = _for_branch(stmt, Copy.current_branch_id, branch_id)
++    rows = sorted(((b, s, n) for b, s, n in db.execute(stmt)), key=_inventory_sort_key)
+     return [InventoryItemOut(branch_id=b, status=s, copies=n) for b, s, n in rows]
+-
+-
+-# --- LIB-REP-05 -----------------------------------------------------------------
+-
+-
+-def to_csv(columns: Sequence[str], rows: Iterable[dict[str, Any]]) -> str:
+-    """LIB-IO-13, LIB-IO-14: header row, ``\\r\\n`` line ends, RFC 4180 quoting, null as an empty field."""
+-    out = io.StringIO(newline="")
+-    writer = csv.writer(out)
+-    writer.writerow(columns)
+-    for row in rows:
+-        writer.writerow([_csv_value(row[c]) for c in columns])
+-    return out.getvalue()
+-
+-
+-def _csv_value(value: Any) -> Any:
+-    if value is None:
+-        return ""
+-    if isinstance(value, bool):
+-        return "true" if value else "false"
+-    return value

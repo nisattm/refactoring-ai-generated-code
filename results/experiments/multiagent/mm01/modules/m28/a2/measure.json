@@ -1,0 +1,26 @@
+{
+  "label": "mm01-modules-m28-a2",
+  "code_sha": "bb62e6ce45b3c791ffb696b5c2f47a46bedda7cd",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 38.1
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 187.8
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 16.3
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": "real API change"
+}

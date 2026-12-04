@@ -1,0 +1,26 @@
+{
+  "label": "mm01-modules-m26-a2",
+  "code_sha": "c1908a150dc66b9753cd149132a44659ef823bf7",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 38.3
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 205.0
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 16.1
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": "real API change"
+}

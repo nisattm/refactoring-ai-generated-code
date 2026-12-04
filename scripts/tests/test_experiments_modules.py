@@ -759,3 +759,21 @@ def test_network_errors_are_told_apart(result, stderr, status):
     got, invalid = common.check_call({"init": None, "result": result}, stderr, None)
     assert got == status
     assert bool(invalid) == (status != "limit")      # outside module mode a network error still makes a run invalid
+
+
+SCHEMA_RULE = ("The REST API includes its OpenAPI schema, and that schema must stay exactly the same: the names of the "
+               "route functions and of the models, the types, defaults and constraints of the fields (also whether a "
+               "field accepts null), and the docstrings of models and routes, of which none may be added, changed or "
+               "removed. These names and docstrings appear in the schema; an alias does not keep a model's old name "
+               "there, and a model name used in two files also carries the path of its file. Make no change that would "
+               "alter the schema.")
+
+
+def test_single_and_iterative_module_prompts_state_the_schema_rule():
+    # 4 December (option b): the stopper keeps the OpenAPI schema exactly; all three approaches are told the same
+    single = (REPO / "experiments" / "prompts" / "single-module.md").read_text(encoding="utf-8")
+    assert single == (REPO / "experiments" / "prompts" / "iterative-module-round-1.md").read_text(encoding="utf-8")
+    assert single.count(SCHEMA_RULE) == 1
+    multi = REPO / "experiments" / "prompts" / "multiagent-module" / "refactoring.md"
+    if SCHEMA_RULE[:60] in multi.read_text(encoding="utf-8"):       # once Nisa's change is in: the same words
+        assert SCHEMA_RULE in multi.read_text(encoding="utf-8")
