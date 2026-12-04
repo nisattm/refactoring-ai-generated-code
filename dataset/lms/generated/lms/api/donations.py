@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
-import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query, Request
+from fastapi import APIRouter, Query, Request
 
+from lms.api.common import (
+    MemberId,
+    PathId,
+    changed_fields,
+    is_member,
+    now_of,
+    optional_date,
+    own_member,
+    own_or_staff_guard,
+    reject_nulls,
+)
 from lms.auth.deps import AdminOnly, AnyUser, CurrentPrincipal, Principal, StaffOnly
-from lms.core.clock import local_now
 from lms.core.db import SessionDep
 from lms.core.errors import Forbidden, NotFound, ValidationFailed, reference_not_found
 from lms.core.pagination import Page, PageDep, paginate, paginate_sequence
-from lms.core.timeutil import parse_date
 from lms.donations import donors as donor_service
 from lms.donations import offers, receiving, review
 from lms.donations.models import Donation, Donor
@@ -40,35 +48,16 @@ from lms.members.service import get_member_or_404
 
 router = APIRouter(tags=["donations"])
 
-DonorId = Annotated[int, Path(ge=1)]
-DonationId = Annotated[int, Path(ge=1)]
-MemberId = Annotated[int, Path(ge=1)]
+DonorId = PathId
+DonationId = PathId
 
-
-def _optional_date(name: str, raw: str | None) -> datetime.date | None:
-    if raw is None:
-        return None
-    try:
-        return parse_date(raw.strip())
-    except ValueError:
-        raise ValidationFailed.single(name, "expected a valid date in the form YYYY-MM-DD") from None
-
-
-def _is_member(principal: Principal) -> bool:
-    return principal.user.role == "member"
-
-
-def _own_member(db: SessionDep, principal: Principal) -> Member:
-    """The member behind a ``member`` user."""
-    member = db.get(Member, principal.user.member_id) if principal.user.member_id is not None else None
-    if member is None:
-        raise Forbidden("The authenticated user has no member record")
-    return member
+# LIB-AUTH-25
+_own_or_staff = own_or_staff_guard("Only your own donations can be accessed")
 
 
 def _require_own(db: SessionDep, principal: Principal, donation: Donation, *, hide: bool) -> None:
     """LIB-AUTH-25; reading another member's donation is ``404`` (LIB-DON-13)."""
-    if _is_member(principal) and not offers.is_own(db, donation, principal.user.member_id):
+    if is_member(principal) and not offers.is_own(db, donation, principal.user.member_id):
         if hide:
             raise NotFound(
                 f"Donation {donation.id} does not exist", details={"resource": "donation", "id": donation.id}
@@ -77,7 +66,7 @@ def _require_own(db: SessionDep, principal: Principal, donation: Donation, *, hi
 
 
 def _donor_out(db: SessionDep, request: Request, donor: Donor) -> DonorOut:
-    return donor_service.to_out(db, local_now(request.app.state.settings.clock), donor)
+    return donor_service.to_out(db, now_of(request), donor)
 
 
 # --- donors ---------------------------------------------------------------------------------
@@ -85,7 +74,7 @@ def _donor_out(db: SessionDep, request: Request, donor: Donor) -> DonorOut:
 
 @router.post("/donors", response_model=DonorOut, status_code=201)
 def create_donor(body: DonorCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> DonorOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     donor = donor_service.create_donor(db, now, staff.user, body.model_dump())
     return donor_service.to_out(db, now, donor)
 
@@ -101,7 +90,7 @@ def list_donors(
     is_active: Annotated[bool | None, Query()] = None,
     level: Annotated[Level | None, Query()] = None,
 ) -> Page[DonorOut]:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     donors = donor_service.list_donors(db, now, q=q, kind=kind, is_active=is_active, level=level)
     return paginate_sequence(donors, page)
 
@@ -113,18 +102,16 @@ def get_donor(donor_id: DonorId, request: Request, db: SessionDep, _: StaffOnly)
 
 @router.patch("/donors/{donor_id}", response_model=DonorOut)
 def update_donor(donor_id: DonorId, body: DonorPatchIn, request: Request, db: SessionDep, staff: StaffOnly) -> DonorOut:
-    now = local_now(request.app.state.settings.clock)
-    fields = {name: getattr(body, name) for name in body.model_fields_set}
-    nulls = [name for name in ("name", "anonymous", "is_active") if name in fields and fields[name] is None]
-    if nulls:
-        raise ValidationFailed([{"field": name, "problem": "value must not be null"} for name in nulls])
+    now = now_of(request)
+    fields = changed_fields(body)
+    reject_nulls(fields, ("name", "anonymous", "is_active"))
     donor = donor_service.get_donor_or_404(db, donor_id)
     return donor_service.to_out(db, now, donor_service.update_donor(db, now, staff.user, donor, fields))
 
 
 @router.post("/donors/{donor_id}/merge", response_model=DonorOut)
 def merge_donor(donor_id: DonorId, body: MergeIn, request: Request, db: SessionDep, admin: AdminOnly) -> DonorOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     if body.into_donor_id == donor_id:
         raise ValidationFailed.single("into_donor_id", "a donor cannot be merged into itself")
     donor = donor_service.get_donor_or_404(db, donor_id)
@@ -144,7 +131,7 @@ def donor_wall(
     request: Request, db: SessionDep, _: AnyUser, year: Annotated[int | None, Query(ge=2000, le=2100)] = None
 ) -> WallOut:
     if year is None:
-        year = local_now(request.app.state.settings.clock).year
+        year = now_of(request).year
     return donor_service.wall(db, year)
 
 
@@ -153,12 +140,12 @@ def donor_wall(
 
 @router.post("/donations", response_model=DonationOut, status_code=201)
 def offer_donation(body: DonationCreateIn, request: Request, db: SessionDep, principal: CurrentPrincipal) -> DonationOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     member: Member | None = None
-    if _is_member(principal):
+    if is_member(principal):
         if body.donor_id is not None:
             raise ValidationFailed.single("donor_id", "members offer for themselves and must not send donor_id")
-        member = _own_member(db, principal)
+        member = own_member(db, principal)
     elif body.donor_id is None:
         raise ValidationFailed.single("donor_id", "donor_id is required for librarians and admins")
     donation = offers.offer(
@@ -189,15 +176,15 @@ def list_donations(
         status=status,
         donor_id=donor_id,
         branch_id=branch_id,
-        first=_optional_date("from", first),
-        last=_optional_date("to", to),
+        first=optional_date("from", first),
+        last=optional_date("to", to),
     )
     return paginate(db, stmt, page, lambda d: offers.to_out(db, d))
 
 
 @router.post("/donations/process", response_model=ProcessOut)
 def process_donations(request: Request, db: SessionDep, staff: StaffOnly) -> ProcessOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     return ProcessOut(expired=receiving.process(db, now, staff.user))
 
 
@@ -213,8 +200,7 @@ def list_member_donations(
     member_id: MemberId, db: SessionDep, principal: CurrentPrincipal, page: PageDep
 ) -> Page[DonationOut]:
     member = get_member_or_404(db, member_id)
-    if _is_member(principal) and principal.user.member_id != member.id:
-        raise Forbidden("Only your own donations can be accessed")
+    _own_or_staff(principal, member.id)
     return paginate(db, offers.list_stmt(member_id=member.id), page, lambda d: offers.to_out(db, d))
 
 
@@ -222,11 +208,9 @@ def list_member_donations(
 def update_donation(
     donation_id: DonationId, body: DonationPatchIn, request: Request, db: SessionDep, principal: CurrentPrincipal
 ) -> DonationOut:
-    now = local_now(request.app.state.settings.clock)
-    fields = {name: getattr(body, name) for name in body.model_fields_set}
-    nulls = [name for name, value in fields.items() if value is None]
-    if nulls:
-        raise ValidationFailed([{"field": name, "problem": "value must not be null"} for name in nulls])
+    now = now_of(request)
+    fields = changed_fields(body)
+    reject_nulls(fields)
     donation = offers.get_donation_or_404(db, donation_id)
     _require_own(db, principal, donation, hide=False)
     return offers.to_out(db, offers.update_offer(db, now, principal.user, donation, fields))
@@ -236,10 +220,10 @@ def update_donation(
 def cancel_donation(
     donation_id: DonationId, request: Request, db: SessionDep, principal: CurrentPrincipal
 ) -> DonationOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     donation = offers.get_donation_or_404(db, donation_id)
     _require_own(db, principal, donation, hide=False)
-    cancelled = offers.cancel(db, now, principal.user, donation, by_member=_is_member(principal))
+    cancelled = offers.cancel(db, now, principal.user, donation, by_member=is_member(principal))
     return offers.to_out(db, cancelled)
 
 
@@ -248,7 +232,7 @@ def cancel_donation(
 
 @router.get("/donations/{donation_id}/suggestions", response_model=SuggestionsOut)
 def donation_suggestions(donation_id: DonationId, request: Request, db: SessionDep, _: StaffOnly) -> SuggestionsOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     return review.suggestions(db, now, offers.get_donation_or_404(db, donation_id))
 
 
@@ -256,7 +240,7 @@ def donation_suggestions(donation_id: DonationId, request: Request, db: SessionD
 def review_donation(
     donation_id: DonationId, body: ReviewIn, request: Request, db: SessionDep, staff: StaffOnly
 ) -> DonationOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     donation = offers.get_donation_or_404(db, donation_id)
     return offers.to_out(db, review.review(db, now, staff.user, donation, body.items))
 
@@ -267,7 +251,7 @@ def receive_donation(
 ) -> DonationOut:
     settings = request.app.state.settings
     donation = offers.get_donation_or_404(db, donation_id)
-    received = receiving.receive(db, local_now(settings.clock), staff.user, settings.holidays, donation, body.items)
+    received = receiving.receive(db, now_of(request), staff.user, settings.holidays, donation, body.items)
     return offers.to_out(db, received)
 
 

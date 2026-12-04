@@ -76,6 +76,11 @@ class DigitalLoan(Base):
     status: Mapped[str] = mapped_column(sa.String(10), default="open", index=True)
     ended_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
 
+    @classmethod
+    def active_clause(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
+        """SQL form of :meth:`is_active`."""
+        return sa.and_(cls.status == "open", cls.due_at > now)
+
     def is_active(self, now: datetime.datetime) -> bool:
         """An ``open`` loan before its ``due_at`` (25.1)."""
         return self.status == "open" and now < self.due_at
@@ -105,6 +110,16 @@ class DigitalHold(Base):
     closed_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
     cancel_reason: Mapped[str | None] = mapped_column(sa.String(30), default=None)
 
+    @classmethod
+    def kept_clause(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
+        """SQL form of :meth:`is_kept`: a ``ready`` hold that has not lapsed."""
+        return sa.and_(cls.status == "ready", cls.ready_until >= now)
+
+    @classmethod
+    def live_clause(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
+        """A ``waiting`` hold or a hold that is kept."""
+        return sa.or_(cls.status == "waiting", cls.kept_clause(now))
+
     def is_lapsed(self, now: datetime.datetime) -> bool:
         """A ``ready`` hold past its ``ready_until`` (25.1)."""
         return self.status == "ready" and self.ready_until is not None and now > self.ready_until
@@ -123,6 +138,11 @@ class DigitalSession(Base):
     started_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
     expires_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
     closed_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
+
+    @classmethod
+    def open_clause(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
+        """SQL form of :meth:`is_open`."""
+        return sa.and_(cls.closed_at.is_(None), cls.expires_at > now)
 
     def is_open(self, now: datetime.datetime) -> bool:
         return self.closed_at is None and now < self.expires_at
