@@ -1,0 +1,26 @@
+{
+  "label": "mm01-modules-m18-a1",
+  "code_sha": "9ffc73bc57f5926c6de7877653b7e0549ae9f2cc",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 37.9
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 156.9
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 16.3
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": "real API change"
+}

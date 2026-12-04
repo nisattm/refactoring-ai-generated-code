@@ -1,0 +1,1766 @@
+diff --git a/lms/preservation/__init__.py b/lms/preservation/__init__.py
+index e69de29..5671c00 100644
+--- a/lms/preservation/__init__.py
++++ b/lms/preservation/__init__.py
+@@ -0,0 +1,8 @@
++"""Preservation of the library copies.
++
++Staff inspect the condition of copies, plan a yearly preservation budget for each branch, and request repair jobs
++(in-house or at a supplier) that are approved against that budget, sent, returned or lost. Jobs for a supplier are
++sent together in a shipment. The package also offers repair suggestions and reports on the preservation costs and on
++the recovery of damage fees. ``usage`` holds the light-weight hooks that other modules (catalog, reservations,
++purchasing) call to ask about open jobs and expected return dates.
++"""
+diff --git a/lms/preservation/budgets.py b/lms/preservation/budgets.py
+index cdde65c..a8dec46 100644
+--- a/lms/preservation/budgets.py
++++ b/lms/preservation/budgets.py
+@@ -1,4 +1,4 @@
+-"""Budgets, inspections and their effects (LIB-PRE-01 to LIB-PRE-07, LIB-PRE-31)."""
++"""Budgets, inspections and their effects."""
+ 
+ from __future__ import annotations
+ 
+@@ -12,31 +12,46 @@ from lms.audit.service import record
+ from lms.auth.models import User
+ from lms.branches.service import require_active_branch
+ from lms.catalog.models import Copy
++from lms.catalog.status import invalid_status
+ from lms.core.errors import Conflict
+ from lms.core.money import format_amount
+ from lms.core.timeutil import format_datetime
+ from lms.preservation import usage
++from lms.preservation.common import attributes
+ from lms.preservation.models import Budget, Inspection
++from lms.preservation.rules import UNINSPECTABLE_COPY_STATUSES
+ from lms.preservation.schemas import BudgetOut, InspectionOut
+ 
+ 
+ def budget_out(db: Session, budget: Budget) -> BudgetOut:
+-    """LIB-PRE-02."""
+     committed, spent = usage.budget_totals(db, budget.branch_id, budget.year)
+-    return BudgetOut(
+-        branch_id=budget.branch_id,
+-        year=budget.year,
+-        amount=format_amount(budget.amount),
+-        committed=format_amount(committed),
+-        spent=format_amount(spent),
+-        available=format_amount(budget.amount - committed - spent),
++    return BudgetOut.model_validate(
++        {
++            **attributes(budget, ("branch_id", "year")),
++            "amount": format_amount(budget.amount),
++            "committed": format_amount(committed),
++            "spent": format_amount(spent),
++            "available": format_amount(usage.budget_available(budget, committed, spent)),
++        }
+     )
+ 
+ 
++def _upsert_budget(db: Session, branch_id: int, year: int, amount: Decimal) -> tuple[Budget, Decimal | None]:
++    """Create the budget of the branch and year, or change its amount. Returns the budget and the old amount."""
++    budget = usage.budget_of(db, branch_id, year)
++    old_amount = budget.amount if budget is not None else None
++    if budget is None:
++        budget = Budget(branch_id=branch_id, year=year, amount=amount)
++        db.add(budget)
++    else:
++        budget.amount = amount
++    db.flush()
++    return budget, old_amount
++
++
+ def set_budget(
+     db: Session, now: datetime.datetime, actor: User, branch_id: int, year: int, amount: Decimal
+ ) -> Budget:
+-    """LIB-PRE-01, LIB-PRE-03, LIB-PRE-31."""
+     require_active_branch(db, "branch_id", branch_id)
+     committed, spent = usage.budget_totals(db, branch_id, year)
+     if amount < committed + spent:
+@@ -45,47 +60,58 @@ def set_budget(
+             code="BUDGET_BELOW_USED",
+             details={"used": format_amount(committed + spent)},
+         )
+-    budget = usage.budget_of(db, branch_id, year)
+-    old = format_amount(budget.amount) if budget is not None else None
+-    if budget is None:
+-        budget = Budget(branch_id=branch_id, year=year, amount=amount)
+-        db.add(budget)
+-    else:
+-        budget.amount = amount
+-    db.flush()
++    budget, old_amount = _upsert_budget(db, branch_id, year, amount)
++    _event(
++        db,
++        now,
++        actor,
++        "preservation_budget_set",
++        "preservation_budget",
++        budget.id,
++        {
++            "branch_id": branch_id,
++            "year": year,
++            "amount": format_amount(amount),
++            "old_amount": format_amount(old_amount) if old_amount is not None else None,
++        },
++    )
++    return budget
++
++
++def _event(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    event: str,
++    entity_type: str,
++    entity_id: int,
++    details: dict[str, object],
++) -> None:
+     record(
+         db,
+         at=now,
+-        event="preservation_budget_set",
++        event=event,
+         actor_user_id=actor.id,
+-        entity_type="preservation_budget",
+-        entity_id=budget.id,
+-        details={"branch_id": branch_id, "year": year, "amount": format_amount(amount), "old_amount": old},
++        entity_type=entity_type,
++        entity_id=entity_id,
++        details=details,
+     )
+-    return budget
+ 
+ 
+ def inspection_out(inspection: Inspection) -> InspectionOut:
+-    return InspectionOut(
+-        id=inspection.id,
+-        copy_id=inspection.copy_id,
+-        condition=inspection.condition,
+-        note=inspection.note,
+-        inspected_by=inspection.inspected_by,
+-        inspected_at=format_datetime(inspection.inspected_at),
++    return InspectionOut.model_validate(
++        {
++            **attributes(inspection, ("id", "copy_id", "condition", "note", "inspected_by")),
++            "inspected_at": format_datetime(inspection.inspected_at),
++        }
+     )
+ 
+ 
+ def inspect_copy(
+     db: Session, now: datetime.datetime, actor: User, copy: Copy, condition: str, note: str
+ ) -> Inspection:
+-    """LIB-PRE-04."""
+-    if copy.status in ("lost", "withdrawn"):
+-        raise Conflict(
+-            f"Copy {copy.id} has status {copy.status}: inspection is not allowed",
+-            code="INVALID_COPY_STATUS",
+-            details={"id": copy.id, "status": copy.status},
+-        )
++    if copy.status in UNINSPECTABLE_COPY_STATUSES:
++        raise invalid_status(copy, "inspection")
+     inspection = Inspection(
+         copy_id=copy.id, condition=condition, note=note, inspected_by=actor.id, inspected_at=now
+     )
+@@ -93,24 +119,21 @@ def inspect_copy(
+     old = copy.condition
+     copy.condition = condition
+     db.flush()
+-    record(
++    _event(
+         db,
+-        at=now,
+-        event="copy_inspected",
+-        actor_user_id=actor.id,
+-        entity_type="copy",
+-        entity_id=copy.id,
+-        details={"inspection_id": inspection.id, "condition": {"old": old, "new": condition}, "note": note},
++        now,
++        actor,
++        "copy_inspected",
++        "copy",
++        copy.id,
++        {"inspection_id": inspection.id, "condition": {"old": old, "new": condition}, "note": note},
+     )
+     return inspection
+ 
+ 
+ def inspections_stmt(copy_id: int) -> sa.Select[tuple[Inspection]]:
+-    """LIB-PRE-05."""
+     return (
+         sa.select(Inspection)
+         .where(Inspection.copy_id == copy_id)
+         .order_by(Inspection.inspected_at.desc(), Inspection.id.desc())
+     )
+-
+-
+diff --git a/lms/preservation/common.py b/lms/preservation/common.py
+new file mode 100644
+index 0000000..5ed4560
+--- /dev/null
++++ b/lms/preservation/common.py
+@@ -0,0 +1,47 @@
++"""Small helpers shared by the services of the preservation module."""
++
++from __future__ import annotations
++
++import datetime
++from collections.abc import Iterable
++from typing import Any
++
++import sqlalchemy as sa
++
++from lms.core.errors import Conflict, NotFound
++from lms.core.timeutil import format_datetime
++from lms.purchasing.models import Supplier
++
++
++def not_found(resource: str, label: str, resource_id: int) -> NotFound:
++    """The 404 for a missing ``resource`` (``label`` is the name used in the message)."""
++    return NotFound(f"{label} {resource_id} does not exist", details={"resource": resource, "id": resource_id})
++
++
++def supplier_inactive(supplier: Supplier) -> Conflict:
++    return Conflict(
++        f"Supplier {supplier.id} is inactive",
++        code="SUPPLIER_INACTIVE",
++        details={"field": "supplier_id", "id": supplier.id},
++    )
++
++
++def format_optional_date(value: datetime.date | None) -> str | None:
++    return value.isoformat() if value is not None else None
++
++
++def format_optional_datetime(value: datetime.datetime | None) -> str | None:
++    return format_datetime(value) if value is not None else None
++
++
++def attributes(obj: object, names: Iterable[str]) -> dict[str, Any]:
++    """The attributes ``names`` of ``obj`` as a dict, for fields that are copied unchanged into a response."""
++    return {name: getattr(obj, name) for name in names}
++
++
++def optional_filters(stmt: sa.Select[Any], pairs: Iterable[tuple[Any, Any]]) -> sa.Select[Any]:
++    """Add ``column == value`` to ``stmt`` for each ``(column, value)`` pair whose value is not ``None``."""
++    for column, value in pairs:
++        if value is not None:
++            stmt = stmt.where(column == value)
++    return stmt
+diff --git a/lms/preservation/jobs.py b/lms/preservation/jobs.py
+index cbaf753..cd50ada 100644
+--- a/lms/preservation/jobs.py
++++ b/lms/preservation/jobs.py
+@@ -1,37 +1,74 @@
+-"""Repair jobs (LIB-PRE-08 to LIB-PRE-18, LIB-PRE-21 to LIB-PRE-25)."""
++"""Repair jobs: request, change, approval, cancellation, sending, return, loss and the periodic processing."""
+ 
+ from __future__ import annotations
+ 
+ import datetime
+ from collections.abc import Container
+ from decimal import Decimal
+-from typing import Any
++from typing import Any, NamedTuple, TypeVar
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+ from lms.audit.service import changes, record
+ from lms.auth.models import User
+-from lms.branches.models import Branch
++from lms.branches.service import require_active_branch
+ from lms.catalog.models import Book, Copy
+ from lms.catalog.release import release_copy
+ from lms.catalog.status import invalid_status, set_status
+-from lms.core.errors import Conflict, Forbidden, NotFound, ValidationFailed
+-from lms.core.money import format_amount
++from lms.core.errors import Conflict, Forbidden, ValidationFailed
++from lms.core.money import ZERO, format_amount
+ from lms.core.timeutil import format_datetime
+-from lms.loans.models import Loan
+ from lms.preservation import rules, usage
+-from lms.preservation.models import RepairJob
+-from lms.preservation.schemas import JobOut, check_supplier_rule
++from lms.preservation.common import (
++    attributes,
++    format_optional_date,
++    format_optional_datetime,
++    not_found,
++    optional_filters,
++    supplier_inactive,
++)
++from lms.preservation.models import Budget, RepairJob
++from lms.preservation.rules import SENDABLE_COPY_STATUSES as SENDABLE_COPY_STATUSES
++from lms.preservation.schemas import JobOut
+ from lms.purchasing.models import Supplier
+ 
+-SENDABLE_COPY_STATUSES = ("damaged", "available")
++_Entity = TypeVar("_Entity")
++
++# The fields of a job that are copied unchanged into ``JobOut``.
++_PLAIN_JOB_FIELDS = (
++    "id",
++    "copy_id",
++    "branch_id",
++    "kind",
++    "provider",
++    "supplier_id",
++    "priority",
++    "status",
++    "outcome",
++    "loan_id",
++    "shipment_id",
++    "note",
++    "cost_note",
++    "cost_overrun",
++    "cancel_reason",
++)
++# The fields of a job that hold an amount of money, which is shown as a string in a change list.
++_MONEY_FIELDS = ("estimated_cost",)
++
++
++class ProcessResult(NamedTuple):
++    """The counts of the periodic processing."""
++
++    overdue: int
++    newly_overdue: int
++    expired_requests: int
+ 
+ 
+ def get_job_or_404(db: Session, job_id: int) -> RepairJob:
+     job = db.get(RepairJob, job_id)
+     if job is None:
+-        raise NotFound(f"Repair job {job_id} does not exist", details={"resource": "repair_job", "id": job_id})
++        raise not_found("repair_job", "Repair job", job_id)
+     return job
+ 
+ 
+@@ -43,80 +80,85 @@ def invalid_job_status(job: RepairJob, action: str) -> Conflict:
+     )
+ 
+ 
+-def _date(value: datetime.date | None) -> str | None:
+-    return value.isoformat() if value is not None else None
++def claim_amount(job: RepairJob, copy: Copy) -> str | None:
++    """The price of the copy that is claimed from the supplier when a supplier job is lost."""
++    if job.status == rules.STATUS_LOST and job.provider == rules.PROVIDER_SUPPLIER:
++        return format_amount(copy.price)
++    return None
+ 
+ 
+-def _datetime(value: datetime.datetime | None) -> str | None:
+-    return format_datetime(value) if value is not None else None
++def _copy_with_title(db: Session, copy_id: int) -> tuple[Copy, str]:
++    """The copy and the title of its book, in one query."""
++    copy, title = db.execute(
++        sa.select(Copy, Book.title).join(Book, Book.id == Copy.book_id, isouter=True).where(Copy.id == copy_id)
++    ).one()
++    return copy, title or ""
+ 
+ 
+ def job_out(db: Session, job: RepairJob, today: datetime.date) -> JobOut:
+-    copy = db.get(Copy, job.copy_id)
+-    assert copy is not None
+-    title = db.scalar(sa.select(Book.title).where(Book.id == copy.book_id)) or ""
+-    claim = format_amount(copy.price) if job.status == "lost" and job.provider == "supplier" else None
+-    return JobOut(
+-        id=job.id,
+-        copy_id=job.copy_id,
+-        barcode=copy.barcode,
+-        book_title=title,
+-        branch_id=job.branch_id,
+-        kind=job.kind,
+-        provider=job.provider,
+-        supplier_id=job.supplier_id,
+-        priority=job.priority,
+-        estimated_cost=format_amount(job.estimated_cost),
+-        actual_cost=format_amount(job.actual_cost) if job.actual_cost is not None else None,
+-        status=job.status,
+-        outcome=job.outcome,
+-        loan_id=job.loan_id,
+-        shipment_id=job.shipment_id,
+-        note=job.note,
+-        cost_note=job.cost_note,
+-        cost_overrun=job.cost_overrun,
+-        requested_at=format_datetime(job.requested_at),
+-        approved_at=_datetime(job.approved_at),
+-        sent_at=_datetime(job.sent_at),
+-        returned_at=_datetime(job.returned_at),
+-        due_back=_date(job.due_back),
+-        cancel_reason=job.cancel_reason,
+-        overdue_marked_at=_datetime(job.overdue_marked_at),
+-        is_overdue=job.is_overdue(today),
+-        claim_amount=claim,
++    copy, title = _copy_with_title(db, job.copy_id)
++    return JobOut.model_validate(
++        {
++            **attributes(job, _PLAIN_JOB_FIELDS),
++            "barcode": copy.barcode,
++            "book_title": title,
++            "estimated_cost": format_amount(job.estimated_cost),
++            "actual_cost": format_amount(job.actual_cost) if job.actual_cost is not None else None,
++            "requested_at": format_datetime(job.requested_at),
++            "approved_at": format_optional_datetime(job.approved_at),
++            "sent_at": format_optional_datetime(job.sent_at),
++            "returned_at": format_optional_datetime(job.returned_at),
++            "due_back": format_optional_date(job.due_back),
++            "overdue_marked_at": format_optional_datetime(job.overdue_marked_at),
++            "is_overdue": job.is_overdue(today),
++            "claim_amount": claim_amount(job, copy),
++        }
+     )
+ 
+ 
+-def _unknown(field: str, what: str, value: int) -> ValidationFailed:
+-    return ValidationFailed.single(field, f"{what} {value} does not exist")
++def _missing(field: str, what: str, value: int) -> dict[str, str]:
++    """The validation problem for a referenced entity that does not exist."""
++    return {"field": field, "problem": f"{what} {value} does not exist"}
+ 
+ 
+-def _require_supplier(db: Session, supplier_id: int | None) -> Supplier | None:
+-    if supplier_id is None:
++def _find(
++    db: Session, model: type[_Entity], field: str, what: str, value: int | None, problems: list[dict[str, str]]
++) -> _Entity | None:
++    """Load the entity ``value`` of ``model`` (``None`` for no value); add a problem if it does not exist."""
++    if value is None:
+         return None
+-    supplier = db.get(Supplier, supplier_id)
+-    if supplier is None:
+-        raise _unknown("supplier_id", "supplier", supplier_id)
++    entity = db.get(model, value)
++    if entity is None:
++        problems.append(_missing(field, what, value))
++    return entity
++
++
++def _require_supplier(db: Session, supplier_id: int | None) -> Supplier | None:
++    problems: list[dict[str, str]] = []
++    supplier = _find(db, Supplier, "supplier_id", "supplier", supplier_id, problems)
++    if problems:
++        raise ValidationFailed(problems)
+     return supplier
+ 
+ 
+ def _check_supplier_active(supplier: Supplier | None) -> None:
+     if supplier is not None and not supplier.is_active:
+-        raise Conflict(
+-            f"Supplier {supplier.id} is inactive",
+-            code="SUPPLIER_INACTIVE",
+-            details={"field": "supplier_id", "id": supplier.id},
+-        )
++        raise supplier_inactive(supplier)
++
++
++def _check_supplier_rule(provider: str, supplier_id: int | None) -> None:
++    """Apply ``rules.check_supplier_rule`` and report a broken rule as a validation problem."""
++    try:
++        rules.check_supplier_rule(provider, supplier_id)
++    except ValueError as exc:
++        raise ValidationFailed.single("supplier_id", str(exc)) from None
+ 
+ 
+ def _damage_loan_id(db: Session, copy: Copy) -> int | None:
+-    """LIB-PRE-11."""
+-    if copy.status != "damaged":
++    """The loan that damaged the copy, if the copy is damaged."""
++    if copy.status != rules.COPY_DAMAGED:
+         return None
+-    loan = db.scalars(sa.select(Loan).where(Loan.copy_id == copy.id).order_by(Loan.id.desc()).limit(1)).first()
+-    if loan is not None and loan.status == "returned" and loan.condition_on_return == "damaged":
+-        return loan.id
+-    return None
++    return usage.damage_loan_id(db, copy.id)
+ 
+ 
+ def _details(job: RepairJob) -> dict[str, Any]:
+@@ -158,45 +200,30 @@ def create_job(
+     estimated_cost: Decimal,
+     note: str,
+ ) -> RepairJob:
+-    """LIB-PRE-08, LIB-PRE-09, LIB-PRE-11."""
+     problems: list[dict[str, str]] = []
+-    copy = db.get(Copy, copy_id)
+-    if copy is None:
+-        problems.append({"field": "copy_id", "problem": f"copy {copy_id} does not exist"})
+-    supplier = db.get(Supplier, supplier_id) if supplier_id is not None else None
+-    if supplier_id is not None and supplier is None:
+-        problems.append({"field": "supplier_id", "problem": f"supplier {supplier_id} does not exist"})
+-    if problems:
++    copy = _find(db, Copy, "copy_id", "copy", copy_id, problems)
++    supplier = _find(db, Supplier, "supplier_id", "supplier", supplier_id, problems)
++    if copy is None or problems:
+         raise ValidationFailed(problems)
+-    assert copy is not None
+ 
+-    if copy.status not in SENDABLE_COPY_STATUSES:
++    if copy.status not in rules.SENDABLE_COPY_STATUSES:
+         raise invalid_status(copy, "a repair job")
+-    job_id = usage.open_job_id(db, copy.id)
+-    if job_id is not None:
+-        raise Conflict(
+-            f"Copy {copy.id} has an open repair job", code="COPY_HAS_REPAIR_JOB", details={"job_id": job_id}
+-        )
++    usage.require_no_open_job(db, copy.id)
+     _check_supplier_active(supplier)
+-    assert copy.current_branch_id is not None
+-    branch = db.get(Branch, copy.current_branch_id)
+-    assert branch is not None
+-    if not branch.is_active:
+-        raise Conflict(
+-            f"Branch {branch.code} is inactive",
+-            code="BRANCH_INACTIVE",
+-            details={"field": "copy_id", "id": branch.id},
+-        )
++    branch_id = copy.current_branch_id
++    if branch_id is None:  # a damaged or available copy is always at a branch
++        raise invalid_status(copy, "a repair job")
++    require_active_branch(db, "copy_id", branch_id)
+ 
+     job = RepairJob(
+         copy_id=copy.id,
+-        branch_id=copy.current_branch_id,
++        branch_id=branch_id,
+         kind=kind,
+         provider=provider,
+         supplier_id=supplier_id,
+         priority=priority,
+         estimated_cost=estimated_cost,
+-        status="requested",
++        status=rules.STATUS_REQUESTED,
+         loan_id=_damage_loan_id(db, copy),
+         note=note,
+         requested_at=now,
+@@ -207,36 +234,41 @@ def create_job(
+     return job
+ 
+ 
++def _format_diff(diff: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
++    """The change list of an update for the audit log, with amounts shown as strings."""
++    return {
++        field: {side: (format_amount(value) if field in _MONEY_FIELDS else value) for side, value in sides.items()}
++        for field, sides in diff.items()
++    }
++
++
+ def update_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob, fields: dict[str, Any]) -> RepairJob:
+-    """LIB-PRE-10."""
+     provider = fields.get("provider", job.provider)
+     supplier_id = fields["supplier_id"] if "supplier_id" in fields else job.supplier_id
+-    try:
+-        check_supplier_rule(provider, supplier_id)
+-    except ValueError as exc:
+-        raise ValidationFailed.single("supplier_id", str(exc)) from None
++    _check_supplier_rule(provider, supplier_id)
+     supplier = _require_supplier(db, supplier_id)
+-    if job.status != "requested":
++    if not job.is_requested:
+         raise invalid_job_status(job, "change")
+     _check_supplier_active(supplier)
+ 
+-    values = dict(fields)
+-    old = {k: getattr(job, k) for k in values}
+-    diff = changes(old, values)
+-    for name, value in values.items():
++    old = {name: getattr(job, name) for name in fields}
++    diff = changes(old, fields)
++    for name, value in fields.items():
+         setattr(job, name, value)
+-    shown = {
+-        k: {f: (format_amount(v) if k == "estimated_cost" else v) for f, v in d.items()} for k, d in diff.items()
+-    }
+-    _emit(db, now, actor, "repair_job_updated", job, changes=shown)
++    _emit(db, now, actor, "repair_job_updated", job, changes=_format_diff(diff))
+     return job
+ 
+ 
++def _budget_limit(budget: Budget, available: Decimal, priority: str) -> Decimal:
++    """What a job may cost at most: the available budget, and for an urgent job also a margin of the budget."""
++    margin = budget.amount * rules.URGENT_MARGIN if priority == rules.PRIORITY_URGENT else ZERO
++    return available + margin
++
++
+ def approve_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob) -> RepairJob:
+-    """LIB-PRE-12, LIB-PRE-13."""
+-    if job.estimated_cost > rules.APPROVAL_LIMIT and actor.role != "admin":
+-        raise Forbidden("Only an admin approves a job above 500.00")
+-    if job.status != "requested":
++    if job.estimated_cost > rules.APPROVAL_LIMIT and actor.role != rules.ROLE_ADMIN:
++        raise Forbidden(rules.APPROVAL_FORBIDDEN_MESSAGE)
++    if not job.is_requested:
+         raise invalid_job_status(job, "approval")
+     year = now.year
+     budget = usage.budget_of(db, job.branch_id, year)
+@@ -247,56 +279,79 @@ def approve_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob
+             details={"branch_id": job.branch_id, "year": year},
+         )
+     committed, spent = usage.budget_totals(db, job.branch_id, year)
+-    available = budget.amount - committed - spent
+-    limit = available + (budget.amount * rules.URGENT_MARGIN if job.priority == "urgent" else 0)
+-    if job.estimated_cost > limit:
++    available = usage.budget_available(budget, committed, spent)
++    if job.estimated_cost > _budget_limit(budget, available, job.priority):
+         raise Conflict(
+             "The estimated cost exceeds the available budget",
+             code="BUDGET_EXCEEDED",
+             details={"available": format_amount(available)},
+         )
+-    job.status = "approved"
++    job.status = rules.STATUS_APPROVED
+     job.approved_at = now
+     _emit(db, now, actor, "repair_job_approved", job, budget_year=year)
+     return job
+ 
+ 
+ def cancel_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob) -> RepairJob:
+-    """LIB-PRE-15."""
+-    if job.status not in ("requested", "approved"):
++    if not job.is_cancellable:
+         raise invalid_job_status(job, "cancellation")
+-    job.status = "cancelled"
+-    job.cancel_reason = "staff_request"
+-    _emit(db, now, actor, "repair_job_cancelled", job, cancel_reason="staff_request")
++    job.status = rules.STATUS_CANCELLED
++    job.cancel_reason = rules.CANCEL_STAFF
++    _emit(db, now, actor, "repair_job_cancelled", job, cancel_reason=rules.CANCEL_STAFF)
+     return job
+ 
+ 
+ def start_repair(db: Session, now: datetime.datetime, job: RepairJob, shipment_id: int | None = None) -> None:
+-    """The effects of LIB-PRE-16 on an ``approved`` job: it is sent and its copy goes to repair."""
+-    copy = db.get(Copy, job.copy_id)
+-    assert copy is not None
+-    if copy.status not in SENDABLE_COPY_STATUSES:
++    """The effects of sending an ``approved`` job: it is sent and its copy goes to repair."""
++    copy = db.get_one(Copy, job.copy_id)
++    if copy.status not in rules.SENDABLE_COPY_STATUSES:
+         raise invalid_status(copy, "repair")
+-    set_status(copy, "in_repair")
+-    job.status = "sent"
++    set_status(copy, rules.COPY_IN_REPAIR)
++    job.status = rules.STATUS_SENT
+     job.sent_at = now
+     job.shipment_id = shipment_id
+     job.due_back = rules.due_back_for(now.date(), job.kind, job.provider, job.priority)
+ 
+ 
+ def send_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob) -> RepairJob:
+-    """LIB-PRE-16."""
+-    if job.status != "approved":
++    if job.status != rules.STATUS_APPROVED:
+         raise invalid_job_status(job, "sending")
+-    if job.provider == "supplier":
++    if job.provider == rules.PROVIDER_SUPPLIER:
+         raise Conflict(
+             "A supplier job is sent in a shipment", code="SHIPMENT_REQUIRED", details={"id": job.id}
+         )
+     start_repair(db, now, job)
+-    _emit(db, now, actor, "repair_job_sent", job, due_back=_date(job.due_back))
++    _emit(db, now, actor, "repair_job_sent", job, due_back=format_optional_date(job.due_back))
+     return job
+ 
+ 
++def _apply_return(
++    job: RepairJob, now: datetime.datetime, outcome: str, actual_cost: Decimal, cost_note: str, overrun: bool
++) -> None:
++    job.status = rules.STATUS_RETURNED
++    job.returned_at = now
++    job.outcome = outcome
++    job.actual_cost = actual_cost
++    job.cost_note = cost_note
++    job.cost_overrun = overrun
++
++
++def _update_copy_after_return(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    holidays: Container[datetime.date],
++    copy: Copy,
++    outcome: str,
++) -> None:
++    """A repaired copy is in good condition and is released again; any other copy is damaged."""
++    if outcome == rules.OUTCOME_REPAIRED:
++        copy.condition = rules.CONDITION_GOOD
++        release_copy(db, copy, now, holidays, actor.id)
++    else:
++        set_status(copy, rules.COPY_DAMAGED)
++
++
+ def return_job(
+     db: Session,
+     now: datetime.datetime,
+@@ -308,20 +363,13 @@ def return_job(
+     actual_cost: Decimal,
+     cost_note: str,
+ ) -> RepairJob:
+-    """LIB-PRE-21, LIB-PRE-22."""
+     overrun = actual_cost > job.estimated_cost * rules.OVERRUN_FACTOR
+     if overrun and not cost_note:
+-        raise ValidationFailed.single("cost_note", "cost_note is required when the actual cost is over 120 % of the estimate")
+-    if job.status != "sent":
++        raise ValidationFailed.single("cost_note", rules.OVERRUN_NOTE_MESSAGE)
++    if job.status != rules.STATUS_SENT:
+         raise invalid_job_status(job, "return")
+-    copy = db.get(Copy, job.copy_id)
+-    assert copy is not None
+-    job.status = "returned"
+-    job.returned_at = now
+-    job.outcome = outcome
+-    job.actual_cost = actual_cost
+-    job.cost_note = cost_note
+-    job.cost_overrun = overrun
++    copy = db.get_one(Copy, job.copy_id)
++    _apply_return(job, now, outcome, actual_cost, cost_note, overrun)
+     _emit(
+         db,
+         now,
+@@ -332,31 +380,18 @@ def return_job(
+         actual_cost=format_amount(actual_cost),
+         cost_overrun=overrun,
+     )
+-    if outcome == "repaired":
+-        copy.condition = "good"
+-        release_copy(db, copy, now, holidays, actor.id)
+-    else:
+-        set_status(copy, "damaged")
++    _update_copy_after_return(db, now, actor, holidays, copy, outcome)
+     return job
+ 
+ 
+ def lose_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob) -> RepairJob:
+-    """LIB-PRE-23."""
+-    if job.status != "sent":
++    if job.status != rules.STATUS_SENT:
+         raise invalid_job_status(job, "loss")
+-    copy = db.get(Copy, job.copy_id)
+-    assert copy is not None
+-    job.status = "lost"
+-    set_status(copy, "lost")
++    copy = db.get_one(Copy, job.copy_id)
++    job.status = rules.STATUS_LOST
++    set_status(copy, rules.COPY_LOST)
+     copy.current_branch_id = None
+-    _emit(
+-        db,
+-        now,
+-        actor,
+-        "repair_job_lost",
+-        job,
+-        claim_amount=format_amount(copy.price) if job.provider == "supplier" else None,
+-    )
++    _emit(db, now, actor, "repair_job_lost", job, claim_amount=claim_amount(job, copy))
+     return job
+ 
+ 
+@@ -371,42 +406,54 @@ def job_list_stmt(
+     overdue: bool | None = None,
+     copy_id: int | None = None,
+ ) -> sa.Select[tuple[RepairJob]]:
+-    """LIB-PRE-24."""
+-    stmt = sa.select(RepairJob).order_by(RepairJob.id.desc())
+-    for column, value in (
+-        (RepairJob.status, status),
+-        (RepairJob.branch_id, branch_id),
+-        (RepairJob.provider, provider),
+-        (RepairJob.supplier_id, supplier_id),
+-        (RepairJob.kind, kind),
+-        (RepairJob.copy_id, copy_id),
+-    ):
+-        if value is not None:
+-            stmt = stmt.where(column == value)
++    stmt = optional_filters(
++        sa.select(RepairJob).order_by(RepairJob.id.desc()),
++        (
++            (RepairJob.status, status),
++            (RepairJob.branch_id, branch_id),
++            (RepairJob.provider, provider),
++            (RepairJob.supplier_id, supplier_id),
++            (RepairJob.kind, kind),
++            (RepairJob.copy_id, copy_id),
++        ),
++    )
+     if overdue is not None:
+-        is_overdue = sa.and_(RepairJob.status == "sent", RepairJob.due_back < today)
++        is_overdue = RepairJob.overdue_clause(today)
+         stmt = stmt.where(is_overdue if overdue else sa.not_(is_overdue))
+     return stmt
+ 
+ 
+-def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int, int]:
+-    """LIB-PRE-25: ``(overdue, newly_overdue, expired_requests)``."""
+-    today = now.date()
+-    overdue = db.scalars(
+-        sa.select(RepairJob).where(RepairJob.status == "sent", RepairJob.due_back < today).order_by(RepairJob.id)
+-    ).all()
++def _mark_overdue(
++    db: Session, now: datetime.datetime, today: datetime.date
++) -> tuple[list[RepairJob], list[RepairJob]]:
++    """Mark the jobs that became overdue. Returns all overdue jobs and the newly marked ones."""
++    overdue = list(db.scalars(sa.select(RepairJob).where(RepairJob.overdue_clause(today)).order_by(RepairJob.id)))
+     newly = [job for job in overdue if job.overdue_marked_at is None]
+     for job in newly:
+         job.overdue_marked_at = now
++    return overdue, newly
++
++
++def _expire_requests(db: Session, now: datetime.datetime) -> list[RepairJob]:
++    """Cancel the requests that were not approved in time. Returns the cancelled jobs."""
+     cutoff = now - datetime.timedelta(days=rules.REQUEST_EXPIRY_DAYS)
+-    stale = db.scalars(
+-        sa.select(RepairJob)
+-        .where(RepairJob.status == "requested", RepairJob.requested_at < cutoff)
+-        .order_by(RepairJob.id)
+-    ).all()
++    stale = list(
++        db.scalars(
++            sa.select(RepairJob)
++            .where(RepairJob.status == rules.STATUS_REQUESTED, RepairJob.requested_at < cutoff)
++            .order_by(RepairJob.id)
++        )
++    )
+     for job in stale:
+-        job.status = "cancelled"
+-        job.cancel_reason = "expired"
++        job.status = rules.STATUS_CANCELLED
++        job.cancel_reason = rules.CANCEL_EXPIRED
++    return stale
++
++
++def process(db: Session, now: datetime.datetime, actor: User) -> ProcessResult:
++    """Mark overdue jobs and cancel expired requests."""
++    overdue, newly = _mark_overdue(db, now, now.date())
++    stale = _expire_requests(db, now)
+     record(
+         db,
+         at=now,
+@@ -422,6 +469,4 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
+             "expired_job_ids": [j.id for j in stale],
+         },
+     )
+-    return len(overdue), len(newly), len(stale)
+-
+-
++    return ProcessResult(len(overdue), len(newly), len(stale))
+diff --git a/lms/preservation/models.py b/lms/preservation/models.py
+index 11465ed..d3a78d5 100644
+--- a/lms/preservation/models.py
++++ b/lms/preservation/models.py
+@@ -1,4 +1,4 @@
+-"""Inspection, budget, repair job and shipment models (section 31.1)."""
++"""Inspection, budget, repair job and shipment models."""
+ 
+ from __future__ import annotations
+ 
+@@ -11,8 +11,15 @@ from sqlalchemy.orm import Mapped, mapped_column
+ from lms.core.db import Base
+ from lms.core.money import MoneyType
+ from lms.core.timeutil import TZDateTime
++from lms.preservation.rules import (
++    CANCELLABLE_STATUSES,
++    OPEN_STATUSES,
++    PRIORITY_NORMAL,
++    STATUS_REQUESTED,
++    STATUS_SENT,
++)
+ 
+-OPEN_STATUSES = ("requested", "approved", "sent")
++__all__ = ["OPEN_STATUSES", "Budget", "Inspection", "RepairJob", "Shipment"]
+ 
+ 
+ class Inspection(Base):
+@@ -58,10 +65,10 @@ class RepairJob(Base):
+     kind: Mapped[str] = mapped_column(sa.String(15))
+     provider: Mapped[str] = mapped_column(sa.String(10))
+     supplier_id: Mapped[int | None] = mapped_column(sa.ForeignKey("suppliers.id"), index=True, default=None)
+-    priority: Mapped[str] = mapped_column(sa.String(10), default="normal")
++    priority: Mapped[str] = mapped_column(sa.String(10), default=PRIORITY_NORMAL)
+     estimated_cost: Mapped[Decimal] = mapped_column(MoneyType)
+     actual_cost: Mapped[Decimal | None] = mapped_column(MoneyType, default=None)
+-    status: Mapped[str] = mapped_column(sa.String(10), default="requested", index=True)
++    status: Mapped[str] = mapped_column(sa.String(10), default=STATUS_REQUESTED, index=True)
+     outcome: Mapped[str | None] = mapped_column(sa.String(15), default=None)
+     loan_id: Mapped[int | None] = mapped_column(sa.ForeignKey("loans.id"), default=None)
+     shipment_id: Mapped[int | None] = mapped_column(sa.ForeignKey("repair_shipments.id"), index=True, default=None)
+@@ -80,5 +87,18 @@ class RepairJob(Base):
+     def is_open(self) -> bool:
+         return self.status in OPEN_STATUSES
+ 
++    @property
++    def is_requested(self) -> bool:
++        return self.status == STATUS_REQUESTED
++
++    @property
++    def is_cancellable(self) -> bool:
++        return self.status in CANCELLABLE_STATUSES
++
+     def is_overdue(self, today: datetime.date) -> bool:
+-        return self.status == "sent" and self.due_back is not None and today > self.due_back
++        return self.status == STATUS_SENT and self.due_back is not None and today > self.due_back
++
++    @classmethod
++    def overdue_clause(cls, today: datetime.date) -> sa.ColumnElement[bool]:
++        """The SQL form of ``is_overdue``: sent and due back before ``today``."""
++        return sa.and_(cls.status == STATUS_SENT, cls.due_back < today)
+diff --git a/lms/preservation/reports.py b/lms/preservation/reports.py
+index a9386ef..ea83a96 100644
+--- a/lms/preservation/reports.py
++++ b/lms/preservation/reports.py
+@@ -1,4 +1,4 @@
+-"""Suggestions and reports of module 23 (LIB-PRE-26, LIB-PRE-37, LIB-PRE-38)."""
++"""Repair suggestions and the reports on preservation costs and damage recovery."""
+ 
+ from __future__ import annotations
+ 
+@@ -11,7 +11,6 @@ from sqlalchemy.orm import Session
+ 
+ from lms.branches.models import Branch
+ from lms.catalog.models import Copy
+-from lms.core.clock import LOCAL_TZ
+ from lms.core.money import ZERO, format_amount
+ from lms.fines.models import Fee
+ from lms.loans.models import Loan
+@@ -24,40 +23,79 @@ from lms.preservation.schemas import (
+     SuggestionOut,
+ )
+ 
++_AVERAGE_DAYS_QUANTUM = Decimal("0.1")  # the average duration is shown with one decimal place
++
++
++def _reason_for(status: str, condition: str, loan_count: int) -> str | None:
++    """Why a copy should be repaired, or ``None`` if it need not be."""
++    if status == rules.COPY_DAMAGED:
++        return "damaged"
++    if condition == rules.CONDITION_FRAGILE:
++        return "fragile"
++    if condition == rules.CONDITION_WORN and loan_count >= rules.WORN_LOANS:
++        return "worn_and_used"
++    return None
++
+ 
+ def suggestions(db: Session, branch_id: int) -> list[SuggestionOut]:
+-    """LIB-PRE-26."""
++    """The copies of the branch that should be repaired and have no open job."""
+     open_jobs = sa.select(RepairJob.copy_id).where(RepairJob.status.in_(OPEN_STATUSES))
+     loans = sa.select(sa.func.count()).select_from(Loan).where(Loan.copy_id == Copy.id).scalar_subquery()
+     copies = db.execute(
+         sa.select(Copy.id, Copy.barcode, Copy.status, Copy.condition, loans)
+-        .where(Copy.current_branch_id == branch_id, Copy.status.in_(("damaged", "available")), Copy.id.not_in(open_jobs))
++        .where(
++            Copy.current_branch_id == branch_id,
++            Copy.status.in_(rules.SENDABLE_COPY_STATUSES),
++            Copy.id.not_in(open_jobs),
++        )
+         .order_by(Copy.id)
+     )
+     items: list[SuggestionOut] = []
+     for copy_id, barcode, status, condition, loan_count in copies:
+-        if status == "damaged":
+-            reason = "damaged"
+-        elif condition == "fragile":
+-            reason = "fragile"
+-        elif condition == "worn" and loan_count >= rules.WORN_LOANS:
+-            reason = "worn_and_used"
+-        else:
+-            continue
+-        items.append(SuggestionOut(copy_id=copy_id, barcode=barcode, reason=reason))
++        reason = _reason_for(status, condition, loan_count)
++        if reason is not None:
++            items.append(SuggestionOut(copy_id=copy_id, barcode=barcode, reason=reason))
+     return items
+ 
+ 
+ def _average_days(jobs: list[RepairJob]) -> str | None:
+-    days = [(j.returned_at.date() - j.sent_at.date()).days for j in jobs if j.returned_at is not None and j.sent_at is not None]
++    days = [
++        (j.returned_at.date() - j.sent_at.date()).days
++        for j in jobs
++        if j.returned_at is not None and j.sent_at is not None
++    ]
+     if not days:
+         return None
+-    mean = (Decimal(sum(days)) / Decimal(len(days))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
++    mean = (Decimal(sum(days)) / Decimal(len(days))).quantize(_AVERAGE_DAYS_QUANTUM, rounding=ROUND_HALF_UP)
+     return format(mean, "f")
+ 
+ 
++def _branch_codes(db: Session, branch_ids: set[int]) -> dict[int, str]:
++    rows = db.execute(sa.select(Branch.id, Branch.code).where(Branch.id.in_(branch_ids)))
++    return {branch_id: code for branch_id, code in rows}
++
++
++def _row_for(
++    branch_id: int, budget: Budget | None, jobs: list[RepairJob], today: datetime.date
++) -> PreservationReportOut:
++    committed, spent = usage.committed_and_spent(jobs)
++    returned = [j for j in jobs if j.status == rules.STATUS_RETURNED]
++    return PreservationReportOut(
++        branch_id=branch_id,
++        budget=format_amount(budget.amount) if budget is not None else None,
++        committed=format_amount(committed),
++        spent=format_amount(spent),
++        jobs_returned=len(returned),
++        repaired=sum(1 for j in returned if j.outcome == rules.OUTCOME_REPAIRED),
++        unrepairable=sum(1 for j in returned if j.outcome == rules.OUTCOME_UNREPAIRABLE),
++        lost=sum(1 for j in jobs if j.status == rules.STATUS_LOST),
++        average_days=_average_days(returned),
++        overdue_now=sum(1 for j in jobs if j.is_overdue(today)),
++    )
++
++
+ def preservation_report(db: Session, today: datetime.date, year: int) -> list[PreservationReportOut]:
+-    """LIB-PRE-37: one row per branch with a budget or a job approved in ``year``, ordered by branch code."""
++    """One row per branch with a budget or a job approved in ``year``, ordered by branch code."""
+     budgets = {b.branch_id: b for b in db.scalars(sa.select(Budget).where(Budget.year == year))}
+     by_branch: dict[int, list[RepairJob]] = defaultdict(list)
+     for job in usage.jobs_of_budget_year(db, None, year):
+@@ -65,69 +103,55 @@ def preservation_report(db: Session, today: datetime.date, year: int) -> list[Pr
+     branch_ids = set(budgets) | set(by_branch)
+     if not branch_ids:
+         return []
+-    codes = {
+-        branch_id: code for branch_id, code in db.execute(sa.select(Branch.id, Branch.code).where(Branch.id.in_(branch_ids)))
+-    }
+-    rows: list[PreservationReportOut] = []
+-    for branch_id in sorted(branch_ids, key=lambda b: (codes[b], b)):
+-        jobs = by_branch.get(branch_id, [])
+-        committed, spent = usage.committed_and_spent(jobs)
+-        returned = [j for j in jobs if j.status == "returned"]
+-        budget = budgets.get(branch_id)
+-        rows.append(
+-            PreservationReportOut(
+-                branch_id=branch_id,
+-                budget=format_amount(budget.amount) if budget is not None else None,
+-                committed=format_amount(committed),
+-                spent=format_amount(spent),
+-                jobs_returned=len(returned),
+-                repaired=sum(1 for j in returned if j.outcome == "repaired"),
+-                unrepairable=sum(1 for j in returned if j.outcome == "unrepairable"),
+-                lost=sum(1 for j in jobs if j.status == "lost"),
+-                average_days=_average_days(returned),
+-                overdue_now=sum(1 for j in jobs if j.is_overdue(today)),
+-            )
+-        )
+-    return rows
++    codes = _branch_codes(db, branch_ids)
++    return [
++        _row_for(branch_id, budgets.get(branch_id), by_branch.get(branch_id, []), today)
++        for branch_id in sorted(branch_ids, key=lambda b: (codes[b], b))
++    ]
++
++
++def _damage_fees_by_loan(db: Session, loan_ids: set[int]) -> dict[int, Decimal]:
++    """The sum of the damage fees of each loan, in one query."""
++    stmt = (
++        sa.select(Fee.loan_id, sa.func.sum(Fee.amount))
++        .where(Fee.loan_id.in_(loan_ids), Fee.kind == rules.FEE_KIND_DAMAGE)
++        .group_by(Fee.loan_id)
++    )
++    return {loan_id: total for loan_id, total in db.execute(stmt)}
++
++
++def _recovery_row(job: RepairJob, member_id: int, damage_fee: Decimal) -> RecoveryOut:
++    actual = job.actual_cost if job.actual_cost is not None else ZERO
++    return RecoveryOut(
++        job_id=job.id,
++        copy_id=job.copy_id,
++        loan_id=job.loan_id,
++        member_id=member_id,
++        damage_fee=format_amount(damage_fee),
++        actual_cost=format_amount(actual),
++        difference=format_amount(damage_fee - actual),
++    )
+ 
+ 
+ def damage_recovery(
+     db: Session, first: datetime.date, last: datetime.date
+ ) -> tuple[list[RecoveryOut], RecoveryTotalsOut]:
+-    """LIB-PRE-38: the returned jobs with a damage loan and ``returned_at`` in the range."""
+-    start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
+-    end = datetime.datetime.combine(last + datetime.timedelta(days=1), datetime.time.min, LOCAL_TZ)
++    """The returned jobs with a damage loan and ``returned_at`` in the range, and the totals."""
++    start, end = rules.local_day_range(first, last)
+     rows = db.execute(
+         sa.select(RepairJob, Loan.member_id)
+         .join(Loan, Loan.id == RepairJob.loan_id)
+         .where(
+-            RepairJob.status == "returned",
++            RepairJob.status == rules.STATUS_RETURNED,
+             RepairJob.returned_at >= start,
+             RepairJob.returned_at < end,
+         )
+         .order_by(RepairJob.returned_at, RepairJob.id)
+     ).all()
+-    items: list[RecoveryOut] = []
+-    fees_total = ZERO
+-    costs_total = ZERO
+-    for job, member_id in rows:
+-        damage_fee = sum(
+-            db.scalars(sa.select(Fee.amount).where(Fee.loan_id == job.loan_id, Fee.kind == "damage_fee")), ZERO
+-        )
+-        actual = job.actual_cost if job.actual_cost is not None else ZERO
+-        fees_total += damage_fee
+-        costs_total += actual
+-        items.append(
+-            RecoveryOut(
+-                job_id=job.id,
+-                copy_id=job.copy_id,
+-                loan_id=job.loan_id,
+-                member_id=member_id,
+-                damage_fee=format_amount(damage_fee),
+-                actual_cost=format_amount(actual),
+-                difference=format_amount(damage_fee - actual),
+-            )
+-        )
++    fees = _damage_fees_by_loan(db, {job.loan_id for job, _ in rows}) if rows else {}
++    items = [_recovery_row(job, member_id, fees.get(job.loan_id, ZERO)) for job, member_id in rows]
++    fees_total = sum((fees.get(job.loan_id, ZERO) for job, _ in rows), ZERO)
++    costs_total = sum((job.actual_cost if job.actual_cost is not None else ZERO for job, _ in rows), ZERO)
+     totals = RecoveryTotalsOut(
+         damage_fees=format_amount(fees_total),
+         costs=format_amount(costs_total),
+diff --git a/lms/preservation/rules.py b/lms/preservation/rules.py
+index a9ef037..247b301 100644
+--- a/lms/preservation/rules.py
++++ b/lms/preservation/rules.py
+@@ -1,27 +1,134 @@
+-"""Constants and pure rules of module 23 (sections 31.5 and 31.6)."""
++"""Vocabulary, limits and pure business rules of the preservation module.
++
++The value sets (conditions, job kinds, providers, priorities, job statuses, outcomes) are declared once as
++``Literal`` types. The named constants below each of them are unpacked from the same declaration, so the request
++schemas and the services always use the same strings.
++"""
+ 
+ from __future__ import annotations
+ 
+ import datetime
+ from decimal import Decimal
++from typing import Literal, get_args
++
++from lms.core.clock import LOCAL_TZ
++from lms.core.money import ZERO
++
++# --- vocabulary -------------------------------------------------------------------------------
++
++Condition = Literal["good", "worn", "fragile"]
++CONDITION_GOOD, CONDITION_WORN, CONDITION_FRAGILE = get_args(Condition)
++
++JobKind = Literal["repair", "rebinding", "conservation"]
++
++Provider = Literal["in_house", "supplier"]
++PROVIDER_IN_HOUSE, PROVIDER_SUPPLIER = get_args(Provider)
++
++Priority = Literal["normal", "urgent"]
++PRIORITY_NORMAL, PRIORITY_URGENT = get_args(Priority)
++
++JobStatus = Literal["requested", "approved", "sent", "returned", "cancelled", "lost"]
++(
++    STATUS_REQUESTED,
++    STATUS_APPROVED,
++    STATUS_SENT,
++    STATUS_RETURNED,
++    STATUS_CANCELLED,
++    STATUS_LOST,
++) = get_args(JobStatus)
++
++Outcome = Literal["repaired", "unrepairable"]
++OUTCOME_REPAIRED, OUTCOME_UNREPAIRABLE = get_args(Outcome)
++
++# A job that is not finished: it still blocks its copy and counts against its supplier.
++OPEN_STATUSES = (STATUS_REQUESTED, STATUS_APPROVED, STATUS_SENT)
++# A job whose estimated cost is reserved in the budget.
++COMMITTED_STATUSES = (STATUS_APPROVED, STATUS_SENT)
++# A job that staff may still cancel.
++CANCELLABLE_STATUSES = (STATUS_REQUESTED, STATUS_APPROVED)
++
++CANCEL_STAFF = "staff_request"
++CANCEL_EXPIRED = "expired"
++
++# Statuses of a copy, owned by the catalog.
++COPY_AVAILABLE = "available"
++COPY_DAMAGED = "damaged"
++COPY_IN_REPAIR = "in_repair"
++COPY_LOST = "lost"
++COPY_WITHDRAWN = "withdrawn"
++# A copy in one of these statuses may be sent to repair.
++SENDABLE_COPY_STATUSES = (COPY_DAMAGED, COPY_AVAILABLE)
++# A copy in one of these statuses cannot be inspected any more.
++UNINSPECTABLE_COPY_STATUSES = (COPY_LOST, COPY_WITHDRAWN)
++
++# Values owned by other modules that the preservation rules rely on.
++LOAN_RETURNED = "returned"
++LOAN_RETURN_CONDITION_DAMAGED = "damaged"
++FEE_KIND_DAMAGE = "damage_fee"
++ROLE_ADMIN = "admin"
+ 
+-APPROVAL_LIMIT = Decimal("500.00")  # LIB-PRE-13: above this only an admin approves
+-URGENT_MARGIN = Decimal("0.10")  # LIB-PRE-12: share of the budget an urgent job may exceed
+-OVERRUN_FACTOR = Decimal("1.2")  # LIB-PRE-22
+-REQUEST_EXPIRY_DAYS = 60  # LIB-PRE-25
+-WORN_LOANS = 30  # LIB-PRE-26
++# --- limits ------------------------------------------------------------------------------------
++
++MIN_YEAR = 2000  # first budget year accepted in a URL
++MAX_YEAR = 2100  # last budget year accepted in a URL
++MAX_BUDGET = Decimal("1000000.00")  # largest yearly budget of a branch
++MAX_COST = Decimal("100000.00")  # largest estimated or actual cost of one job
++
++APPROVAL_LIMIT = Decimal("500.00")  # above this cost only an admin approves a job
++URGENT_MARGIN = Decimal("0.10")  # share of the budget that an urgent job may exceed
++OVERRUN_FACTOR = Decimal("1.2")  # an actual cost above this multiple of the estimate needs a cost note
++OVERRUN_PERCENT = int(OVERRUN_FACTOR * 100)
++REQUEST_EXPIRY_DAYS = 60  # a request that is not approved after this many days is cancelled
++WORN_LOANS = 30  # a worn copy with at least this many loans is suggested for repair
+ 
+ TURNAROUND_DAYS = {"repair": 7, "rebinding": 21, "conservation": 42}
+ SUPPLIER_EXTRA_DAYS = 7
++URGENT_DIVISOR = 2  # an urgent job takes half the time
++
++COST_RANGE_MESSAGE = f"the cost must be between {ZERO} and {MAX_COST}"
++BUDGET_RANGE_MESSAGE = f"amount must be between {ZERO} and {MAX_BUDGET}"
++APPROVAL_FORBIDDEN_MESSAGE = f"Only an admin approves a job above {APPROVAL_LIMIT}"
++OVERRUN_NOTE_MESSAGE = f"cost_note is required when the actual cost is over {OVERRUN_PERCENT} % of the estimate"
++
++
++# --- rules -------------------------------------------------------------------------------------
++
++
++def halve_rounding_up(days: int) -> int:
++    """``days`` divided by ``URGENT_DIVISOR``, rounded up to a whole day."""
++    return -(-days // URGENT_DIVISOR)
+ 
+ 
+ def turnaround_days(kind: str, provider: str, priority: str) -> int:
+-    """LIB-PRE-17."""
+-    days = TURNAROUND_DAYS[kind] + (SUPPLIER_EXTRA_DAYS if provider == "supplier" else 0)
+-    if priority == "urgent":
+-        days = (days + 1) // 2
++    """Days until a job is due back: by kind, longer for a supplier, halved for an urgent job."""
++    days = TURNAROUND_DAYS[kind] + (SUPPLIER_EXTRA_DAYS if provider == PROVIDER_SUPPLIER else 0)
++    if priority == PRIORITY_URGENT:
++        days = halve_rounding_up(days)
+     return days
+ 
+ 
+ def due_back_for(sent_on: datetime.date, kind: str, provider: str, priority: str) -> datetime.date:
+     return sent_on + datetime.timedelta(days=turnaround_days(kind, provider, priority))
++
++
++def check_supplier_rule(provider: str, supplier_id: int | None) -> None:
++    """``supplier_id`` is required for a ``supplier`` job and must be null for an ``in_house`` job."""
++    if provider == PROVIDER_SUPPLIER and supplier_id is None:
++        raise ValueError("supplier_id is required for a supplier job")
++    if provider == PROVIDER_IN_HOUSE and supplier_id is not None:
++        raise ValueError("supplier_id must be null for an in-house job")
++
++
++def local_day_range(first: datetime.date, last: datetime.date) -> tuple[datetime.datetime, datetime.datetime]:
++    """The local time range from the start of ``first`` up to (excluding) the start of the day after ``last``."""
++    start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
++    end = datetime.datetime.combine(last + datetime.timedelta(days=1), datetime.time.min, LOCAL_TZ)
++    return start, end
++
++
++def local_year_range(year: int) -> tuple[datetime.datetime, datetime.datetime]:
++    """The local time range from 1 January of ``year`` up to (excluding) 1 January of the next year."""
++    return (
++        datetime.datetime(year, 1, 1, tzinfo=LOCAL_TZ),
++        datetime.datetime(year + 1, 1, 1, tzinfo=LOCAL_TZ),
++    )
+diff --git a/lms/preservation/schemas.py b/lms/preservation/schemas.py
+index 6285997..1b09897 100644
+--- a/lms/preservation/schemas.py
++++ b/lms/preservation/schemas.py
+@@ -1,49 +1,58 @@
+-"""Request and response schemas of module 23 (section 31)."""
++"""Request and response schemas of the preservation module.
++
++The value sets (conditions, kinds, providers, priorities, statuses, outcomes) and the numeric limits live in
++``lms.preservation.rules``; they are re-exported here for the API layer."""
+ 
+ from __future__ import annotations
+ 
+ from decimal import Decimal
+-from typing import Annotated, Literal
++from typing import Annotated
+ 
+-from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
++from pydantic import AfterValidator, BaseModel, Field, StrictInt, field_validator, model_validator
+ 
+-from lms.core.money import Money
++from lms.core.money import ZERO, Money
+ from lms.core.schemas import RequestModel
+-
+-Condition = Literal["good", "worn", "fragile"]
+-JobKind = Literal["repair", "rebinding", "conservation"]
+-Provider = Literal["in_house", "supplier"]
+-Priority = Literal["normal", "urgent"]
+-JobStatus = Literal["requested", "approved", "sent", "returned", "cancelled", "lost"]
+-Outcome = Literal["repaired", "unrepairable"]
+-
+-MIN_YEAR = 2000
+-MAX_YEAR = 2100
+-MAX_BUDGET = Decimal("1000000.00")
+-MAX_COST = Decimal("100000.00")
+-ZERO = Decimal("0.00")
++from lms.preservation.rules import (
++    BUDGET_RANGE_MESSAGE,
++    COST_RANGE_MESSAGE,
++    MAX_BUDGET,
++    MAX_COST,
++    PRIORITY_NORMAL,
++    Condition,
++    JobKind,
++    Outcome,
++    Priority,
++    Provider,
++    check_supplier_rule,
++)
++from lms.preservation.rules import MAX_YEAR as MAX_YEAR
++from lms.preservation.rules import MIN_YEAR as MIN_YEAR
++from lms.preservation.rules import JobStatus as JobStatus
+ 
+ Note = Annotated[str, Field(max_length=500)]
+ 
+ 
+-def _cost(value: Decimal) -> Decimal:
++def _check_cost(value: Decimal) -> Decimal:
+     if not ZERO <= value <= MAX_COST:
+-        raise ValueError("the cost must be between 0.00 and 100000.00")
++        raise ValueError(COST_RANGE_MESSAGE)
++    return value
++
++
++def _check_budget(value: Decimal) -> Decimal:
++    if not ZERO <= value <= MAX_BUDGET:
++        raise ValueError(BUDGET_RANGE_MESSAGE)
+     return value
+ 
+ 
++CostValue = Annotated[Money, AfterValidator(_check_cost)]
++BudgetValue = Annotated[Money, AfterValidator(_check_budget)]
++
++
+ # --- budgets -------------------------------------------------------------------------------
+ 
+ 
+ class BudgetIn(RequestModel):
+-    amount: Money
+-
+-    @field_validator("amount")
+-    @classmethod
+-    def _amount(cls, value: Decimal) -> Decimal:
+-        if not ZERO <= value <= MAX_BUDGET:
+-            raise ValueError("amount must be between 0.00 and 1000000.00")
+-        return value
++    amount: BudgetValue
+ 
+ 
+ class BudgetOut(BaseModel):
+@@ -80,55 +89,36 @@ class JobCreateIn(RequestModel):
+     kind: JobKind
+     provider: Provider
+     supplier_id: StrictInt | None = None
+-    priority: Priority = "normal"
+-    estimated_cost: Money
++    priority: Priority = PRIORITY_NORMAL
++    estimated_cost: CostValue
+     note: Note = ""
+ 
+-    @field_validator("estimated_cost")
+-    @classmethod
+-    def _estimated(cls, value: Decimal) -> Decimal:
+-        return _cost(value)
+-
+     @model_validator(mode="after")
+     def _supplier(self) -> JobCreateIn:
+         check_supplier_rule(self.provider, self.supplier_id)
+         return self
+ 
+ 
+-def check_supplier_rule(provider: str, supplier_id: int | None) -> None:
+-    """LIB-PRE-08: ``supplier_id`` is required for ``supplier`` and null for ``in_house``."""
+-    if provider == "supplier" and supplier_id is None:
+-        raise ValueError("supplier_id is required for a supplier job")
+-    if provider == "in_house" and supplier_id is not None:
+-        raise ValueError("supplier_id must be null for an in-house job")
+-
+-
+ class JobPatchIn(RequestModel):
+-    """Any subset of the fields; ``supplier_id`` may be ``null``."""
++    """Any subset of the fields; ``supplier_id`` may be ``null``.
+ 
+-    kind: JobKind = None  # type: ignore[assignment]
+-    provider: Provider = None  # type: ignore[assignment]
+-    supplier_id: StrictInt | None = None
+-    priority: Priority = None  # type: ignore[assignment]
+-    estimated_cost: Money = None  # type: ignore[assignment]
+-    note: Note = None  # type: ignore[assignment]
++    A field that is not sent has the default ``None`` and is left out of the update (the API reads only the sent
++    fields). The fields other than ``supplier_id`` are declared without ``None``, so an explicit ``null`` is rejected
++    like any other invalid value."""
+ 
+-    @field_validator("estimated_cost")
+-    @classmethod
+-    def _estimated(cls, value: Decimal) -> Decimal:
+-        return _cost(value)
++    kind: JobKind = Field(default=None)
++    provider: Provider = Field(default=None)
++    supplier_id: StrictInt | None = None
++    priority: Priority = Field(default=None)
++    estimated_cost: CostValue = Field(default=None)
++    note: Note = Field(default=None)
+ 
+ 
+ class ReturnIn(RequestModel):
+     outcome: Outcome
+-    actual_cost: Money
++    actual_cost: CostValue
+     cost_note: Note = ""
+ 
+-    @field_validator("actual_cost")
+-    @classmethod
+-    def _actual(cls, value: Decimal) -> Decimal:
+-        return _cost(value)
+-
+ 
+ class JobOut(BaseModel):
+     id: int
+@@ -188,20 +178,26 @@ class ShipmentOut(BaseModel):
+ # --- processing, suggestions, reports ----------------------------------------------------------
+ 
+ 
+-class ProcessOut(BaseModel):
++class PreservationProcessOut(BaseModel):
+     overdue: int
+     newly_overdue: int
+     expired_requests: int
+ 
+ 
+-class SuggestionOut(BaseModel):
++class RepairSuggestionOut(BaseModel):
+     copy_id: int
+     barcode: str
+     reason: str
+ 
+ 
+-class SuggestionsOut(BaseModel):
+-    items: list[SuggestionOut]
++class RepairSuggestionsOut(BaseModel):
++    items: list[RepairSuggestionOut]
++
++
++# Names under which the API layer imports these classes.
++ProcessOut = PreservationProcessOut
++SuggestionOut = RepairSuggestionOut
++SuggestionsOut = RepairSuggestionsOut
+ 
+ 
+ class PreservationReportOut(BaseModel):
+diff --git a/lms/preservation/shipments.py b/lms/preservation/shipments.py
+index 4b688ad..d68aff8 100644
+--- a/lms/preservation/shipments.py
++++ b/lms/preservation/shipments.py
+@@ -1,4 +1,4 @@
+-"""Shipments to a bindery (LIB-PRE-19, LIB-PRE-20)."""
++"""Shipments of approved supplier jobs to a supplier."""
+ 
+ from __future__ import annotations
+ 
+@@ -10,9 +10,10 @@ from sqlalchemy.orm import Session
+ from lms.audit.service import record
+ from lms.auth.models import User
+ from lms.branches.models import Branch
+-from lms.core.errors import Conflict, NotFound, reference_not_found
++from lms.core.errors import Conflict, reference_not_found
+ from lms.core.timeutil import format_datetime
+-from lms.preservation import jobs
++from lms.preservation import jobs, rules
++from lms.preservation.common import not_found, optional_filters, supplier_inactive
+ from lms.preservation.models import RepairJob, Shipment
+ from lms.preservation.schemas import ShipmentOut
+ from lms.purchasing.models import Supplier
+@@ -21,9 +22,7 @@ from lms.purchasing.models import Supplier
+ def get_shipment_or_404(db: Session, shipment_id: int) -> Shipment:
+     shipment = db.get(Shipment, shipment_id)
+     if shipment is None:
+-        raise NotFound(
+-            f"Shipment {shipment_id} does not exist", details={"resource": "repair_shipment", "id": shipment_id}
+-        )
++        raise not_found("repair_shipment", "Shipment", shipment_id)
+     return shipment
+ 
+ 
+@@ -37,36 +36,33 @@ def shipment_out(db: Session, shipment: Shipment) -> ShipmentOut:
+         supplier_id=shipment.supplier_id,
+         branch_id=shipment.branch_id,
+         job_ids=[job_id for job_id, _ in rows],
+-        open_jobs=sum(1 for _, status in rows if status == "sent"),
++        open_jobs=sum(1 for _, status in rows if status == rules.STATUS_SENT),
+         sent_at=format_datetime(shipment.sent_at),
+     )
+ 
+ 
+-def create_shipment(
+-    db: Session, now: datetime.datetime, actor: User, *, supplier_id: int, job_ids: list[int]
+-) -> Shipment:
+-    """LIB-PRE-19: all jobs are sent or none."""
+-    supplier = db.get(Supplier, supplier_id)
+-    if supplier is None:
+-        raise reference_not_found("supplier_id", supplier_id)
++def _load_jobs(db: Session, job_ids: list[int]) -> list[RepairJob]:
++    """The jobs in the order of ``job_ids``; the first id that does not exist is a 404."""
++    by_id = {job.id: job for job in db.scalars(sa.select(RepairJob).where(RepairJob.id.in_(job_ids)))}
+     found: list[RepairJob] = []
+     for job_id in job_ids:
+-        job = db.get(RepairJob, job_id)
++        job = by_id.get(job_id)
+         if job is None:
+             raise reference_not_found("job_ids", job_id)
+         found.append(job)
++    return found
++
++
++def _require_shippable(supplier: Supplier, found: list[RepairJob]) -> None:
++    """The supplier is active, and all jobs are approved jobs of the supplier at the same branch."""
+     if not supplier.is_active:
+-        raise Conflict(
+-            f"Supplier {supplier.id} is inactive",
+-            code="SUPPLIER_INACTIVE",
+-            details={"field": "supplier_id", "id": supplier.id},
+-        )
++        raise supplier_inactive(supplier)
+     branch_id = found[0].branch_id
+     for job in found:
+         if (
+-            job.status != "approved"
+-            or job.provider != "supplier"
+-            or job.supplier_id != supplier_id
++            job.status != rules.STATUS_APPROVED
++            or job.provider != rules.PROVIDER_SUPPLIER
++            or job.supplier_id != supplier.id
+             or job.branch_id != branch_id
+         ):
+             raise Conflict(
+@@ -74,11 +70,28 @@ def create_shipment(
+                 code="SHIPMENT_MISMATCH",
+                 details={"job_id": job.id},
+             )
+-    branch = db.get(Branch, branch_id)
+-    assert branch is not None
+-    count = db.scalar(sa.select(sa.func.count()).select_from(Shipment).where(Shipment.branch_id == branch_id)) or 0
++
++
++def _next_shipment_code(db: Session, branch: Branch) -> str:
++    count = db.scalar(sa.select(sa.func.count()).select_from(Shipment).where(Shipment.branch_id == branch.id)) or 0
++    return f"SH-{branch.code}-{count + 1}"
++
++
++def create_shipment(
++    db: Session, now: datetime.datetime, actor: User, *, supplier_id: int, job_ids: list[int]
++) -> Shipment:
++    """Send all jobs in one shipment, or none."""
++    supplier = db.get(Supplier, supplier_id)
++    if supplier is None:
++        raise reference_not_found("supplier_id", supplier_id)
++    found = _load_jobs(db, job_ids)
++    _require_shippable(supplier, found)
++    branch_id = found[0].branch_id
+     shipment = Shipment(
+-        code=f"SH-{branch.code}-{count + 1}", supplier_id=supplier_id, branch_id=branch_id, sent_at=now
++        code=_next_shipment_code(db, db.get_one(Branch, branch_id)),
++        supplier_id=supplier_id,
++        branch_id=branch_id,
++        sent_at=now,
+     )
+     db.add(shipment)
+     db.flush()
+@@ -103,10 +116,7 @@ def create_shipment(
+ 
+ 
+ def shipment_list_stmt(supplier_id: int | None, branch_id: int | None) -> sa.Select[tuple[Shipment]]:
+-    """LIB-PRE-20."""
+-    stmt = sa.select(Shipment).order_by(Shipment.id.desc())
+-    if supplier_id is not None:
+-        stmt = stmt.where(Shipment.supplier_id == supplier_id)
+-    if branch_id is not None:
+-        stmt = stmt.where(Shipment.branch_id == branch_id)
+-    return stmt
++    return optional_filters(
++        sa.select(Shipment).order_by(Shipment.id.desc()),
++        ((Shipment.supplier_id, supplier_id), (Shipment.branch_id, branch_id)),
++    )
+diff --git a/lms/preservation/usage.py b/lms/preservation/usage.py
+index 73fbf30..1224dee 100644
+--- a/lms/preservation/usage.py
++++ b/lms/preservation/usage.py
+@@ -1,5 +1,5 @@
+-"""Light-weight lookups of module 23 used by other modules (catalog, reservations, purchasing) and by module 23
+-itself.
++"""Light-weight lookups of the preservation module, used by other modules (catalog, reservations, purchasing) and
++by the preservation module itself.
+ 
+ Imports only models and rules, so that the other modules can use it without import cycles."""
+ 
+@@ -7,63 +7,112 @@ from __future__ import annotations
+ 
+ import datetime
+ from decimal import Decimal
++from typing import Any
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+ from lms.catalog.models import Copy
+-from lms.core.clock import LOCAL_TZ
+ from lms.core.errors import Conflict
+ from lms.core.money import ZERO
++from lms.loans.models import Loan
+ from lms.preservation.models import OPEN_STATUSES, Budget, RepairJob
++from lms.preservation.rules import (
++    COMMITTED_STATUSES,
++    LOAN_RETURN_CONDITION_DAMAGED,
++    LOAN_RETURNED,
++    STATUS_LOST,
++    STATUS_RETURNED,
++    STATUS_SENT,
++    local_year_range,
++)
+ 
+-
+-# --- budgets (LIB-PRE-02) ------------------------------------------------------------------
++# --- budgets ----------------------------------------------------------------------------------
+ 
+ 
+ def budget_of(db: Session, branch_id: int, year: int) -> Budget | None:
+     return db.scalar(sa.select(Budget).where(Budget.branch_id == branch_id, Budget.year == year))
+ 
+ 
++def _budget_year_clause(year: int) -> sa.ColumnElement[bool]:
++    """The jobs whose budget year (the year of ``approved_at``) is ``year``."""
++    first, after = local_year_range(year)
++    return sa.and_(RepairJob.approved_at >= first, RepairJob.approved_at < after)
++
++
+ def jobs_of_budget_year(db: Session, branch_id: int | None, year: int) -> list[RepairJob]:
+     """The jobs (of the branch, or of all branches) whose budget year (the year of ``approved_at``) is ``year``."""
+-    first = datetime.datetime(year, 1, 1, tzinfo=LOCAL_TZ)
+-    after = datetime.datetime(year + 1, 1, 1, tzinfo=LOCAL_TZ)
+-    stmt = sa.select(RepairJob).where(RepairJob.approved_at >= first, RepairJob.approved_at < after)
++    stmt = sa.select(RepairJob).where(_budget_year_clause(year))
+     if branch_id is not None:
+         stmt = stmt.where(RepairJob.branch_id == branch_id)
+     return list(db.scalars(stmt.order_by(RepairJob.id)))
+ 
+ 
+ def committed_and_spent(jobs: list[RepairJob]) -> tuple[Decimal, Decimal]:
+-    """``committed`` and ``spent`` of LIB-PRE-02 over the jobs of one branch and budget year."""
++    """``committed`` and ``spent`` over the jobs of one branch and budget year.
++
++    ``committed`` is the estimated cost of the approved and sent jobs. ``spent`` is the actual cost of the returned
++    jobs plus the estimated cost of the lost jobs."""
+     committed = ZERO
+     spent = ZERO
+     for job in jobs:
+-        if job.status in ("approved", "sent"):
++        if job.status in COMMITTED_STATUSES:
+             committed += job.estimated_cost
+-        elif job.status == "returned":
++        elif job.status == STATUS_RETURNED:
+             spent += job.actual_cost if job.actual_cost is not None else ZERO
+-        elif job.status == "lost":
++        elif job.status == STATUS_LOST:
+             spent += job.estimated_cost
+     return committed, spent
+ 
+ 
+ def budget_totals(db: Session, branch_id: int, year: int) -> tuple[Decimal, Decimal]:
+-    return committed_and_spent(jobs_of_budget_year(db, branch_id, year))
++    """``(committed, spent)`` of a branch and budget year, summed in the database (one query grouped by status)."""
++    stmt = (
++        sa.select(
++            RepairJob.status,
++            sa.func.sum(RepairJob.estimated_cost),
++            sa.func.sum(RepairJob.actual_cost),
++        )
++        .where(
++            RepairJob.branch_id == branch_id,
++            _budget_year_clause(year),
++            RepairJob.status.in_((*COMMITTED_STATUSES, STATUS_RETURNED, STATUS_LOST)),
++        )
++        .group_by(RepairJob.status)
++    )
++    committed = ZERO
++    spent = ZERO
++    for status, estimated, actual in db.execute(stmt):
++        if status in COMMITTED_STATUSES:
++            committed += estimated if estimated is not None else ZERO
++        elif status == STATUS_RETURNED:
++            spent += actual if actual is not None else ZERO
++        elif status == STATUS_LOST:
++            spent += estimated if estimated is not None else ZERO
++    return committed, spent
++
++
++def budget_available(budget: Budget, committed: Decimal, spent: Decimal) -> Decimal:
++    """What is left of the budget after the committed and the spent amounts."""
++    return budget.amount - committed - spent
+ 
+ 
+ # --- effects on other modules ---------------------------------------------------------------
+ 
+ 
++def _open_jobs_stmt(*conditions: Any) -> sa.Select[tuple[int]]:
++    """The ids of the open jobs that fulfil all ``conditions``."""
++    return sa.select(RepairJob.id).where(RepairJob.status.in_(OPEN_STATUSES), *conditions)
++
++
+ def open_job_id(db: Session, copy_id: int) -> int | None:
+-    """LIB-PRE-29: the open job of the copy."""
+-    stmt = sa.select(RepairJob.id).where(RepairJob.copy_id == copy_id, RepairJob.status.in_(OPEN_STATUSES))
++    """The open job of the copy."""
++    stmt = _open_jobs_stmt(RepairJob.copy_id == copy_id)
+     return db.scalar(stmt.order_by(RepairJob.id.desc()).limit(1))
+ 
+ 
+ def require_no_open_job(db: Session, copy_id: int) -> None:
+-    """LIB-PRE-28: a copy with an open job cannot be repaired or withdrawn directly."""
++    """A copy with an open job cannot be repaired or withdrawn directly."""
+     job_id = open_job_id(db, copy_id)
+     if job_id is not None:
+         raise Conflict(
+@@ -72,16 +121,26 @@ def require_no_open_job(db: Session, copy_id: int) -> None:
+ 
+ 
+ def open_job_ids_of_supplier(db: Session, supplier_id: int) -> list[int]:
+-    """LIB-PRE-32."""
+-    stmt = sa.select(RepairJob.id).where(RepairJob.supplier_id == supplier_id, RepairJob.status.in_(OPEN_STATUSES))
++    stmt = _open_jobs_stmt(RepairJob.supplier_id == supplier_id)
+     return list(db.scalars(stmt.order_by(RepairJob.id)))
+ 
+ 
+ def expected_back(db: Session, book_id: int, branch_id: int) -> datetime.date | None:
+-    """LIB-PRE-33: the latest ``due_back`` of the book's ``sent`` jobs at the branch."""
++    """The latest ``due_back`` of the book's ``sent`` jobs at the branch."""
+     stmt = (
+         sa.select(sa.func.max(RepairJob.due_back))
+         .join(Copy, Copy.id == RepairJob.copy_id)
+-        .where(Copy.book_id == book_id, RepairJob.branch_id == branch_id, RepairJob.status == "sent")
++        .where(Copy.book_id == book_id, RepairJob.branch_id == branch_id, RepairJob.status == STATUS_SENT)
+     )
+     return db.scalar(stmt)
++
++
++# --- loans ------------------------------------------------------------------------------------
++
++
++def damage_loan_id(db: Session, copy_id: int) -> int | None:
++    """The last loan of the copy, if it was returned damaged."""
++    loan = db.scalars(sa.select(Loan).where(Loan.copy_id == copy_id).order_by(Loan.id.desc()).limit(1)).first()
++    if loan is not None and loan.status == LOAN_RETURNED and loan.condition_on_return == LOAN_RETURN_CONDITION_DAMAGED:
++        return loan.id
++    return None

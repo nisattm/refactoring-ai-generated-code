@@ -1,0 +1,32 @@
+run_label,schema_version,module_no,module_name,level,status,valid,files,sloc,units,mean_cc,max_cc,share_cc_high,mean_cognitive,max_cognitive,share_cognitive_high,mi_weighted,mi_mean,smells,smells_per_ksloc,duplication_pct,duplicated_lines
+mm01-modules-m23-a3,1.0,1,Core,simple,generated,1,14,481,50,1.9800,5,0.0000,1.0833,5,0.0000,64.6224,69.2917,11,22.8690,0.0000,0
+mm01-modules-m23-a3,1.0,2,Identity and access,complex,generated,1,9,517,39,2.5128,22,0.0256,1.5263,23,0.0263,52.8142,65.2543,7,13.5397,0.0000,0
+mm01-modules-m23-a3,1.0,3,Members,complex,generated,1,6,681,34,3.0294,21,0.0294,2.1176,25,0.0294,42.3821,58.5855,7,10.2790,0.0000,0
+mm01-modules-m23-a3,1.0,4,Catalog,complex,generated,1,8,862,78,2.1923,16,0.0385,1.3205,18,0.0128,41.9089,65.4516,10,11.6009,2.0708,24
+mm01-modules-m23-a3,1.0,5,Loans and returns,complex,generated,1,5,541,20,3.9500,14,0.1000,2.9500,14,0.0000,51.6031,66.1300,8,14.7874,5.7812,37
+mm01-modules-m23-a3,1.0,6,Reservations,complex,generated,1,5,541,32,2.5938,14,0.0312,1.6250,14,0.0000,41.0605,57.6491,9,16.6359,1.7570,12
+mm01-modules-m23-a3,1.0,7,Fines and payments,complex,generated,1,5,445,23,1.8696,6,0.0000,0.8261,6,0.0000,45.8312,57.2612,6,13.4831,2.1622,12
+mm01-modules-m23-a3,1.0,8,Notifications,medium,generated,1,5,590,42,1.5000,7,0.0000,0.5952,8,0.0000,53.9495,70.3717,15,25.4237,0.0000,0
+mm01-modules-m23-a3,1.0,9,Search,simple,generated,1,4,236,17,2.5882,9,0.0000,1.5294,8,0.0000,48.6862,74.6640,2,8.4746,0.0000,0
+mm01-modules-m23-a3,1.0,10,Reports,medium,generated,1,4,329,25,1.7200,4,0.0000,0.8400,4,0.0000,46.3762,67.3697,3,9.1185,1.5766,7
+mm01-modules-m23-a3,1.0,11,Branches and transfers,medium,generated,1,7,456,22,3.0000,17,0.0455,2.0455,16,0.0455,59.8069,72.9924,5,10.9649,1.0526,6
+mm01-modules-m23-a3,1.0,12,Purchasing,medium,generated,1,5,607,42,2.7619,19,0.0476,2.0714,27,0.0476,45.5180,67.5969,5,8.2372,5.0064,39
+mm01-modules-m23-a3,1.0,13,"Audit log, import, export",complex,generated,1,10,805,43,3.9070,36,0.0698,3.9524,63,0.0714,42.9091,63.5675,12,14.9068,0.9881,10
+mm01-modules-m23-a3,1.0,14,API layer,medium,generated,1,5,642,70,1.9857,9,0.0000,1.0286,10,0.0000,50.3218,61.7405,15,23.3645,2.1692,20
+mm01-modules-m23-a3,1.0,15,Study rooms,complex,generated,1,11,1801,114,3.4561,18,0.0702,2.7788,19,0.0088,30.8744,43.7312,30,16.6574,2.9743,66
+mm01-modules-m23-a3,1.0,16,Equipment loans,complex,generated,1,11,2026,112,2.9911,20,0.0536,2.1712,29,0.0270,33.7532,46.9255,30,14.8075,3.1111,77
+mm01-modules-m23-a3,1.0,17,Digital resources,complex,generated,1,14,1872,156,2.2115,12,0.0064,1.2436,11,0.0000,39.3915,49.5691,11,5.8761,1.5504,38
+mm01-modules-m23-a3,1.0,18,Interlibrary loans,complex,generated,1,10,1402,96,2.5104,17,0.0104,1.5532,20,0.0106,39.3828,54.2965,14,9.9857,3.2040,57
+mm01-modules-m23-a3,1.0,19,Staff and shifts,complex,generated,1,10,1894,117,2.8803,19,0.0513,1.8632,20,0.0085,31.4920,41.4110,28,14.7835,2.9337,69
+mm01-modules-m23-a3,1.0,20,Events,complex,generated,1,12,1599,87,3.2299,18,0.0690,2.3448,23,0.0345,40.6922,53.2902,18,11.2570,3.4363,69
+mm01-modules-m23-a3,1.0,21,Course reserves,complex,generated,1,13,1830,122,2.6230,16,0.0246,1.6311,15,0.0000,40.2524,50.2216,14,7.6503,3.5269,82
+mm01-modules-m23-a3,1.0,22,Donations,complex,generated,1,12,1576,83,3.7831,28,0.0964,2.9398,36,0.0482,36.2007,50.2870,10,6.3452,4.0890,79
+mm01-modules-m23-a3,1.0,23,Preservation,complex,generated,1,11,1347,104,2.2981,12,0.0096,1.3269,14,0.0000,42.8126,52.2635,14,10.3935,1.1667,21
+mm01-modules-m23-a3,1.0,24,Inventory counts,complex,generated,1,10,868,48,3.0625,19,0.0417,2.2292,22,0.0417,45.6237,59.0502,7,8.0645,1.9074,21
+mm01-modules-m23-a3,1.0,25,Purchase suggestions,complex,generated,1,11,1379,74,3.0676,21,0.0270,2.1233,23,0.0137,39.5675,55.3326,17,12.3278,0.8782,15
+mm01-modules-m23-a3,1.0,26,Reading programs,complex,generated,1,11,1596,103,2.7767,19,0.0291,1.8713,23,0.0198,38.9484,52.9293,11,6.8922,1.0832,22
+mm01-modules-m23-a3,1.0,27,Announcements and messages,complex,generated,1,10,1364,88,3.0909,21,0.0455,2.0909,18,0.0114,35.6344,52.8638,12,8.7977,2.4956,43
+mm01-modules-m23-a3,1.0,28,Member cards and building access,complex,generated,1,12,1351,82,2.4512,11,0.0244,1.3580,9,0.0000,41.1547,52.0179,13,9.6225,0.8230,14
+mm01-modules-m23-a3,1.0,29,Printing and copying,complex,generated,1,10,931,45,3.4000,18,0.0444,2.4000,16,0.0222,40.6685,52.9865,11,11.8153,2.3156,27
+mm01-modules-m23-a3,1.0,api/reports.py,API router reports (module 10 and 15-28 reports),medium,generated,1,1,247,17,1.3529,2,0.0000,0.3529,1,0.0000,40.8042,40.8042,2,8.0972,18.9655,55
+mm01-modules-m23-a3,1.0,unassigned,unassigned,,unassigned,1,0,0,0,,,,,,,,,0,,,0

@@ -1,0 +1,2428 @@
+diff --git a/lms/suggestions/__init__.py b/lms/suggestions/__init__.py
+index e69de29..199e56f 100644
+--- a/lms/suggestions/__init__.py
++++ b/lms/suggestions/__init__.py
+@@ -0,0 +1,6 @@
++"""Purchase suggestions: members suggest books for the library to buy and other members support them.
++
++The package covers suggesting and supporting (``service``), review by staff (``review``), ordering and expiry
++(``ordering``), the arrival of ordered copies with the reservations for the people behind a suggestion
++(``arrival``), the suggestions report (``reports``) and the lookups and hooks that other modules use
++(``usage``)."""
+diff --git a/lms/suggestions/arrival.py b/lms/suggestions/arrival.py
+index 1f2871d..5d02ec8 100644
+--- a/lms/suggestions/arrival.py
++++ b/lms/suggestions/arrival.py
+@@ -1,5 +1,4 @@
+-"""Reservations for the people behind a suggestion and the arrival of ordered copies (LIB-SUG-18, LIB-SUG-30 to
+-LIB-SUG-33)."""
++"""Reservations for the people behind a suggestion and the arrival of ordered copies."""
+ 
+ from __future__ import annotations
+ 
+@@ -9,28 +8,38 @@ from collections.abc import Collection, Container
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import record
+ from lms.auth.models import User
+ from lms.core.errors import Conflict
+ from lms.notifications.service import notify_suggestion
+ from lms.reservations.service import create_reservation
+-from lms.suggestions.models import Suggestion
+-from lms.suggestions.service import supporters_of
++from lms.suggestions import rules
++from lms.suggestions.common import record_event
++from lms.suggestions.models import Suggestion, Support
++from lms.suggestions.views import supporters_of
+ 
+ 
+-def create_reservations(
++def _people(suggestion: Suggestion, supporters: list[Support], *, only_reserving: bool) -> list[int]:
++    ids = [suggestion.member_id]
++    ids += [s.member_id for s in supporters if s.reserve_on_arrival or not only_reserving]
++    return list(dict.fromkeys(ids))
++
++
++def people_of(db: Session, suggestion: Suggestion, *, only_reserving: bool) -> list[int]:
++    """The member of the suggestion, then its supporters in support order. With ``only_reserving``, only the
++    supporters who want a reservation on arrival."""
++    return _people(suggestion, supporters_of(db, suggestion.id), only_reserving=only_reserving)
++
++
++def _reserve(
+     db: Session,
+     now: datetime.datetime,
+     actor: User,
+     holidays: Container[datetime.date],
+     suggestion: Suggestion,
++    people: list[int],
+     book_id: int,
+-    ignore_copy_ids: Collection[int] = (),
++    ignore_copy_ids: Collection[int],
+ ) -> None:
+-    """LIB-SUG-33: the member, then each supporter with ``reserve_on_arrival`` (in support order), reserve the book
+-    for pickup at the branch of the suggestion. A person for whom LIB-RES-02 fails is skipped."""
+-    people = [suggestion.member_id]
+-    people += [s.member_id for s in supporters_of(db, suggestion.id) if s.reserve_on_arrival]
+     for member_id in people:
+         try:
+             create_reservation(
+@@ -44,9 +53,53 @@ def create_reservations(
+                 ignore_copy_ids=ignore_copy_ids,
+             )
+         except Conflict:
++            # A person for whom the reservation rules fail must not stop the others from getting their
++            # reservations, so that person is skipped. Only rule violations (``Conflict``) are skipped.
+             continue
+ 
+ 
++def create_reservations(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    holidays: Container[datetime.date],
++    suggestion: Suggestion,
++    book_id: int,
++    ignore_copy_ids: Collection[int] = (),
++) -> None:
++    """The member, then each supporter with ``reserve_on_arrival`` (in support order), reserve the book for pickup
++    at the branch of the suggestion. A person for whom the reservation rules fail is skipped."""
++    people = people_of(db, suggestion, only_reserving=True)
++    _reserve(db, now, actor, holidays, suggestion, people, book_id, ignore_copy_ids)
++
++
++def _mark_available(
++    db: Session, now: datetime.datetime, actor: User, suggestion: Suggestion, order_id: int, book_id: int
++) -> None:
++    suggestion.status = rules.AVAILABLE
++    suggestion.available_at = now
++    record_event(
++        db,
++        now,
++        actor.id,
++        "suggestion_available",
++        suggestion.id,
++        {"purchase_order_id": order_id, "book_id": book_id},
++    )
++
++
++def _notify_available(db: Session, now: datetime.datetime, suggestion: Suggestion, people: list[int]) -> None:
++    for member_id in people:
++        notify_suggestion(
++            db,
++            now,
++            member_id,
++            "suggestion_available",
++            f'"{suggestion.title}" you suggested or supported is now available at the library.',
++            suggestion_id=suggestion.id,
++        )
++
++
+ def make_available(
+     db: Session,
+     now: datetime.datetime,
+@@ -56,31 +109,16 @@ def make_available(
+     book_id: int,
+     new_copy_ids: Collection[int],
+ ) -> None:
+-    """LIB-SUG-30: the ``ordered`` suggestions of the order for the book become ``available``, their people get
+-    reservations and are notified. The new copies are released by the caller afterwards."""
++    """The ``ordered`` suggestions of the order for the book become ``available``, their people get reservations
++    and are notified. The new copies are released by the caller afterwards."""
+     stmt = sa.select(Suggestion).where(
+-        Suggestion.purchase_order_id == order_id, Suggestion.book_id == book_id, Suggestion.status == "ordered"
++        Suggestion.purchase_order_id == order_id,
++        Suggestion.book_id == book_id,
++        Suggestion.status == rules.ORDERED,
+     )
+     for suggestion in db.scalars(stmt.order_by(Suggestion.id)).all():
+-        suggestion.status = "available"
+-        suggestion.available_at = now
+-        record(
+-            db,
+-            at=now,
+-            event="suggestion_available",
+-            actor_user_id=actor.id,
+-            entity_type="suggestion",
+-            entity_id=suggestion.id,
+-            details={"purchase_order_id": order_id, "book_id": book_id},
+-        )
+-        create_reservations(db, now, actor, holidays, suggestion, book_id, new_copy_ids)
+-        people = [suggestion.member_id] + [s.member_id for s in supporters_of(db, suggestion.id)]
+-        for member_id in dict.fromkeys(people):
+-            notify_suggestion(
+-                db,
+-                now,
+-                member_id,
+-                "suggestion_available",
+-                f'"{suggestion.title}" you suggested or supported is now available at the library.',
+-                suggestion_id=suggestion.id,
+-            )
++        supporters = supporters_of(db, suggestion.id)
++        _mark_available(db, now, actor, suggestion, order_id, book_id)
++        reserving = _people(suggestion, supporters, only_reserving=True)
++        _reserve(db, now, actor, holidays, suggestion, reserving, book_id, new_copy_ids)
++        _notify_available(db, now, suggestion, _people(suggestion, supporters, only_reserving=False))
+diff --git a/lms/suggestions/checks.py b/lms/suggestions/checks.py
+new file mode 100644
+index 0000000..2b05303
+--- /dev/null
++++ b/lms/suggestions/checks.py
+@@ -0,0 +1,95 @@
++"""Rules that a request must pass before a suggestion is written; each raises the error of the rule it breaks."""
++
++from __future__ import annotations
++
++import datetime
++from typing import Any
++
++import sqlalchemy as sa
++from sqlalchemy.orm import Session
++
++from lms.branches.models import Branch
++from lms.catalog.models import Book
++from lms.catalog.service import is_lendable
++from lms.core.errors import Conflict, ValidationFailed
++from lms.members.models import Member
++from lms.suggestions import rules
++from lms.suggestions.models import Suggestion
++
++
++def invalid_status(suggestion: Suggestion, action: str, extra: dict[str, Any] | None = None) -> Conflict:
++    """The error for an action that the status of the suggestion does not allow; ``extra`` adds to the details."""
++    return Conflict(
++        f"Suggestion {suggestion.id} has status {suggestion.status}: {action} is not allowed",
++        code="INVALID_SUGGESTION_STATUS",
++        details={"id": suggestion.id, "status": suggestion.status, **(extra or {})},
++    )
++
++
++def check_may_take_part(member: Member) -> None:
++    """A passive member and a guest can neither suggest nor support."""
++    if member.status == "passive":
++        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
++    if member.membership_type == "guest":
++        raise Conflict(
++            "Guests cannot suggest or support books",
++            code="MEMBERSHIP_TYPE_NOT_ALLOWED",
++            details={"membership_type": member.membership_type},
++        )
++
++
++def require_known_branch(db: Session, branch_id: int) -> Branch:
++    """An unknown branch is a ``422`` here."""
++    branch = db.get(Branch, branch_id)
++    if branch is None:
++        raise ValidationFailed.single("branch_id", f"branch {branch_id} does not exist")
++    return branch
++
++
++def check_year(year: int | None, today: datetime.date) -> None:
++    if year is not None and year > today.year:
++        raise ValidationFailed.single(
++            "publication_year", f"publication_year must be between {rules.MIN_YEAR} and {today.year}"
++        )
++
++
++def check_branch_active(branch: Branch) -> None:
++    if not branch.is_active:
++        raise Conflict(
++            f"Branch {branch.code} is inactive",
++            code="BRANCH_INACTIVE",
++            details={"field": "branch_id", "id": branch.id},
++        )
++
++
++def check_isbn_free(db: Session, isbn: str, own_id: int | None) -> None:
++    """The library does not own the book yet and no other open suggestion has the ISBN."""
++    book_id = db.scalar(sa.select(Book.id).where(Book.isbn == isbn))
++    if book_id is not None and is_lendable(db, book_id):
++        raise Conflict("The library already owns this book", code="BOOK_ALREADY_OWNED", details={"book_id": book_id})
++    stmt = sa.select(Suggestion.id).where(Suggestion.isbn == isbn, Suggestion.status.in_(rules.OPEN_STATUSES))
++    if own_id is not None:
++        stmt = stmt.where(Suggestion.id != own_id)
++    duplicate = db.scalar(stmt.order_by(Suggestion.id).limit(1))
++    if duplicate is not None:
++        raise Conflict(
++            "An open suggestion for this ISBN exists", code="DUPLICATE_SUGGESTION", details={"suggestion_id": duplicate}
++        )
++
++
++def check_recently_rejected(db: Session, member_id: int, isbn: str, today: datetime.date) -> None:
++    """The member's suggestion of the same ISBN was not rejected within the last ``REJECTED_DAYS`` days."""
++    last = db.scalar(
++        sa.select(sa.func.max(Suggestion.reviewed_at)).where(
++            Suggestion.member_id == member_id, Suggestion.isbn == isbn, Suggestion.status == rules.REJECTED
++        )
++    )
++    if last is None:
++        return
++    until = last.date() + datetime.timedelta(days=rules.REJECTED_DAYS)
++    if today < until:
++        raise Conflict(
++            "The same ISBN was rejected recently",
++            code="SUGGESTION_RECENTLY_REJECTED",
++            details={"until": until.isoformat()},
++        )
+diff --git a/lms/suggestions/common.py b/lms/suggestions/common.py
+new file mode 100644
+index 0000000..d8264c1
+--- /dev/null
++++ b/lms/suggestions/common.py
+@@ -0,0 +1,80 @@
++"""Small helpers shared by the files of the package: not-found errors, audit events, optional formatting and
++filtering, and the figures of an approval."""
++
++from __future__ import annotations
++
++import datetime
++from decimal import Decimal
++from typing import Any, NamedTuple, TypeVar
++
++import sqlalchemy as sa
++from sqlalchemy.orm import QueryableAttribute, Session
++
++from lms.audit.service import record
++from lms.core.errors import NotFound
++from lms.core.timeutil import format_datetime
++from lms.suggestions.models import Suggestion
++
++_Row = TypeVar("_Row", bound=tuple[Any, ...])
++
++
++def not_found(message: str, resource: str, **ids: int) -> NotFound:
++    """A ``404`` for a resource of the URL; ``ids`` identify it in the details."""
++    return NotFound(message, details={"resource": resource, **ids})
++
++
++def suggestion_not_found(suggestion_id: int) -> NotFound:
++    return not_found(f"Suggestion {suggestion_id} does not exist", "suggestion", id=suggestion_id)
++
++
++def get_suggestion_or_404(db: Session, suggestion_id: int) -> Suggestion:
++    suggestion = db.get(Suggestion, suggestion_id)
++    if suggestion is None:
++        raise suggestion_not_found(suggestion_id)
++    return suggestion
++
++
++def record_event(
++    db: Session,
++    now: datetime.datetime,
++    actor_user_id: int | None,
++    event: str,
++    entity_id: int | None,
++    details: dict[str, Any],
++    *,
++    entity_type: str = "suggestion",
++) -> None:
++    """Write an audit event about a suggestion (or, with ``entity_type``, about another entity)."""
++    record(
++        db,
++        at=now,
++        event=event,
++        actor_user_id=actor_user_id,
++        entity_type=entity_type,
++        entity_id=entity_id,
++        details=details,
++    )
++
++
++def format_optional_datetime(value: datetime.datetime | None) -> str | None:
++    return format_datetime(value) if value is not None else None
++
++
++def filter_equal(stmt: sa.Select[_Row], column: QueryableAttribute[Any], value: Any | None) -> sa.Select[_Row]:
++    """Restrict ``stmt`` to rows where ``column`` equals ``value``; no restriction when ``value`` is ``None``."""
++    return stmt if value is None else stmt.where(column == value)
++
++
++class Approval(NamedTuple):
++    """What an approved suggestion asks for."""
++
++    book_id: int
++    quantity: int
++    estimated_price: Decimal
++
++
++def approval_of(suggestion: Suggestion) -> Approval:
++    """The book, quantity and price of an approved suggestion; approval always sets all three."""
++    if suggestion.book_id is None or suggestion.quantity is None or suggestion.estimated_price is None:
++        raise RuntimeError(f"Suggestion {suggestion.id} has no complete approval")
++    return Approval(suggestion.book_id, suggestion.quantity, suggestion.estimated_price)
+diff --git a/lms/suggestions/models.py b/lms/suggestions/models.py
+index 9b87ed8..9ca3c11 100644
+--- a/lms/suggestions/models.py
++++ b/lms/suggestions/models.py
+@@ -1,4 +1,4 @@
+-"""Suggestion and support models (section 33.1)."""
++"""Models of a purchase suggestion and of the support given to it by other members."""
+ 
+ from __future__ import annotations
+ 
+@@ -11,8 +11,8 @@ from sqlalchemy.orm import Mapped, mapped_column
+ from lms.core.db import Base
+ from lms.core.money import MoneyType
+ from lms.core.timeutil import TZDateTime
+-
+-OPEN_STATUSES = ("submitted", "approved", "ordered")
++from lms.suggestions import rules
++from lms.suggestions.rules import OPEN_STATUSES  # noqa: F401  (kept importable from here)
+ 
+ 
+ class Suggestion(Base):
+@@ -27,7 +27,7 @@ class Suggestion(Base):
+     publication_year: Mapped[int | None] = mapped_column(default=None)
+     reason: Mapped[str] = mapped_column(sa.String(500), default="")
+     branch_id: Mapped[int] = mapped_column(sa.ForeignKey("branches.id"), index=True)
+-    status: Mapped[str] = mapped_column(sa.String(10), default="submitted", index=True)
++    status: Mapped[str] = mapped_column(sa.String(10), default=rules.SUBMITTED, index=True)
+     reject_reason: Mapped[str | None] = mapped_column(sa.String(20), default=None)
+     review_note: Mapped[str] = mapped_column(sa.String(500), default="")
+     book_id: Mapped[int | None] = mapped_column(sa.ForeignKey("books.id"), index=True, default=None)
+@@ -43,7 +43,20 @@ class Suggestion(Base):
+ 
+     @property
+     def is_open(self) -> bool:
+-        return self.status in OPEN_STATUSES
++        return self.status in rules.OPEN_STATUSES
++
++    @property
++    def is_submitted(self) -> bool:
++        return self.status == rules.SUBMITTED
++
++    @property
++    def is_approved(self) -> bool:
++        return self.status == rules.APPROVED
++
++    def withdraw(self, reason: str) -> None:
++        """Set the status to ``withdrawn`` and remember why."""
++        self.status = rules.WITHDRAWN
++        self.withdraw_reason = reason
+ 
+ 
+ class Support(Base):
+diff --git a/lms/suggestions/ordering.py b/lms/suggestions/ordering.py
+index dc3bdf5..1e4c2b5 100644
+--- a/lms/suggestions/ordering.py
++++ b/lms/suggestions/ordering.py
+@@ -1,15 +1,15 @@
+-"""Ordering approved suggestions and expiry of old ones (LIB-SUG-26 to LIB-SUG-28, LIB-SUG-34, LIB-SUG-35)."""
++"""Ordering approved suggestions and expiry of old ones."""
+ 
+ from __future__ import annotations
+ 
+ import datetime
+ from collections import defaultdict
+ from decimal import Decimal
++from typing import Any
+ 
+ import sqlalchemy as sa
+-from sqlalchemy.orm import Session
++from sqlalchemy.orm import QueryableAttribute, Session
+ 
+-from lms.audit.service import record
+ from lms.auth.models import User
+ from lms.branches.models import Branch
+ from lms.core.errors import BusinessRuleViolation, Conflict, reference_not_found
+@@ -18,23 +18,16 @@ from lms.purchasing import service as purchasing
+ from lms.purchasing.models import PurchaseOrder, Supplier
+ from lms.purchasing.schemas import LineIn
+ from lms.suggestions import rules
++from lms.suggestions.checks import check_branch_active, invalid_status
++from lms.suggestions.common import approval_of, record_event
+ from lms.suggestions.models import Suggestion
+-from lms.suggestions.schemas import ProcessOut
+-from lms.suggestions.service import invalid_status
++from lms.suggestions.schemas import SuggestionProcessOut
+ 
+-MAX_LINE_QUANTITY = 100
+ 
+-
+-def order(
+-    db: Session,
+-    now: datetime.datetime,
+-    actor: User,
+-    *,
+-    supplier_id: int,
+-    branch_id: int,
+-    suggestion_ids: list[int],
+-) -> PurchaseOrder:
+-    """LIB-SUG-26, LIB-SUG-27: all or nothing."""
++def _load_inputs(
++    db: Session, supplier_id: int, branch_id: int, suggestion_ids: list[int]
++) -> tuple[Branch, Supplier, list[Suggestion]]:
++    """The branch, the supplier and the suggestions (in the order asked for); the first unknown one is a ``422``."""
+     supplier = db.get(Supplier, supplier_id)
+     if supplier is None:
+         raise reference_not_found("supplier_id", supplier_id)
+@@ -45,19 +38,18 @@ def order(
+     for suggestion_id in suggestion_ids:
+         if suggestion_id not in found:
+             raise reference_not_found("suggestion_ids", suggestion_id)
+-    suggestions = [found[i] for i in suggestion_ids]
++    return branch, supplier, [found[i] for i in suggestion_ids]
+ 
+-    if not branch.is_active:  # LIB-BR-04: before all other 409 checks
+-        raise Conflict(
+-            f"Branch {branch.code} is inactive", code="BRANCH_INACTIVE", details={"field": "branch_id", "id": branch.id}
+-        )
++
++def _require_orderable(branch: Branch, supplier: Supplier, suggestions: list[Suggestion], branch_id: int) -> None:
++    """The ``409`` checks, in the order that decides which error is returned: the branch is checked before all
++    others, then the supplier, the status of each suggestion and its branch."""
++    check_branch_active(branch)
+     if not supplier.is_active:
+         raise Conflict("The supplier is inactive", code="SUPPLIER_INACTIVE", details={"id": supplier.id})
+     for suggestion in suggestions:
+-        if suggestion.status != "approved":
+-            error = invalid_status(suggestion, "order")
+-            error.details["suggestion_id"] = suggestion.id
+-            raise error
++        if not suggestion.is_approved:
++            raise invalid_status(suggestion, "order", extra={"suggestion_id": suggestion.id})
+     for suggestion in suggestions:
+         if suggestion.branch_id != branch_id:
+             raise Conflict(
+@@ -66,85 +58,127 @@ def order(
+                 details={"suggestion_id": suggestion.id},
+             )
+ 
++
++def _order_lines(suggestions: list[Suggestion]) -> list[LineIn]:
++    """One line for each book: the sum of the quantities at the highest estimated price."""
+     quantities: dict[int, int] = defaultdict(int)
+     prices: dict[int, Decimal] = {}
+     for suggestion in suggestions:
+-        assert suggestion.book_id is not None and suggestion.quantity is not None
+-        assert suggestion.estimated_price is not None
+-        quantities[suggestion.book_id] += suggestion.quantity
+-        prices[suggestion.book_id] = max(prices.get(suggestion.book_id, suggestion.estimated_price), suggestion.estimated_price)
++        approval = approval_of(suggestion)
++        quantities[approval.book_id] += approval.quantity
++        prices[approval.book_id] = max(
++            prices.get(approval.book_id, approval.estimated_price), approval.estimated_price
++        )
+     for book_id, quantity in quantities.items():
+-        if quantity > MAX_LINE_QUANTITY:
++        if quantity > rules.MAX_LINE_QUANTITY:
+             raise BusinessRuleViolation(
+-                "The suggestions of a book add up to more than 100 copies",
++                f"The suggestions of a book add up to more than {rules.MAX_LINE_QUANTITY} copies",
+                 details={"book_id": book_id, "quantity": quantity},
+             )
+-    lines = [LineIn(book_id=b, quantity=quantities[b], unit_price=prices[b]) for b in sorted(quantities)]
+-    purchase_order = purchasing.create_order(
+-        db, now, actor, supplier_id=supplier_id, branch_id=branch_id, lines=lines
+-    )
+-    for suggestion in sorted(suggestions, key=lambda s: s.id):
+-        suggestion.status = "ordered"
++    return [LineIn(book_id=b, quantity=quantities[b], unit_price=prices[b]) for b in sorted(quantities)]
++
++
++def _mark_ordered(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    purchase_order: PurchaseOrder,
++    suggestions: list[Suggestion],
++    *,
++    supplier_id: int,
++    branch_id: int,
++) -> None:
++    for suggestion in suggestions:
++        suggestion.status = rules.ORDERED
+         suggestion.ordered_at = now
+         suggestion.purchase_order_id = purchase_order.id
+     db.flush()
+-    record(
++    record_event(
+         db,
+-        at=now,
+-        event="suggestions_ordered",
+-        actor_user_id=actor.id,
++        now,
++        actor.id,
++        "suggestions_ordered",
++        purchase_order.id,
++        {"supplier_id": supplier_id, "branch_id": branch_id, "suggestion_ids": [s.id for s in suggestions]},
+         entity_type="purchase_order",
+-        entity_id=purchase_order.id,
+-        details={"supplier_id": supplier_id, "branch_id": branch_id, "suggestion_ids": sorted(suggestion_ids)},
+     )
+-    for suggestion in sorted(suggestions, key=lambda s: s.id):
+-        notify_suggestion(
+-            db,
+-            now,
+-            suggestion.member_id,
+-            "suggestion_ordered",
+-            f'The library ordered "{suggestion.title}", which you suggested.',
+-            suggestion_id=suggestion.id,
+-        )
++
++
++def _notify_ordered(db: Session, now: datetime.datetime, suggestion: Suggestion) -> None:
++    notify_suggestion(
++        db,
++        now,
++        suggestion.member_id,
++        "suggestion_ordered",
++        f'The library ordered "{suggestion.title}", which you suggested.',
++        suggestion_id=suggestion.id,
++    )
++
++
++def order(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    *,
++    supplier_id: int,
++    branch_id: int,
++    suggestion_ids: list[int],
++) -> PurchaseOrder:
++    """Order approved suggestions from a supplier in one purchase order: all or nothing."""
++    branch, supplier, suggestions = _load_inputs(db, supplier_id, branch_id, suggestion_ids)
++    _require_orderable(branch, supplier, suggestions, branch_id)
++    lines = _order_lines(suggestions)
++    purchase_order = purchasing.create_order(
++        db, now, actor, supplier_id=supplier_id, branch_id=branch_id, lines=lines
++    )
++    by_id = sorted(suggestions, key=lambda s: s.id)
++    _mark_ordered(db, now, actor, purchase_order, by_id, supplier_id=supplier_id, branch_id=branch_id)
++    for suggestion in by_id:
++        _notify_ordered(db, now, suggestion)
+     return purchase_order
+ 
+ 
+-def process(db: Session, now: datetime.datetime, actor: User) -> ProcessOut:
+-    """LIB-SUG-34."""
+-    submitted = db.scalars(
+-        sa.select(Suggestion)
+-        .where(
+-            Suggestion.status == "submitted",
+-            Suggestion.submitted_at < now - datetime.timedelta(days=rules.SUBMITTED_EXPIRY_DAYS),
+-        )
+-        .order_by(Suggestion.id)
+-    ).all()
+-    approved = db.scalars(
++def _expired(
++    db: Session,
++    status: str,
++    date_column: QueryableAttribute[Any],
++    days: int,
++    now: datetime.datetime,
++) -> list[Suggestion]:
++    """The suggestions with the status whose date is more than ``days`` days old, by id."""
++    stmt = (
+         sa.select(Suggestion)
+-        .where(
+-            Suggestion.status == "approved",
+-            Suggestion.reviewed_at < now - datetime.timedelta(days=rules.APPROVED_EXPIRY_DAYS),
+-        )
++        .where(Suggestion.status == status, date_column < now - datetime.timedelta(days=days))
+         .order_by(Suggestion.id)
+-    ).all()
++    )
++    return list(db.scalars(stmt))
++
++
++def _notify_expired(db: Session, now: datetime.datetime, suggestion: Suggestion) -> None:
++    notify_suggestion(
++        db,
++        now,
++        suggestion.member_id,
++        "suggestion_expired",
++        f'Your suggestion "{suggestion.title}" expired.',
++        suggestion_id=suggestion.id,
++    )
++
++
++def process(db: Session, now: datetime.datetime, actor: User) -> SuggestionProcessOut:
++    """Expire the submitted suggestions and the approved ones that waited too long."""
++    submitted = _expired(db, rules.SUBMITTED, Suggestion.submitted_at, rules.SUBMITTED_EXPIRY_DAYS, now)
++    approved = _expired(db, rules.APPROVED, Suggestion.reviewed_at, rules.APPROVED_EXPIRY_DAYS, now)
+     for suggestion in [*submitted, *approved]:
+-        suggestion.status = "expired"
+-        notify_suggestion(
+-            db,
+-            now,
+-            suggestion.member_id,
+-            "suggestion_expired",
+-            f'Your suggestion "{suggestion.title}" expired.',
+-            suggestion_id=suggestion.id,
+-        )
+-    result = ProcessOut(expired_submitted=len(submitted), expired_approved=len(approved))
+-    record(
++        suggestion.status = rules.EXPIRED
++        _notify_expired(db, now, suggestion)
++    result = SuggestionProcessOut(expired_submitted=len(submitted), expired_approved=len(approved))
++    record_event(
+         db,
+-        at=now,
+-        event="suggestions_processed",
+-        actor_user_id=actor.id,
+-        entity_type="suggestion",
+-        entity_id=None,
+-        details=result.model_dump() | {"suggestion_ids": [s.id for s in [*submitted, *approved]]},
++        now,
++        actor.id,
++        "suggestions_processed",
++        None,
++        result.model_dump() | {"suggestion_ids": [s.id for s in [*submitted, *approved]]},
+     )
+     return result
+diff --git a/lms/suggestions/reports.py b/lms/suggestions/reports.py
+index 26e53b0..94473c0 100644
+--- a/lms/suggestions/reports.py
++++ b/lms/suggestions/reports.py
+@@ -1,57 +1,64 @@
+-"""Suggestions report (LIB-SUG-44)."""
++"""Suggestions report."""
+ 
+ from __future__ import annotations
+ 
+ import datetime
++from collections import Counter
+ from decimal import ROUND_HALF_UP, Decimal
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.core.clock import LOCAL_TZ
++from lms.suggestions import rules
+ from lms.suggestions.models import Suggestion
+-from lms.suggestions.schemas import REJECT_REASONS, RejectedCountsOut, SuggestionReportOut, TopOut
+-from lms.suggestions.service import stats
++from lms.suggestions.schemas import RejectedCountsOut, SuggestionReportOut, TopOut
++from lms.suggestions.views import Figures, stats
+ 
+-TOP = 5
+ 
+-
+-def suggestion_report(
++def _suggestions_in_range(
+     db: Session, first: datetime.date, last: datetime.date, branch_id: int | None
+-) -> SuggestionReportOut:
+-    start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
+-    end = datetime.datetime.combine(last + datetime.timedelta(days=1), datetime.time.min, LOCAL_TZ)
++) -> list[Suggestion]:
++    """The suggestions submitted from the start of ``first`` to the end of ``last``, by id."""
++    start, end = rules.local_day_range(first, last)
+     stmt = sa.select(Suggestion).where(Suggestion.submitted_at >= start, Suggestion.submitted_at < end)
+     if branch_id is not None:
+         stmt = stmt.where(Suggestion.branch_id == branch_id)
+-    suggestions = list(db.scalars(stmt.order_by(Suggestion.id)))
++    return list(db.scalars(stmt.order_by(Suggestion.id)))
+ 
+-    def count(*statuses: str) -> int:
+-        return sum(1 for s in suggestions if s.status in statuses)
+ 
+-    rejected = RejectedCountsOut(
+-        **{reason: sum(1 for s in suggestions if s.status == "rejected" and s.reject_reason == reason) for reason in REJECT_REASONS}
+-    )
+-    days = [
+-        (s.available_at.date() - s.submitted_at.date()).days
+-        for s in suggestions
+-        if s.available_at is not None
+-    ]
+-    average = None
+-    if days:
+-        mean = (Decimal(sum(days)) / Decimal(len(days))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+-        average = format(mean, "f")
+-    figures = stats(db, suggestions)
+-    ranked = sorted(suggestions, key=lambda s: (-figures[s.id][0], s.submitted_at, s.id))[:TOP]
++def _rejected_counts(suggestions: list[Suggestion]) -> RejectedCountsOut:
++    counts = Counter(s.reject_reason for s in suggestions if s.status == rules.REJECTED)
++    return RejectedCountsOut(**{reason: counts[reason] for reason in rules.REJECT_REASONS})
++
++
++def _average_days(suggestions: list[Suggestion]) -> str | None:
++    """The mean number of days from submission to availability, to one decimal place (half up)."""
++    days = [(s.available_at.date() - s.submitted_at.date()).days for s in suggestions if s.available_at is not None]
++    if not days:
++        return None
++    mean = (Decimal(sum(days)) / Decimal(len(days))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
++    return format(mean, "f")
++
++
++def _top(suggestions: list[Suggestion], figures: dict[int, Figures]) -> list[TopOut]:
++    ranked = sorted(suggestions, key=lambda s: (-figures[s.id].score, s.submitted_at, s.id))[: rules.REPORT_TOP]
++    return [TopOut(suggestion_id=s.id, title=s.title, score=figures[s.id].score) for s in ranked]
++
++
++def suggestion_report(
++    db: Session, first: datetime.date, last: datetime.date, branch_id: int | None
++) -> SuggestionReportOut:
++    suggestions = _suggestions_in_range(db, first, last, branch_id)
++    by_status = Counter(s.status for s in suggestions)
+     return SuggestionReportOut(
+         submitted=len(suggestions),
+-        approved=count("approved", "ordered", "available"),
+-        rejected=rejected,
+-        ordered=count("ordered"),
+-        available=count("available"),
+-        withdrawn=count("withdrawn"),
+-        merged=count("merged"),
+-        expired=count("expired"),
+-        average_days_to_available=average,
+-        top=[TopOut(suggestion_id=s.id, title=s.title, score=figures[s.id][0]) for s in ranked],
++        approved=sum(by_status[status] for status in rules.APPROVED_OR_LATER),
++        rejected=_rejected_counts(suggestions),
++        ordered=by_status[rules.ORDERED],
++        available=by_status[rules.AVAILABLE],
++        withdrawn=by_status[rules.WITHDRAWN],
++        merged=by_status[rules.MERGED],
++        expired=by_status[rules.EXPIRED],
++        average_days_to_available=_average_days(suggestions),
++        top=_top(suggestions, stats(db, suggestions)),
+     )
+diff --git a/lms/suggestions/review.py b/lms/suggestions/review.py
+index 6cafccb..8ebd6ce 100644
+--- a/lms/suggestions/review.py
++++ b/lms/suggestions/review.py
+@@ -1,4 +1,4 @@
+-"""Review of suggestions: approve, reject, merge, change an approval (LIB-SUG-15 to LIB-SUG-25)."""
++"""Review of suggestions: approve, reject, merge, change an approval."""
+ 
+ from __future__ import annotations
+ 
+@@ -10,23 +10,56 @@ from typing import Any
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import changes, record
++from lms.audit.service import changes
+ from lms.auth.models import User
+ from lms.catalog.models import Book
+-from lms.core.errors import Conflict, Forbidden, NotFound, ValidationFailed, reference_not_found
++from lms.core.errors import Conflict, Forbidden, ValidationFailed, reference_not_found
+ from lms.core.money import format_amount
+ from lms.notifications.service import notify_suggestion
+ from lms.suggestions import arrival, rules
++from lms.suggestions.checks import invalid_status
++from lms.suggestions.common import approval_of, get_suggestion_or_404, record_event
+ from lms.suggestions.models import Suggestion, Support
+-from lms.suggestions.service import invalid_status, supporters_of
+-
+-LIBRARIAN_LIMIT = Decimal(rules.LIBRARIAN_LIMIT)
++from lms.suggestions.views import supporters_of
+ 
+ 
+ def check_approval_rights(actor: User, quantity: int, price: Decimal) -> None:
+-    """LIB-SUG-20: a total above 300.00 is for admins only."""
+-    if actor.role != "admin" and quantity * price > LIBRARIAN_LIMIT:
+-        raise Forbidden("Approvals above 300.00 need an administrator")
++    """A total above the limit of a librarian is for admins only."""
++    if actor.role != rules.ADMIN_ROLE and quantity * price > rules.LIBRARIAN_LIMIT:
++        raise Forbidden(f"Approvals above {rules.LIBRARIAN_LIMIT} need an administrator")
++
++
++def _notify_approved(db: Session, now: datetime.datetime, suggestion: Suggestion) -> None:
++    notify_suggestion(
++        db,
++        now,
++        suggestion.member_id,
++        "suggestion_approved",
++        f'Your suggestion "{suggestion.title}" was approved and will be ordered.',
++        suggestion_id=suggestion.id,
++    )
++
++
++def _notify_rejected(db: Session, now: datetime.datetime, suggestion: Suggestion, reject_reason: str) -> None:
++    notify_suggestion(
++        db,
++        now,
++        suggestion.member_id,
++        "suggestion_rejected",
++        f'Your suggestion "{suggestion.title}" was rejected (reason: {reject_reason}).',
++        suggestion_id=suggestion.id,
++    )
++
++
++def _apply_approval(
++    suggestion: Suggestion, now: datetime.datetime, book: Book, quantity: int, estimated_price: Decimal, note: str
++) -> None:
++    suggestion.status = rules.APPROVED
++    suggestion.reviewed_at = now
++    suggestion.book_id = book.id
++    suggestion.quantity = quantity
++    suggestion.estimated_price = estimated_price
++    suggestion.review_note = note
+ 
+ 
+ def approve(
+@@ -40,8 +73,7 @@ def approve(
+     estimated_price: Decimal,
+     review_note: str,
+ ) -> Suggestion:
+-    """LIB-SUG-15, LIB-SUG-16."""
+-    if suggestion.status != "submitted":
++    if not suggestion.is_submitted:
+         raise invalid_status(suggestion, "approve")
+     if suggestion.isbn is not None and suggestion.isbn != book.isbn:
+         raise Conflict(
+@@ -49,64 +81,59 @@ def approve(
+             code="ISBN_MISMATCH",
+             details={"suggestion_isbn": suggestion.isbn, "book_isbn": book.isbn, "book_id": book.id},
+         )
+-    suggestion.status = "approved"
+-    suggestion.reviewed_at = now
+-    suggestion.book_id = book.id
+-    suggestion.quantity = quantity
+-    suggestion.estimated_price = estimated_price
+-    suggestion.review_note = review_note
+-    record(
++    _apply_approval(suggestion, now, book, quantity, estimated_price, review_note)
++    record_event(
+         db,
+-        at=now,
+-        event="suggestion_approved",
+-        actor_user_id=actor.id,
+-        entity_type="suggestion",
+-        entity_id=suggestion.id,
+-        details={
++        now,
++        actor.id,
++        "suggestion_approved",
++        suggestion.id,
++        {
+             "book_id": book.id,
+             "quantity": quantity,
+             "estimated_price": format_amount(estimated_price),
+             "review_note": review_note,
+         },
+     )
+-    notify_suggestion(
+-        db,
+-        now,
+-        suggestion.member_id,
+-        "suggestion_approved",
+-        f'Your suggestion "{suggestion.title}" was approved and will be ordered.',
+-        suggestion_id=suggestion.id,
+-    )
++    _notify_approved(db, now, suggestion)
+     return suggestion
+ 
+ 
++def _format_diff(diff: dict[str, Any]) -> dict[str, Any]:
++    """The diff of an approval for the audit log: the old and new price as amounts."""
++    if "estimated_price" in diff:
++        diff["estimated_price"] = {k: format_amount(v) for k, v in diff["estimated_price"].items()}
++    return diff
++
++
+ def change_approval(
+     db: Session, now: datetime.datetime, actor: User, suggestion: Suggestion, fields: dict[str, Any]
+ ) -> Suggestion:
+-    """LIB-SUG-24."""
+-    if suggestion.status != "approved":
++    if not suggestion.is_approved:
+         raise invalid_status(suggestion, "change the approval of")
+-    assert suggestion.quantity is not None and suggestion.estimated_price is not None
+-    quantity = fields.get("quantity", suggestion.quantity)
+-    price = fields.get("estimated_price", suggestion.estimated_price)
++    current = approval_of(suggestion)
++    quantity = fields.get("quantity", current.quantity)
++    price = fields.get("estimated_price", current.estimated_price)
+     check_approval_rights(actor, quantity, price)
+     diff = changes({name: getattr(suggestion, name) for name in fields}, fields)
+     for name, value in fields.items():
+         setattr(suggestion, name, value)
+-    if "estimated_price" in diff:
+-        diff["estimated_price"] = {k: format_amount(v) for k, v in diff["estimated_price"].items()}
+-    record(
+-        db,
+-        at=now,
+-        event="suggestion_approval_changed",
+-        actor_user_id=actor.id,
+-        entity_type="suggestion",
+-        entity_id=suggestion.id,
+-        details=diff,
+-    )
++    record_event(db, now, actor.id, "suggestion_approval_changed", suggestion.id, _format_diff(diff))
+     return suggestion
+ 
+ 
++def _check_already_owned(db: Session, reject_reason: str, book_id: int | None) -> int | None:
++    """For the reason ``already_owned`` the request must name an existing book; returns its id (``None`` for
++    other reasons)."""
++    if reject_reason != rules.ALREADY_OWNED:
++        return None
++    if book_id is None:
++        raise ValidationFailed.single("book_id", f"book_id is required when the reason is {rules.ALREADY_OWNED}")
++    if db.get(Book, book_id) is None:
++        raise reference_not_found("book_id", book_id)
++    return book_id
++
++
+ def reject(
+     db: Session,
+     now: datetime.datetime,
+@@ -118,78 +145,55 @@ def reject(
+     review_note: str,
+     book_id: int | None,
+ ) -> Suggestion:
+-    """LIB-SUG-17, LIB-SUG-18."""
+-    if reject_reason == "already_owned":
+-        if book_id is None:
+-            raise ValidationFailed.single("book_id", "book_id is required when the reason is already_owned")
+-        if db.get(Book, book_id) is None:
+-            raise reference_not_found("book_id", book_id)
+-    if suggestion.status not in ("submitted", "approved"):
++    owned_book_id = _check_already_owned(db, reject_reason, book_id)
++    if suggestion.status not in rules.REVIEWABLE_STATUSES:
+         raise invalid_status(suggestion, "reject")
+     old = suggestion.status
+-    suggestion.status = "rejected"
++    suggestion.status = rules.REJECTED
+     suggestion.reject_reason = reject_reason
+     suggestion.review_note = review_note
+     suggestion.reviewed_at = now
+-    record(
++    record_event(
+         db,
+-        at=now,
+-        event="suggestion_rejected",
+-        actor_user_id=actor.id,
+-        entity_type="suggestion",
+-        entity_id=suggestion.id,
+-        details={
+-            "status": {"old": old, "new": "rejected"},
++        now,
++        actor.id,
++        "suggestion_rejected",
++        suggestion.id,
++        {
++            "status": {"old": old, "new": rules.REJECTED},
+             "reject_reason": reject_reason,
+             "review_note": review_note,
+             "book_id": book_id,
+         },
+     )
+-    notify_suggestion(
+-        db,
+-        now,
+-        suggestion.member_id,
+-        "suggestion_rejected",
+-        f'Your suggestion "{suggestion.title}" was rejected (reason: {reject_reason}).',
+-        suggestion_id=suggestion.id,
+-    )
+-    if reject_reason == "already_owned":
+-        assert book_id is not None
+-        arrival.create_reservations(db, now, actor, holidays, suggestion, book_id)
++    _notify_rejected(db, now, suggestion, reject_reason)
++    if owned_book_id is not None:
++        arrival.create_reservations(db, now, actor, holidays, suggestion, owned_book_id)
+     return suggestion
+ 
+ 
+-def merge(
+-    db: Session, now: datetime.datetime, actor: User, source: Suggestion, target_id: int
+-) -> Suggestion:
+-    """LIB-SUG-22."""
+-    target = db.get(Suggestion, target_id)
+-    if target is None:
+-        raise NotFound(
+-            f"Suggestion {target_id} does not exist", details={"resource": "suggestion", "id": target_id}
+-        )
+-    if source.status != "submitted":
++def _move_supporters(db: Session, now: datetime.datetime, source: Suggestion, target: Suggestion) -> None:
++    """The member and the supporters of ``source`` become supporters of ``target``, unless they already are the
++    member or a supporter of it."""
++    already = {s.member_id for s in supporters_of(db, target.id)} | {target.member_id}
++    moving: dict[int, bool] = {source.member_id: True}  # member id -> reserve_on_arrival
++    for support in supporters_of(db, source.id):
++        moving.setdefault(support.member_id, support.reserve_on_arrival)
++    db.execute(sa.delete(Support).where(Support.suggestion_id == source.id))
++    for member_id, reserve in moving.items():
++        if member_id not in already:
++            db.add(Support(suggestion_id=target.id, member_id=member_id, reserve_on_arrival=reserve, created_at=now))
++
++
++def merge(db: Session, now: datetime.datetime, actor: User, source: Suggestion, target_id: int) -> Suggestion:
++    target = get_suggestion_or_404(db, target_id)
++    if not source.is_submitted:
+         raise invalid_status(source, "merge")
+-    if target.status not in ("submitted", "approved"):
++    if target.status not in rules.REVIEWABLE_STATUSES:
+         raise invalid_status(target, "merge into")
+-    existing = {s.member_id for s in supporters_of(db, target.id)} | {target.member_id}
+-    moving = [(source.member_id, True)] + [(s.member_id, s.reserve_on_arrival) for s in supporters_of(db, source.id)]
+-    db.execute(sa.delete(Support).where(Support.suggestion_id == source.id))
+-    for member_id, reserve in moving:
+-        if member_id in existing:
+-            continue
+-        existing.add(member_id)
+-        db.add(Support(suggestion_id=target.id, member_id=member_id, reserve_on_arrival=reserve, created_at=now))
+-    source.status = "merged"
++    _move_supporters(db, now, source, target)
++    source.status = rules.MERGED
+     source.merged_into_id = target.id
+     db.flush()
+-    record(
+-        db,
+-        at=now,
+-        event="suggestion_merged",
+-        actor_user_id=actor.id,
+-        entity_type="suggestion",
+-        entity_id=source.id,
+-        details={"into_suggestion_id": target.id},
+-    )
++    record_event(db, now, actor.id, "suggestion_merged", source.id, {"into_suggestion_id": target.id})
+     return target
+diff --git a/lms/suggestions/rules.py b/lms/suggestions/rules.py
+index fc9176f..67f4a26 100644
+--- a/lms/suggestions/rules.py
++++ b/lms/suggestions/rules.py
+@@ -1,16 +1,78 @@
+-"""Rules by membership type (section 33.2) and fixed limits of module 25."""
++"""Rules of purchase suggestions: weights and limits by membership type, fixed limits, statuses and reasons, and
++the time windows used by the report and the member summary."""
+ 
+ from __future__ import annotations
+ 
+-# Weight of a member in the score of a suggestion; guests cannot take part (LIB-SUG-03), so a member who became
+-# a guest later (LIB-SUG-37) counts for nothing.
++import datetime
++from decimal import Decimal
++from typing import Literal, get_args
++
++from lms.core.clock import LOCAL_TZ
++
++# --- weights and limits ---------------------------------------------------------------------
++
++# Weight of a member in the score of a suggestion; guests cannot take part, so a member who became a guest later
++# counts for nothing.
+ WEIGHTS = {"academic": 2, "student": 1, "staff": 1}
+ OPEN_LIMITS = {"student": 3, "academic": 10, "staff": 5, "guest": 0}
+ 
+-SUPPORT_LIMIT = 20  # LIB-SUG-13
+-SUPPORTERS_TO_KEEP = 3  # LIB-SUG-14
+-REJECTED_DAYS = 180  # LIB-SUG-03
+-SUBMITTED_EXPIRY_DAYS = 120  # LIB-SUG-34
+-APPROVED_EXPIRY_DAYS = 90  # LIB-SUG-34
+-LIBRARIAN_LIMIT = "300.00"  # LIB-SUG-20
++SUPPORT_LIMIT = 20  # open suggestions one member may support
++SUPPORTERS_TO_KEEP = 3  # a member cannot withdraw a suggestion that has this many supporters
++REJECTED_DAYS = 180  # the same ISBN cannot be suggested again by the member during this time after a rejection
++SUBMITTED_EXPIRY_DAYS = 120  # a submitted suggestion expires this long after it was submitted
++APPROVED_EXPIRY_DAYS = 90  # an approved suggestion expires this long after it was reviewed
++LIBRARIAN_LIMIT = Decimal("300.00")  # the largest total (quantity times price) a librarian may approve
++ADMIN_ROLE = "admin"
+ MIN_YEAR = 1450
++MIN_PRICE = Decimal("0.01")
++MAX_PRICE = Decimal("5000.00")
++MIN_QUANTITY = 1
++MAX_QUANTITY = 10
++MAX_LINE_QUANTITY = 100  # copies of one book in one purchase order
++REPORT_TOP = 5  # suggestions listed at the top of the report
++
++# --- statuses -------------------------------------------------------------------------------
++
++SUBMITTED = "submitted"
++APPROVED = "approved"
++ORDERED = "ordered"
++AVAILABLE = "available"
++REJECTED = "rejected"
++WITHDRAWN = "withdrawn"
++MERGED = "merged"
++EXPIRED = "expired"
++
++OPEN_STATUSES = (SUBMITTED, APPROVED, ORDERED)
++APPROVED_OR_LATER = (APPROVED, ORDERED, AVAILABLE)
++ORDERED_OR_APPROVED = (APPROVED, ORDERED)
++REVIEWABLE_STATUSES = (SUBMITTED, APPROVED)  # may be rejected, or be the target of a merge
++
++WITHDRAW_STATUSES_BY_MEMBER = (SUBMITTED,)
++WITHDRAW_STATUSES_BY_STAFF = (SUBMITTED, APPROVED)
++
++# --- reasons --------------------------------------------------------------------------------
++
++RejectReason = Literal["already_owned", "out_of_scope", "too_expensive", "not_available", "other"]
++REJECT_REASONS: tuple[str, ...] = get_args(RejectReason)
++ALREADY_OWNED = "already_owned"
++
++WITHDRAW_MEMBER_REQUEST = "member_request"  # withdrawn by the member or, for the member, by staff
++WITHDRAW_MEMBER_DEACTIVATED = "member_deactivated"
++
++
++# --- time windows ---------------------------------------------------------------------------
++
++
++def local_day_range(first: datetime.date, last: datetime.date) -> tuple[datetime.datetime, datetime.datetime]:
++    """The local-time window from the start of ``first`` up to (excluding) the day after ``last``."""
++    start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
++    end = datetime.datetime.combine(last + datetime.timedelta(days=1), datetime.time.min, LOCAL_TZ)
++    return start, end
++
++
++def local_year_range(year: int) -> tuple[datetime.datetime, datetime.datetime]:
++    """The local-time window of a calendar year, the end excluded."""
++    return (
++        datetime.datetime(year, 1, 1, tzinfo=LOCAL_TZ),
++        datetime.datetime(year + 1, 1, 1, tzinfo=LOCAL_TZ),
++    )
+diff --git a/lms/suggestions/schemas.py b/lms/suggestions/schemas.py
+index 6487d86..e8f8939 100644
+--- a/lms/suggestions/schemas.py
++++ b/lms/suggestions/schemas.py
+@@ -1,36 +1,59 @@
+-"""Request and response schemas of module 25 (section 33)."""
++"""Request and response schemas of purchase suggestions."""
+ 
+ from __future__ import annotations
+ 
+ from decimal import Decimal
+-from typing import Annotated, Literal
+-
+-from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
++from typing import Annotated, Any, Literal
++
++from pydantic import (
++    AfterValidator,
++    BaseModel,
++    Field,
++    StrictBool,
++    StrictInt,
++    ValidationInfo,
++    field_validator,
++    model_validator,
++)
++from pydantic_core import PydanticCustomError
+ 
+ from lms.catalog.isbn import normalize_isbn
+ from lms.core.money import Money
+ from lms.core.schemas import RequestModel
+-from lms.suggestions.rules import MIN_YEAR
++from lms.suggestions import rules
++from lms.suggestions.rules import MIN_YEAR, REJECT_REASONS, RejectReason
+ 
+ SuggestionStatus = Literal["submitted", "approved", "ordered", "available", "rejected", "withdrawn", "merged", "expired"]
+-RejectReason = Literal["already_owned", "out_of_scope", "too_expensive", "not_available", "other"]
+-REJECT_REASONS = ("already_owned", "out_of_scope", "too_expensive", "not_available", "other")
+ 
+-MIN_PRICE = Decimal("0.01")
+-MAX_PRICE = Decimal("5000.00")
++
++def _check_price(value: Decimal) -> Decimal:
++    if not rules.MIN_PRICE <= value <= rules.MAX_PRICE:
++        raise ValueError(f"estimated_price must be between {rules.MIN_PRICE} and {rules.MAX_PRICE}")
++    return value
++
+ 
+ Title = Annotated[str, Field(min_length=1, max_length=300)]
+ AuthorText = Annotated[str, Field(max_length=200)]
+ Reason = Annotated[str, Field(max_length=500)]
+ Year = Annotated[StrictInt, Field(ge=MIN_YEAR)]
+-Quantity = Annotated[StrictInt, Field(ge=1, le=10)]
++Quantity = Annotated[StrictInt, Field(ge=rules.MIN_QUANTITY, le=rules.MAX_QUANTITY)]
++EstimatedPrice = Annotated[Money, AfterValidator(_check_price)]
+ ReviewNote = Annotated[str, Field(max_length=500)]
+ 
++_STRING_ERROR = ("string_type", "Input should be a valid string")
++_INTEGER_ERROR = ("int_type", "Input should be a valid integer")
++_AMOUNT_ERROR = ("amount_type", 'amount must be a string such as "12.50"')
+ 
+-def _check_price(value: Decimal) -> Decimal:
+-    if not MIN_PRICE <= value <= MAX_PRICE:
+-        raise ValueError("estimated_price must be between 0.01 and 5000.00")
+-    return value
++# The fields of the patch models that are optional in a request but cannot be ``null``, with the error of their type.
++_NOT_NULLABLE = {
++    "title": _STRING_ERROR,
++    "author_text": _STRING_ERROR,
++    "reason": _STRING_ERROR,
++    "branch_id": _INTEGER_ERROR,
++    "quantity": _INTEGER_ERROR,
++    "estimated_price": _AMOUNT_ERROR,
++    "review_note": _STRING_ERROR,
++}
+ 
+ 
+ class _IsbnCheck:
+@@ -40,6 +63,18 @@ class _IsbnCheck:
+         return None if value is None else normalize_isbn(value)
+ 
+ 
++class _NoExplicitNull:
++    """Fields of a patch are ``None`` when absent; an explicit ``null`` is rejected for those that cannot be null."""
++
++    @field_validator(*_NOT_NULLABLE, mode="before", check_fields=False)
++    @classmethod
++    def _not_null(cls, value: Any, info: ValidationInfo) -> Any:
++        if value is None:
++            kind, message = _NOT_NULLABLE[str(info.field_name)]
++            raise PydanticCustomError(kind, message)
++        return value
++
++
+ class SuggestIn(_IsbnCheck, RequestModel):
+     member_id: StrictInt | None = None
+     title: Title
+@@ -50,15 +85,15 @@ class SuggestIn(_IsbnCheck, RequestModel):
+     branch_id: StrictInt
+ 
+ 
+-class SuggestPatchIn(_IsbnCheck, RequestModel):
++class SuggestPatchIn(_IsbnCheck, _NoExplicitNull, RequestModel):
+     """Any subset of the fields. Only ``isbn`` and ``publication_year`` may be ``null``."""
+ 
+-    title: Title = None  # type: ignore[assignment]
+-    author_text: AuthorText = None  # type: ignore[assignment]
++    title: Title | None = None
++    author_text: AuthorText | None = None
+     isbn: str | None = None
+     publication_year: Year | None = None
+-    reason: Reason = None  # type: ignore[assignment]
+-    branch_id: StrictInt = None  # type: ignore[assignment]
++    reason: Reason | None = None
++    branch_id: StrictInt | None = None
+ 
+ 
+ class SupportIn(RequestModel):
+@@ -68,24 +103,14 @@ class SupportIn(RequestModel):
+ class ApproveIn(RequestModel):
+     book_id: StrictInt
+     quantity: Quantity
+-    estimated_price: Money
++    estimated_price: EstimatedPrice
+     review_note: ReviewNote = ""
+ 
+-    @field_validator("estimated_price")
+-    @classmethod
+-    def _price(cls, value: Decimal) -> Decimal:
+-        return _check_price(value)
+-
+ 
+-class ApprovalPatchIn(RequestModel):
+-    quantity: Quantity = None  # type: ignore[assignment]
+-    estimated_price: Money = None  # type: ignore[assignment]
+-    review_note: ReviewNote = None  # type: ignore[assignment]
+-
+-    @field_validator("estimated_price")
+-    @classmethod
+-    def _price(cls, value: Decimal) -> Decimal:
+-        return _check_price(value)
++class ApprovalPatchIn(_NoExplicitNull, RequestModel):
++    quantity: Quantity | None = None
++    estimated_price: EstimatedPrice | None = None
++    review_note: ReviewNote | None = None
+ 
+ 
+ class RejectIn(RequestModel):
+@@ -111,7 +136,8 @@ class OrderIn(RequestModel):
+ 
+ 
+ class SuggestionOut(BaseModel):
+-    """Fields a reader must not see are left unset and dropped from the response (LIB-SUG-02, LIB-SUG-12)."""
++    """Fields a reader must not see are left unset and dropped from the response: staff get no ``mine`` and
++    ``supported_by_me``, and a member gets ``member_id`` only for their own suggestions."""
+ 
+     id: int
+     member_id: int | None = None
+@@ -153,12 +179,16 @@ class MemberSuggestionsOut(BaseModel):
+     supported: list[SuggestionOut]
+ 
+ 
+-class ProcessOut(BaseModel):
++class SuggestionProcessOut(BaseModel):
+     expired_submitted: int
+     expired_approved: int
+ 
+ 
++ProcessOut = SuggestionProcessOut
++
++
+ class RejectedCountsOut(BaseModel):
++    # One field for each reason of ``rules.REJECT_REASONS`` (checked below).
+     already_owned: int
+     out_of_scope: int
+     too_expensive: int
+@@ -166,6 +196,10 @@ class RejectedCountsOut(BaseModel):
+     other: int
+ 
+ 
++if tuple(RejectedCountsOut.model_fields) != REJECT_REASONS:
++    raise RuntimeError("RejectedCountsOut does not match rules.REJECT_REASONS")
++
++
+ class TopOut(BaseModel):
+     suggestion_id: int
+     title: str
+diff --git a/lms/suggestions/service.py b/lms/suggestions/service.py
+index e1edb4c..b6ad82b 100644
+--- a/lms/suggestions/service.py
++++ b/lms/suggestions/service.py
+@@ -1,317 +1,90 @@
+-"""Suggesting, changing, withdrawing and supporting (LIB-SUG-01 to LIB-SUG-14, LIB-SUG-46)."""
++"""Suggesting, changing, withdrawing and supporting.
++
++The reading code lives in ``views`` and the checks in ``checks``; their public names are re-exported here, because
++the other files of the package and the API layer import them from this module."""
+ 
+ from __future__ import annotations
+ 
+-import dataclasses
+ import datetime
+-from collections import defaultdict
+ from typing import Any
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import changes, record
++from lms.audit.service import changes
+ from lms.auth.models import User
+ from lms.branches.models import Branch
+-from lms.catalog.isbn import normalize_isbn
+-from lms.catalog.models import Book
+-from lms.catalog.service import is_lendable
+-from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_found
+-from lms.core.money import format_amount
+-from lms.core.text import normalize
+-from lms.core.timeutil import format_datetime
++from lms.core.errors import Conflict, reference_not_found
+ from lms.members.models import Member
+-from lms.suggestions import rules
+-from lms.suggestions.models import OPEN_STATUSES, Suggestion, Support
+-from lms.suggestions.schemas import SuggestionOut, SupporterOut
+-
+-# --- reading --------------------------------------------------------------------------------
+-
+-
+-@dataclasses.dataclass(frozen=True)
+-class Viewer:
+-    """Who reads suggestions: staff see everything; a member sees ``mine`` and ``supported_by_me`` and no
+-    ``member_id`` of other members' suggestions (LIB-SUG-02, LIB-SUG-12)."""
+-
+-    member_id: int | None = None  # None for staff
+-    hide_member_id: bool = False
+-
+-    @property
+-    def is_staff(self) -> bool:
+-        return self.member_id is None
+-
+-
+-STAFF = Viewer()
+-
+-
+-def get_suggestion_or_404(db: Session, suggestion_id: int) -> Suggestion:
+-    suggestion = db.get(Suggestion, suggestion_id)
+-    if suggestion is None:
+-        raise NotFound(
+-            f"Suggestion {suggestion_id} does not exist", details={"resource": "suggestion", "id": suggestion_id}
+-        )
+-    return suggestion
+-
+-
+-def _weight_case() -> Any:
+-    return sa.case(rules.WEIGHTS, value=Member.membership_type, else_=0)
+-
+-
+-def score_expr() -> Any:
+-    """LIB-SUG-12: the score of a suggestion as an SQL expression, for ordering."""
+-    owner = sa.select(_weight_case()).where(Member.id == Suggestion.member_id).correlate(Suggestion).scalar_subquery()
+-    supporters = (
+-        sa.select(sa.func.coalesce(sa.func.sum(_weight_case()), 0))
+-        .select_from(Support)
+-        .join(Member, Member.id == Support.member_id)
+-        .where(Support.suggestion_id == Suggestion.id)
+-        .correlate(Suggestion)
+-        .scalar_subquery()
+-    )
+-    return sa.func.coalesce(owner, 0) + supporters
+-
+-
+-def stats(db: Session, suggestions: list[Suggestion]) -> dict[int, tuple[int, int]]:
+-    """``{suggestion_id: (score, supporters)}`` (LIB-SUG-02)."""
+-    if not suggestions:
+-        return {}
+-    ids = [s.id for s in suggestions]
+-    score: dict[int, int] = defaultdict(int)
+-    count: dict[int, int] = defaultdict(int)
+-    owners = db.execute(
+-        sa.select(Member.id, Member.membership_type).where(Member.id.in_({s.member_id for s in suggestions}))
+-    )
+-    type_of = dict(owners.all())
+-    for s in suggestions:
+-        score[s.id] += rules.WEIGHTS.get(type_of[s.member_id], 0)
+-    rows = db.execute(
+-        sa.select(Support.suggestion_id, Member.membership_type)
+-        .join(Member, Member.id == Support.member_id)
+-        .where(Support.suggestion_id.in_(ids))
+-    )
+-    for suggestion_id, membership_type in rows:
+-        score[suggestion_id] += rules.WEIGHTS.get(membership_type, 0)
+-        count[suggestion_id] += 1
+-    return {i: (score[i], count[i]) for i in ids}
+-
+-
+-def to_outs(db: Session, suggestions: list[Suggestion], viewer: Viewer) -> list[SuggestionOut]:
+-    figures = stats(db, suggestions)
+-    supported: set[int] = set()
+-    if not viewer.is_staff and suggestions:
+-        supported = set(
+-            db.scalars(
+-                sa.select(Support.suggestion_id).where(
+-                    Support.member_id == viewer.member_id, Support.suggestion_id.in_([s.id for s in suggestions])
+-                )
+-            )
+-        )
+-    outs = []
+-    for s in suggestions:
+-        score, supporters = figures[s.id]
+-        fields: dict[str, Any] = dict(
+-            id=s.id,
+-            title=s.title,
+-            author_text=s.author_text,
+-            isbn=s.isbn,
+-            publication_year=s.publication_year,
+-            reason=s.reason,
+-            branch_id=s.branch_id,
+-            status=s.status,
+-            reject_reason=s.reject_reason,
+-            review_note=s.review_note,
+-            book_id=s.book_id,
+-            quantity=s.quantity,
+-            estimated_price=format_amount(s.estimated_price) if s.estimated_price is not None else None,
+-            purchase_order_id=s.purchase_order_id,
+-            merged_into_id=s.merged_into_id,
+-            withdraw_reason=s.withdraw_reason,
+-            submitted_at=format_datetime(s.submitted_at),
+-            reviewed_at=format_datetime(s.reviewed_at) if s.reviewed_at is not None else None,
+-            ordered_at=format_datetime(s.ordered_at) if s.ordered_at is not None else None,
+-            available_at=format_datetime(s.available_at) if s.available_at is not None else None,
+-            score=score,
+-            supporters=supporters,
+-        )
+-        if viewer.is_staff:
+-            fields["member_id"] = s.member_id
+-        else:
+-            mine = s.member_id == viewer.member_id
+-            if mine and not viewer.hide_member_id:
+-                fields["member_id"] = s.member_id
+-            fields["mine"] = mine
+-            fields["supported_by_me"] = s.id in supported
+-        outs.append(SuggestionOut(**fields))
+-    return outs
+-
+-
+-def to_out(db: Session, suggestion: Suggestion, viewer: Viewer) -> SuggestionOut:
+-    return to_outs(db, [suggestion], viewer)[0]
+-
+-
+-def list_stmt(
+-    viewer: Viewer,
+-    *,
+-    status: str | None,
+-    branch_id: int | None,
+-    member_id: int | None,
+-    q: str | None,
+-    isbn: str | None,
+-) -> sa.Select[tuple[Suggestion]]:
+-    """LIB-SUG-12."""
+-    stmt = sa.select(Suggestion).order_by(score_expr().desc(), Suggestion.submitted_at, Suggestion.id)
+-    if not viewer.is_staff:
+-        stmt = stmt.where(Suggestion.status.in_(OPEN_STATUSES))
+-    elif member_id is not None:
+-        stmt = stmt.where(Suggestion.member_id == member_id)
+-    if status is not None:
+-        stmt = stmt.where(Suggestion.status == status)
+-    if branch_id is not None:
+-        stmt = stmt.where(Suggestion.branch_id == branch_id)
+-    needle = normalize(q.strip()) if q is not None else ""
+-    if needle:
+-        stmt = stmt.where(
+-            sa.or_(
+-                sa.func.lms_normalize(Suggestion.title).contains(needle, autoescape=True),
+-                sa.func.lms_normalize(Suggestion.author_text).contains(needle, autoescape=True),
+-            )
+-        )
+-    if isbn is not None:
+-        try:
+-            stmt = stmt.where(Suggestion.isbn == normalize_isbn(isbn.strip()))
+-        except ValueError as exc:
+-            raise ValidationFailed.single("isbn", str(exc)) from None
+-    return stmt
+-
+-
+-def member_suggestions(db: Session, member_id: int, viewer: Viewer) -> tuple[list[SuggestionOut], list[SuggestionOut]]:
+-    """LIB-SUG-11."""
+-    own = list(db.scalars(sa.select(Suggestion).where(Suggestion.member_id == member_id).order_by(Suggestion.id.desc())))
+-    supported = list(
+-        db.scalars(
+-            sa.select(Suggestion)
+-            .join(Support, Support.suggestion_id == Suggestion.id)
+-            .where(Support.member_id == member_id, Suggestion.status.in_(OPEN_STATUSES))
+-            .order_by(Suggestion.id.desc())
+-        )
+-    )
+-    return to_outs(db, own, viewer), to_outs(db, supported, viewer)
+-
+-
+-def supporters_stmt(suggestion_id: int) -> sa.Select[Any]:
+-    """LIB-SUG-10."""
+-    return (
+-        sa.select(Support, Member)
+-        .join(Member, Member.id == Support.member_id)
+-        .where(Support.suggestion_id == suggestion_id)
+-        .order_by(Support.created_at, Support.member_id)
+-    )
+-
+-
+-def supporter_out(row: Any) -> SupporterOut:
+-    support, member = row
+-    return SupporterOut(
+-        member_id=member.id,
+-        full_name=member.full_name,
+-        membership_type=member.membership_type,
+-        reserve_on_arrival=support.reserve_on_arrival,
+-        created_at=format_datetime(support.created_at),
+-    )
+-
+-
+-def supporters_of(db: Session, suggestion_id: int) -> list[Support]:
+-    """The supports of a suggestion in support order."""
+-    return list(
+-        db.scalars(
+-            sa.select(Support).where(Support.suggestion_id == suggestion_id).order_by(Support.created_at, Support.id)
+-        )
+-    )
+-
+-
+-# --- checks ---------------------------------------------------------------------------------
+-
+-
+-def invalid_status(suggestion: Suggestion, action: str) -> Conflict:
+-    """LIB-SUG-46 and the other ``INVALID_SUGGESTION_STATUS`` cases."""
+-    return Conflict(
+-        f"Suggestion {suggestion.id} has status {suggestion.status}: {action} is not allowed",
+-        code="INVALID_SUGGESTION_STATUS",
+-        details={"id": suggestion.id, "status": suggestion.status},
+-    )
+-
+-
+-def check_may_take_part(member: Member) -> None:
+-    """LIB-SUG-03 steps 1 and 2, LIB-SUG-07."""
+-    if member.status == "passive":
+-        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
+-    if member.membership_type == "guest":
+-        raise Conflict(
+-            "Guests cannot suggest or support books",
+-            code="MEMBERSHIP_TYPE_NOT_ALLOWED",
+-            details={"membership_type": member.membership_type},
+-        )
++from lms.suggestions import rules, usage
++from lms.suggestions.checks import (
++    check_branch_active,
++    check_isbn_free,
++    check_may_take_part,
++    check_recently_rejected,
++    check_year,
++    invalid_status,
++    require_known_branch,
++)
++from lms.suggestions.common import get_suggestion_or_404, not_found, record_event
++from lms.suggestions.models import Suggestion, Support
++from lms.suggestions.views import (
++    STAFF,
++    Figures,
++    Viewer,
++    list_stmt,
++    member_suggestions,
++    score_expr,
++    stats,
++    supporter_out,
++    supporters_of,
++    supporters_stmt,
++    to_out,
++    to_outs,
++)
++
++__all__ = [
++    "STAFF",
++    "Figures",
++    "Viewer",
++    "check_may_take_part",
++    "check_year",
++    "get_member_or_reference_404",
++    "get_suggestion_or_404",
++    "invalid_status",
++    "list_stmt",
++    "member_suggestions",
++    "remove_support",
++    "require_known_branch",
++    "score_expr",
++    "stats",
++    "support",
++    "supporter_out",
++    "supporters_of",
++    "supporters_stmt",
++    "suggest",
++    "to_out",
++    "to_outs",
++    "update",
++    "withdraw",
++]
+ 
+-
+-def require_known_branch(db: Session, branch_id: int) -> Branch:
+-    """An unknown branch is a ``422`` here (LIB-SUG-01)."""
+-    branch = db.get(Branch, branch_id)
+-    if branch is None:
+-        raise ValidationFailed.single("branch_id", f"branch {branch_id} does not exist")
+-    return branch
+-
+-
+-def check_year(year: int | None, today: datetime.date) -> None:
+-    if year is not None and year > today.year:
+-        raise ValidationFailed.single("publication_year", f"publication_year must be between {rules.MIN_YEAR} and {today.year}")
+-
+-
+-def _check_branch_active(branch: Branch) -> None:
+-    if not branch.is_active:
+-        raise Conflict(
+-            f"Branch {branch.code} is inactive",
+-            code="BRANCH_INACTIVE",
+-            details={"field": "branch_id", "id": branch.id},
+-        )
+-
+-
+-def _check_isbn_free(db: Session, isbn: str, own_id: int | None) -> None:
+-    """LIB-SUG-03 steps 5 and 6."""
+-    book_id = db.scalar(sa.select(Book.id).where(Book.isbn == isbn))
+-    if book_id is not None and is_lendable(db, book_id):
+-        raise Conflict(
+-            "The library already owns this book", code="BOOK_ALREADY_OWNED", details={"book_id": book_id}
+-        )
+-    stmt = sa.select(Suggestion.id).where(Suggestion.isbn == isbn, Suggestion.status.in_(OPEN_STATUSES))
+-    if own_id is not None:
+-        stmt = stmt.where(Suggestion.id != own_id)
+-    duplicate = db.scalar(stmt.order_by(Suggestion.id).limit(1))
+-    if duplicate is not None:
+-        raise Conflict(
+-            "An open suggestion for this ISBN exists", code="DUPLICATE_SUGGESTION", details={"suggestion_id": duplicate}
+-        )
++# --- suggest, change, withdraw ------------------------------------------------------------------
+ 
+ 
+-def _check_recently_rejected(db: Session, member_id: int, isbn: str, today: datetime.date) -> None:
+-    """LIB-SUG-03 step 7."""
+-    last = db.scalar(
+-        sa.select(sa.func.max(Suggestion.reviewed_at)).where(
+-            Suggestion.member_id == member_id, Suggestion.isbn == isbn, Suggestion.status == "rejected"
+-        )
+-    )
+-    if last is None:
+-        return
+-    until = last.date() + datetime.timedelta(days=rules.REJECTED_DAYS)
+-    if today < until:
++def _require_may_suggest(db: Session, member: Member, branch: Branch) -> None:
++    """The member may take part, the branch is active and the member has not reached the limit of open suggestions."""
++    check_may_take_part(member)
++    check_branch_active(branch)
++    limit = rules.OPEN_LIMITS[member.membership_type]
++    if usage.open_count(db, member.id) >= limit:
+         raise Conflict(
+-            "The same ISBN was rejected recently",
+-            code="SUGGESTION_RECENTLY_REJECTED",
+-            details={"until": until.isoformat()},
++            "The member has reached the limit of open suggestions",
++            code="SUGGESTION_LIMIT_REACHED",
++            details={"limit": limit},
+         )
+ 
+ 
+-# --- suggest, change, withdraw ------------------------------------------------------------------
+-
+-
+ def suggest(
+     db: Session,
+     now: datetime.datetime,
+@@ -325,24 +98,10 @@ def suggest(
+     publication_year: int | None,
+     reason: str,
+ ) -> Suggestion:
+-    """LIB-SUG-01, LIB-SUG-03."""
+-    check_may_take_part(member)
+-    _check_branch_active(branch)
+-    limit = rules.OPEN_LIMITS[member.membership_type]
+-    open_count = db.scalar(
+-        sa.select(sa.func.count())
+-        .select_from(Suggestion)
+-        .where(Suggestion.member_id == member.id, Suggestion.status.in_(OPEN_STATUSES))
+-    )
+-    if (open_count or 0) >= limit:
+-        raise Conflict(
+-            "The member has reached the limit of open suggestions",
+-            code="SUGGESTION_LIMIT_REACHED",
+-            details={"limit": limit},
+-        )
++    _require_may_suggest(db, member, branch)
+     if isbn is not None:
+-        _check_isbn_free(db, isbn, None)
+-        _check_recently_rejected(db, member.id, isbn, now.date())
++        check_isbn_free(db, isbn, None)
++        check_recently_rejected(db, member.id, isbn, now.date())
+     suggestion = Suggestion(
+         member_id=member.id,
+         title=title,
+@@ -351,20 +110,19 @@ def suggest(
+         publication_year=publication_year,
+         reason=reason,
+         branch_id=branch.id,
+-        status="submitted",
++        status=rules.SUBMITTED,
+         review_note="",
+         submitted_at=now,
+     )
+     db.add(suggestion)
+     db.flush()
+-    record(
++    record_event(
+         db,
+-        at=now,
+-        event="suggestion_submitted",
+-        actor_user_id=actor.id,
+-        entity_type="suggestion",
+-        entity_id=suggestion.id,
+-        details={
++        now,
++        actor.id,
++        "suggestion_submitted",
++        suggestion.id,
++        {
+             "member_id": member.id,
+             "title": title,
+             "author_text": author_text,
+@@ -377,59 +135,68 @@ def suggest(
+     return suggestion
+ 
+ 
+-def update(
+-    db: Session, now: datetime.datetime, actor: User, suggestion: Suggestion, fields: dict[str, Any]
+-) -> Suggestion:
+-    """LIB-SUG-05. ``fields`` holds only the fields present in the request."""
+-    if suggestion.status != "submitted":
++def _validate_update(db: Session, suggestion: Suggestion, fields: dict[str, Any]) -> None:
++    if not suggestion.is_submitted:
+         raise invalid_status(suggestion, "change")
+     if "branch_id" in fields and fields["branch_id"] != suggestion.branch_id:
+-        _check_branch_active(db.get(Branch, fields["branch_id"]))  # type: ignore[arg-type]
++        check_branch_active(require_known_branch(db, fields["branch_id"]))
+     isbn = fields.get("isbn")
+     if isbn is not None and isbn != suggestion.isbn:
+-        _check_isbn_free(db, isbn, suggestion.id)
+-    diff = changes({name: getattr(suggestion, name) for name in fields}, fields)
++        check_isbn_free(db, isbn, suggestion.id)
++
++
++def _apply_fields(suggestion: Suggestion, fields: dict[str, Any]) -> None:
+     for name, value in fields.items():
+         setattr(suggestion, name, value)
++
++
++def update(
++    db: Session, now: datetime.datetime, actor: User, suggestion: Suggestion, fields: dict[str, Any]
++) -> Suggestion:
++    """Change a submitted suggestion. ``fields`` holds only the fields present in the request."""
++    _validate_update(db, suggestion, fields)
++    diff = changes({name: getattr(suggestion, name) for name in fields}, fields)
++    _apply_fields(suggestion, fields)
+     if diff:
+-        record(
+-            db,
+-            at=now,
+-            event="suggestion_updated",
+-            actor_user_id=actor.id,
+-            entity_type="suggestion",
+-            entity_id=suggestion.id,
+-            details=diff,
+-        )
++        record_event(db, now, actor.id, "suggestion_updated", suggestion.id, diff)
+     return suggestion
+ 
+ 
+-def withdraw(db: Session, now: datetime.datetime, actor: User, suggestion: Suggestion, *, by_member: bool) -> Suggestion:
+-    """LIB-SUG-06, LIB-SUG-14."""
+-    allowed = ("submitted",) if by_member else ("submitted", "approved")
++def _require_few_supporters(db: Session, suggestion: Suggestion) -> None:
++    """A member cannot withdraw a suggestion that many other members support."""
++    supporters = db.scalar(
++        sa.select(sa.func.count()).select_from(Support).where(Support.suggestion_id == suggestion.id)
++    )
++    if (supporters or 0) >= rules.SUPPORTERS_TO_KEEP:
++        raise Conflict(
++            "The suggestion has too many supporters to be withdrawn by the member",
++            code="SUGGESTION_HAS_SUPPORTERS",
++            details={"id": suggestion.id, "supporters": supporters},
++        )
++
++
++def withdraw(
++    db: Session, now: datetime.datetime, actor: User, suggestion: Suggestion, *, by_member: bool
++) -> Suggestion:
++    """Withdraw a suggestion. A member may do it only while it is submitted and has few supporters; staff may do it
++    also after approval. The reason is the same in both cases."""
++    allowed = rules.WITHDRAW_STATUSES_BY_MEMBER if by_member else rules.WITHDRAW_STATUSES_BY_STAFF
+     if suggestion.status not in allowed:
+         raise invalid_status(suggestion, "withdraw")
+     if by_member:
+-        supporters = db.scalar(
+-            sa.select(sa.func.count()).select_from(Support).where(Support.suggestion_id == suggestion.id)
+-        )
+-        if (supporters or 0) >= rules.SUPPORTERS_TO_KEEP:
+-            raise Conflict(
+-                "The suggestion has too many supporters to be withdrawn by the member",
+-                code="SUGGESTION_HAS_SUPPORTERS",
+-                details={"id": suggestion.id, "supporters": supporters},
+-            )
++        _require_few_supporters(db, suggestion)
+     old = suggestion.status
+-    suggestion.status = "withdrawn"
+-    suggestion.withdraw_reason = "member_request"
+-    record(
++    suggestion.withdraw(rules.WITHDRAW_MEMBER_REQUEST)
++    record_event(
+         db,
+-        at=now,
+-        event="suggestion_withdrawn",
+-        actor_user_id=actor.id,
+-        entity_type="suggestion",
+-        entity_id=suggestion.id,
+-        details={"status": {"old": old, "new": "withdrawn"}, "withdraw_reason": "member_request"},
++        now,
++        actor.id,
++        "suggestion_withdrawn",
++        suggestion.id,
++        {
++            "status": {"old": old, "new": rules.WITHDRAWN},
++            "withdraw_reason": rules.WITHDRAW_MEMBER_REQUEST,
++        },
+     )
+     return suggestion
+ 
+@@ -440,7 +207,6 @@ def withdraw(db: Session, now: datetime.datetime, actor: User, suggestion: Sugge
+ def support(
+     db: Session, now: datetime.datetime, actor: User, member: Member, suggestion: Suggestion, reserve_on_arrival: bool
+ ) -> Support:
+-    """LIB-SUG-07, LIB-SUG-13."""
+     check_may_take_part(member)
+     if not suggestion.is_open:
+         raise invalid_status(suggestion, "support")
+@@ -451,13 +217,7 @@ def support(
+     )
+     if existing is not None:
+         raise Conflict("The member already supports this suggestion", code="ALREADY_SUPPORTED")
+-    supported = db.scalar(
+-        sa.select(sa.func.count())
+-        .select_from(Support)
+-        .join(Suggestion, Suggestion.id == Support.suggestion_id)
+-        .where(Support.member_id == member.id, Suggestion.status.in_(OPEN_STATUSES))
+-    )
+-    if (supported or 0) >= rules.SUPPORT_LIMIT:
++    if usage.supported_count(db, member.id) >= rules.SUPPORT_LIMIT:
+         raise Conflict(
+             "The member has reached the limit of supported suggestions",
+             code="SUPPORT_LIMIT_REACHED",
+@@ -468,41 +228,31 @@ def support(
+     )
+     db.add(row)
+     db.flush()
+-    record(
++    record_event(
+         db,
+-        at=now,
+-        event="suggestion_supported",
+-        actor_user_id=actor.id,
+-        entity_type="suggestion",
+-        entity_id=suggestion.id,
+-        details={"member_id": member.id, "reserve_on_arrival": reserve_on_arrival},
++        now,
++        actor.id,
++        "suggestion_supported",
++        suggestion.id,
++        {"member_id": member.id, "reserve_on_arrival": reserve_on_arrival},
+     )
+     return row
+ 
+ 
+ def remove_support(db: Session, now: datetime.datetime, actor: User, member: Member, suggestion: Suggestion) -> None:
+-    """LIB-SUG-08."""
+-    row = db.scalar(
+-        sa.select(Support).where(Support.suggestion_id == suggestion.id, Support.member_id == member.id)
+-    )
++    row = db.scalar(sa.select(Support).where(Support.suggestion_id == suggestion.id, Support.member_id == member.id))
+     if row is None:
+-        raise NotFound(
++        raise not_found(
+             "The member does not support this suggestion",
+-            details={"resource": "support", "suggestion_id": suggestion.id, "member_id": member.id},
++            "support",
++            suggestion_id=suggestion.id,
++            member_id=member.id,
+         )
+     if not suggestion.is_open:
+         raise invalid_status(suggestion, "stop supporting")
+     db.delete(row)
+     db.flush()
+-    record(
+-        db,
+-        at=now,
+-        event="suggestion_support_removed",
+-        actor_user_id=actor.id,
+-        entity_type="suggestion",
+-        entity_id=suggestion.id,
+-        details={"member_id": member.id},
+-    )
++    record_event(db, now, actor.id, "suggestion_support_removed", suggestion.id, {"member_id": member.id})
+ 
+ 
+ def get_member_or_reference_404(db: Session, member_id: int) -> Member:
+diff --git a/lms/suggestions/usage.py b/lms/suggestions/usage.py
+index 6a45b77..d0a512c 100644
+--- a/lms/suggestions/usage.py
++++ b/lms/suggestions/usage.py
+@@ -1,4 +1,5 @@
+-"""Light-weight lookups and hooks of module 25 used by other modules (members, branches, catalog, purchasing).
++"""Light-weight lookups and hooks of the suggestions used by other modules (members, branches, catalog,
++purchasing).
+ 
+ Imports only models, rules, notifications and the audit log, so that the other modules can use it without import
+ cycles."""
+@@ -10,106 +11,114 @@ import datetime
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import record
+-from lms.core.clock import LOCAL_TZ
+-from lms.suggestions.models import OPEN_STATUSES, Suggestion, Support
++from lms.suggestions import rules
++from lms.suggestions.common import record_event
++from lms.suggestions.models import Suggestion, Support
+ from lms.suggestions.schemas import SuggestionSummaryOut
+ 
+ # --- effects on other modules ---------------------------------------------------------------
+ 
+ 
+ def branch_has_open(db: Session, branch_id: int) -> bool:
+-    """LIB-SUG-47."""
+-    stmt = sa.select(Suggestion.id).where(Suggestion.branch_id == branch_id, Suggestion.status.in_(OPEN_STATUSES))
++    """Whether a branch has an open suggestion."""
++    stmt = sa.select(Suggestion.id).where(Suggestion.branch_id == branch_id, Suggestion.status.in_(rules.OPEN_STATUSES))
+     return db.scalar(stmt.limit(1)) is not None
+ 
+ 
+ def book_in_use(db: Session, book_id: int) -> bool:
+-    """LIB-SUG-39: the book of an ``approved``, ``ordered`` or ``available`` suggestion cannot be deleted."""
++    """The book of an ``approved``, ``ordered`` or ``available`` suggestion cannot be deleted."""
+     stmt = sa.select(Suggestion.id).where(
+-        Suggestion.book_id == book_id, Suggestion.status.in_(("approved", "ordered", "available"))
++        Suggestion.book_id == book_id, Suggestion.status.in_(rules.APPROVED_OR_LATER)
+     )
+     return db.scalar(stmt.limit(1)) is not None
+ 
+ 
+ def book_open_count(db: Session, book_id: int) -> int:
+-    """LIB-SUG-41: ``BookOut.open_suggestions``."""
++    """The number of ``approved`` and ``ordered`` suggestions of a book (``BookOut.open_suggestions``)."""
+     stmt = sa.select(sa.func.count()).select_from(Suggestion).where(
+-        Suggestion.book_id == book_id, Suggestion.status.in_(("approved", "ordered"))
++        Suggestion.book_id == book_id, Suggestion.status.in_(rules.ORDERED_OR_APPROVED)
+     )
+     return db.scalar(stmt) or 0
+ 
+ 
+ def order_suggestion_ids(db: Session, order_id: int) -> list[int]:
+-    """LIB-SUG-40: ``suggestion_ids`` of a purchase order, ascending."""
++    """``suggestion_ids`` of a purchase order, ascending."""
+     return list(
+         db.scalars(sa.select(Suggestion.id).where(Suggestion.purchase_order_id == order_id).order_by(Suggestion.id))
+     )
+ 
+ 
+ def has_ordered(db: Session, order_id: int, book_id: int) -> bool:
+-    """LIB-SUG-30: the order has an ``ordered`` suggestion for the book."""
++    """Whether the order has an ``ordered`` suggestion for the book."""
+     stmt = sa.select(Suggestion.id).where(
+-        Suggestion.purchase_order_id == order_id, Suggestion.book_id == book_id, Suggestion.status == "ordered"
++        Suggestion.purchase_order_id == order_id,
++        Suggestion.book_id == book_id,
++        Suggestion.status == rules.ORDERED,
+     )
+     return db.scalar(stmt.limit(1)) is not None
+ 
+ 
++def _ordered_of_order(order_id: int) -> sa.Select[tuple[Suggestion]]:
++    """The ``ordered`` suggestions of a purchase order, by id."""
++    return (
++        sa.select(Suggestion)
++        .where(Suggestion.purchase_order_id == order_id, Suggestion.status == rules.ORDERED)
++        .order_by(Suggestion.id)
++    )
++
++
+ def _back_to_approved(suggestion: Suggestion) -> None:
+-    suggestion.status = "approved"
++    suggestion.status = rules.APPROVED
+     suggestion.purchase_order_id = None
+     suggestion.ordered_at = None
+ 
+ 
+ def on_order_lines_replaced(db: Session, order_id: int, book_ids: set[int]) -> None:
+-    """LIB-SUG-29: suggestions of the draft order whose book is no longer in its lines go back to ``approved``."""
+-    stmt = sa.select(Suggestion).where(Suggestion.purchase_order_id == order_id, Suggestion.status == "ordered")
+-    for suggestion in db.scalars(stmt.order_by(Suggestion.id)):
++    """Suggestions of the draft order whose book is no longer in its lines go back to ``approved``."""
++    for suggestion in db.scalars(_ordered_of_order(order_id)):
+         if suggestion.book_id not in book_ids:
+             _back_to_approved(suggestion)
+ 
+ 
+ def on_order_cancelled(db: Session, order_id: int) -> None:
+-    """LIB-SUG-29: the ``ordered`` suggestions of a cancelled order go back to ``approved``."""
+-    stmt = sa.select(Suggestion).where(Suggestion.purchase_order_id == order_id, Suggestion.status == "ordered")
+-    for suggestion in db.scalars(stmt.order_by(Suggestion.id)):
++    """The ``ordered`` suggestions of a cancelled order go back to ``approved``."""
++    for suggestion in db.scalars(_ordered_of_order(order_id)):
+         _back_to_approved(suggestion)
+ 
+ 
+ def on_member_deactivated(db: Session, now: datetime.datetime, actor_user_id: int | None, member_id: int) -> None:
+-    """LIB-SUG-36: ``submitted`` suggestions of the member are withdrawn and their supports of open suggestions
+-    removed; ``approved`` and ``ordered`` suggestions stay. Nobody is notified."""
++    """``submitted`` suggestions of the member are withdrawn and their supports of open suggestions removed;
++    ``approved`` and ``ordered`` suggestions stay. Nobody is notified."""
+     submitted = db.scalars(
+-        sa.select(Suggestion).where(Suggestion.member_id == member_id, Suggestion.status == "submitted").order_by(Suggestion.id)
++        sa.select(Suggestion)
++        .where(Suggestion.member_id == member_id, Suggestion.status == rules.SUBMITTED)
++        .order_by(Suggestion.id)
+     )
+     for suggestion in submitted:
+-        suggestion.status = "withdrawn"
+-        suggestion.withdraw_reason = "member_deactivated"
+-        record(
++        suggestion.withdraw(rules.WITHDRAW_MEMBER_DEACTIVATED)
++        record_event(
+             db,
+-            at=now,
+-            event="suggestion_withdrawn",
+-            actor_user_id=actor_user_id,
+-            entity_type="suggestion",
+-            entity_id=suggestion.id,
+-            details={"member_id": member_id, "withdraw_reason": "member_deactivated"},
++            now,
++            actor_user_id,
++            "suggestion_withdrawn",
++            suggestion.id,
++            {"member_id": member_id, "withdraw_reason": rules.WITHDRAW_MEMBER_DEACTIVATED},
+         )
+     supports = db.execute(
+         sa.select(Support, Suggestion.id)
+         .join(Suggestion, Suggestion.id == Support.suggestion_id)
+-        .where(Support.member_id == member_id, Suggestion.status.in_(OPEN_STATUSES))
++        .where(Support.member_id == member_id, Suggestion.status.in_(rules.OPEN_STATUSES))
+         .order_by(Support.id)
+     ).all()
+     for support, suggestion_id in supports:
+         db.delete(support)
+-        record(
++        record_event(
+             db,
+-            at=now,
+-            event="suggestion_support_removed",
+-            actor_user_id=actor_user_id,
+-            entity_type="suggestion",
+-            entity_id=suggestion_id,
+-            details={"member_id": member_id, "reason": "member_deactivated"},
++            now,
++            actor_user_id,
++            "suggestion_support_removed",
++            suggestion_id,
++            {"member_id": member_id, "reason": rules.WITHDRAW_MEMBER_DEACTIVATED},
+         )
+     db.flush()
+ 
+@@ -117,7 +126,7 @@ def on_member_deactivated(db: Session, now: datetime.datetime, actor_user_id: in
+ def open_count(db: Session, member_id: int) -> int:
+     """Open suggestions of the member (own)."""
+     stmt = sa.select(sa.func.count()).select_from(Suggestion).where(
+-        Suggestion.member_id == member_id, Suggestion.status.in_(OPEN_STATUSES)
++        Suggestion.member_id == member_id, Suggestion.status.in_(rules.OPEN_STATUSES)
+     )
+     return db.scalar(stmt) or 0
+ 
+@@ -128,15 +137,14 @@ def supported_count(db: Session, member_id: int) -> int:
+         sa.select(sa.func.count())
+         .select_from(Support)
+         .join(Suggestion, Suggestion.id == Support.suggestion_id)
+-        .where(Support.member_id == member_id, Suggestion.status.in_(OPEN_STATUSES))
++        .where(Support.member_id == member_id, Suggestion.status.in_(rules.OPEN_STATUSES))
+     )
+     return db.scalar(stmt) or 0
+ 
+ 
+ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> SuggestionSummaryOut:
+-    """LIB-SUG-38."""
+-    start = datetime.datetime(now.year, 1, 1, tzinfo=LOCAL_TZ)
+-    end = datetime.datetime(now.year + 1, 1, 1, tzinfo=LOCAL_TZ)
++    """The open, supported and this year's available suggestions of a member."""
++    start, end = rules.local_year_range(now.year)
+     available = db.scalar(
+         sa.select(sa.func.count())
+         .select_from(Suggestion)
+diff --git a/lms/suggestions/views.py b/lms/suggestions/views.py
+new file mode 100644
+index 0000000..598b82b
+--- /dev/null
++++ b/lms/suggestions/views.py
+@@ -0,0 +1,246 @@
++"""Reading suggestions: who sees what, scores, listing and the supporters of a suggestion."""
++
++from __future__ import annotations
++
++import dataclasses
++from collections import defaultdict
++from typing import Any, NamedTuple
++
++import sqlalchemy as sa
++from sqlalchemy.orm import Session
++
++from lms.catalog.isbn import normalize_isbn
++from lms.core.errors import ValidationFailed
++from lms.core.money import format_amount
++from lms.core.text import normalize
++from lms.core.timeutil import format_datetime
++from lms.members.models import Member
++from lms.suggestions import rules
++from lms.suggestions.common import filter_equal, format_optional_datetime
++from lms.suggestions.models import Suggestion, Support
++from lms.suggestions.schemas import SuggestionOut, SupporterOut
++
++
++@dataclasses.dataclass(frozen=True)
++class Viewer:
++    """Who reads suggestions: staff see everything; a member sees ``mine`` and ``supported_by_me`` and no
++    ``member_id`` of other members' suggestions."""
++
++    member_id: int | None = None  # None for staff
++    hide_member_id: bool = False
++
++    @property
++    def is_staff(self) -> bool:
++        return self.member_id is None
++
++
++STAFF = Viewer()
++
++
++class Figures(NamedTuple):
++    """The score of a suggestion and the number of its supporters."""
++
++    score: int
++    supporters: int
++
++
++# --- score ----------------------------------------------------------------------------------
++# The score of a suggestion (the weight of its owner plus the weights of its supporters) exists in two forms: as
++# SQL (``score_expr``), so that the database can order a listing by it, and in Python (``stats``), for the output
++# of a page that is already loaded. Both take the weights from ``rules.WEIGHTS``.
++
++
++def weight_of(membership_type: str) -> int:
++    """The weight of a member in a score, in Python."""
++    return rules.WEIGHTS.get(membership_type, 0)
++
++
++def _weight_case() -> Any:
++    """The weight of a member in a score, as an SQL expression."""
++    return sa.case(rules.WEIGHTS, value=Member.membership_type, else_=0)
++
++
++def score_expr() -> Any:
++    """The score of a suggestion as an SQL expression, for ordering."""
++    owner = sa.select(_weight_case()).where(Member.id == Suggestion.member_id).correlate(Suggestion).scalar_subquery()
++    supporters = (
++        sa.select(sa.func.coalesce(sa.func.sum(_weight_case()), 0))
++        .select_from(Support)
++        .join(Member, Member.id == Support.member_id)
++        .where(Support.suggestion_id == Suggestion.id)
++        .correlate(Suggestion)
++        .scalar_subquery()
++    )
++    return sa.func.coalesce(owner, 0) + supporters
++
++
++def stats(db: Session, suggestions: list[Suggestion]) -> dict[int, Figures]:
++    """The score and the number of supporters of each suggestion, by suggestion id (the Python form of the score)."""
++    if not suggestions:
++        return {}
++    ids = [s.id for s in suggestions]
++    score: dict[int, int] = defaultdict(int)
++    count: dict[int, int] = defaultdict(int)
++    owners = db.execute(
++        sa.select(Member.id, Member.membership_type).where(Member.id.in_({s.member_id for s in suggestions}))
++    )
++    type_of = dict(owners.all())
++    for s in suggestions:
++        score[s.id] += weight_of(type_of[s.member_id])
++    rows = db.execute(
++        sa.select(Support.suggestion_id, Member.membership_type)
++        .join(Member, Member.id == Support.member_id)
++        .where(Support.suggestion_id.in_(ids))
++    )
++    for suggestion_id, membership_type in rows:
++        score[suggestion_id] += weight_of(membership_type)
++        count[suggestion_id] += 1
++    return {i: Figures(score[i], count[i]) for i in ids}
++
++
++# --- output ---------------------------------------------------------------------------------
++
++_FORMATTED_FIELDS = ("estimated_price", "submitted_at", "reviewed_at", "ordered_at", "available_at")
++_VIEWER_FIELDS = ("member_id", "mine", "supported_by_me", "score", "supporters")
++# The fields of the output that are copied from the suggestion as they are.
++_COPIED_FIELDS = tuple(
++    name for name in SuggestionOut.model_fields if name not in _FORMATTED_FIELDS and name not in _VIEWER_FIELDS
++)
++
++
++def _formatted_fields(s: Suggestion) -> dict[str, Any]:
++    return {
++        "estimated_price": format_amount(s.estimated_price) if s.estimated_price is not None else None,
++        "submitted_at": format_datetime(s.submitted_at),
++        "reviewed_at": format_optional_datetime(s.reviewed_at),
++        "ordered_at": format_optional_datetime(s.ordered_at),
++        "available_at": format_optional_datetime(s.available_at),
++    }
++
++
++def _viewer_fields(s: Suggestion, viewer: Viewer, supported: set[int]) -> dict[str, Any]:
++    """The fields that depend on who reads: staff see ``member_id``; a member sees ``mine`` and
++    ``supported_by_me``, and ``member_id`` only of their own suggestions (unless it is hidden)."""
++    if viewer.is_staff:
++        return {"member_id": s.member_id}
++    mine = s.member_id == viewer.member_id
++    fields: dict[str, Any] = {"mine": mine, "supported_by_me": s.id in supported}
++    if mine and not viewer.hide_member_id:
++        fields["member_id"] = s.member_id
++    return fields
++
++
++def to_outs(db: Session, suggestions: list[Suggestion], viewer: Viewer) -> list[SuggestionOut]:
++    figures = stats(db, suggestions)
++    supported: set[int] = set()
++    if not viewer.is_staff and suggestions:
++        supported = set(
++            db.scalars(
++                sa.select(Support.suggestion_id).where(
++                    Support.member_id == viewer.member_id, Support.suggestion_id.in_([s.id for s in suggestions])
++                )
++            )
++        )
++    outs = []
++    for s in suggestions:
++        fields = {name: getattr(s, name) for name in _COPIED_FIELDS}
++        fields.update(_formatted_fields(s))
++        fields.update(_viewer_fields(s, viewer, supported))
++        fields.update(score=figures[s.id].score, supporters=figures[s.id].supporters)
++        outs.append(SuggestionOut(**fields))
++    return outs
++
++
++def to_out(db: Session, suggestion: Suggestion, viewer: Viewer) -> SuggestionOut:
++    return to_outs(db, [suggestion], viewer)[0]
++
++
++# --- listing --------------------------------------------------------------------------------
++
++
++def _text_filter(needle: str) -> sa.ColumnElement[bool]:
++    """The title or the author contains the (normalized) text."""
++    return sa.or_(
++        sa.func.lms_normalize(Suggestion.title).contains(needle, autoescape=True),
++        sa.func.lms_normalize(Suggestion.author_text).contains(needle, autoescape=True),
++    )
++
++
++def _parse_isbn(isbn: str) -> str:
++    try:
++        return normalize_isbn(isbn.strip())
++    except ValueError as exc:
++        raise ValidationFailed.single("isbn", str(exc)) from None
++
++
++def list_stmt(
++    viewer: Viewer,
++    *,
++    status: str | None,
++    branch_id: int | None,
++    member_id: int | None,
++    q: str | None,
++    isbn: str | None,
++) -> sa.Select[tuple[Suggestion]]:
++    """The listing, best score first. A member sees only open suggestions; ``member_id`` is for staff."""
++    stmt = sa.select(Suggestion).order_by(score_expr().desc(), Suggestion.submitted_at, Suggestion.id)
++    if viewer.is_staff:
++        stmt = filter_equal(stmt, Suggestion.member_id, member_id)
++    else:
++        stmt = stmt.where(Suggestion.status.in_(rules.OPEN_STATUSES))
++    stmt = filter_equal(stmt, Suggestion.status, status)
++    stmt = filter_equal(stmt, Suggestion.branch_id, branch_id)
++    needle = normalize(q.strip()) if q is not None else ""
++    if needle:
++        stmt = stmt.where(_text_filter(needle))
++    if isbn is not None:
++        stmt = stmt.where(Suggestion.isbn == _parse_isbn(isbn))
++    return stmt
++
++
++def member_suggestions(db: Session, member_id: int, viewer: Viewer) -> tuple[list[SuggestionOut], list[SuggestionOut]]:
++    """The suggestions of a member and the open ones the member supports, newest first."""
++    own = list(
++        db.scalars(sa.select(Suggestion).where(Suggestion.member_id == member_id).order_by(Suggestion.id.desc()))
++    )
++    supported = list(
++        db.scalars(
++            sa.select(Suggestion)
++            .join(Support, Support.suggestion_id == Suggestion.id)
++            .where(Support.member_id == member_id, Suggestion.status.in_(rules.OPEN_STATUSES))
++            .order_by(Suggestion.id.desc())
++        )
++    )
++    return to_outs(db, own, viewer), to_outs(db, supported, viewer)
++
++
++# --- supporters -----------------------------------------------------------------------------
++
++
++def supporters_stmt(suggestion_id: int) -> sa.Select[tuple[Support, Member]]:
++    return (
++        sa.select(Support, Member)
++        .join(Member, Member.id == Support.member_id)
++        .where(Support.suggestion_id == suggestion_id)
++        .order_by(Support.created_at, Support.member_id)
++    )
++
++
++def supporter_out(row: sa.Row[tuple[Support, Member]]) -> SupporterOut:
++    support, member = row
++    return SupporterOut(
++        member_id=member.id,
++        full_name=member.full_name,
++        membership_type=member.membership_type,
++        reserve_on_arrival=support.reserve_on_arrival,
++        created_at=format_datetime(support.created_at),
++    )
++
++
++def supporters_of(db: Session, suggestion_id: int) -> list[Support]:
++    """The supports of a suggestion in support order."""
++    return list(
++        db.scalars(
++            sa.select(Support).where(Support.suggestion_id == suggestion_id).order_by(Support.created_at, Support.id)
++        )
++    )
