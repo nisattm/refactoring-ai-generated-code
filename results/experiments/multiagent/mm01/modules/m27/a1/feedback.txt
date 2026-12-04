@@ -1,0 +1,2 @@
+Stopper failed:
+- API changed (descriptions only)

@@ -1,0 +1,5 @@
+These feedback tests passed before your changes and fail now:
+- T-PRE-37-a
+  TypeError: 'ChunkedIteratorResult' object is not subscriptable
+  at lms/preservation/reports.py:74
+

@@ -1,0 +1,2035 @@
+diff --git a/lms/access/__init__.py b/lms/access/__init__.py
+index e69de29..ca92733 100644
+--- a/lms/access/__init__.py
++++ b/lms/access/__init__.py
+@@ -0,0 +1,8 @@
++"""Member cards and building access.
++
++The package holds the library cards (issue, loss report, expiry), the gate scans (entry and exit),
++the day passes for visitors, the access bans, the occupancy of a branch with its settings, and the
++hooks and figures in ``usage.py`` that other modules call.
++
++``usage.py`` must stay free of imports from the other business modules, so that those modules can
++use it without import cycles. For the same reason this file imports nothing."""
+diff --git a/lms/access/bans.py b/lms/access/bans.py
+index b670587..bb27b3e 100644
+--- a/lms/access/bans.py
++++ b/lms/access/bans.py
+@@ -1,4 +1,4 @@
+-"""Access bans (LIB-ACC-29 to LIB-ACC-33)."""
++"""Access bans: create, look up and lift."""
+ 
+ from __future__ import annotations
+ 
+@@ -7,97 +7,106 @@ import datetime
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.access.models import AccessBan
+-from lms.access.rules import MAX_BAN_DAYS
++from lms.access.common import get_or_404, record_event
++from lms.access.models import CLOSED_BY_STAFF, AccessBan
++from lms.access.rules import BAN_LENGTH_TEXT, MAX_BAN_DAYS
+ from lms.access.usage import open_visit_of_member
+-from lms.audit.service import record
+ from lms.auth.models import User
+-from lms.core.errors import Conflict, NotFound, ValidationFailed
++from lms.core.errors import Conflict, ValidationFailed
+ from lms.members.models import Member
+ from lms.notifications.service import notify_access
+ 
+ 
+ def get_ban_or_404(db: Session, ban_id: int) -> AccessBan:
+-    ban = db.get(AccessBan, ban_id)
+-    if ban is None:
+-        raise NotFound(f"Access ban {ban_id} does not exist", details={"resource": "access_ban", "id": ban_id})
+-    return ban
++    return get_or_404(db, AccessBan, ban_id, "Access ban", "access_ban")
+ 
+ 
+-def create_ban(
+-    db: Session,
+-    now: datetime.datetime,
+-    actor: User,
+-    member: Member,
+-    reason: str,
+-    starts_on: datetime.date | None,
+-    ends_on: datetime.date,
+-) -> AccessBan:
+-    """LIB-ACC-29, LIB-ACC-33."""
+-    today = now.date()
+-    start = starts_on if starts_on is not None else today
++def _check_dates(start: datetime.date, ends_on: datetime.date, today: datetime.date) -> None:
++    """Both date problems are reported together in one 422."""
+     problems: list[dict[str, str]] = []
+     if start < today:
+         problems.append({"field": "starts_on", "problem": "starts_on must not be in the past"})
+     if ends_on < start:
+         problems.append({"field": "ends_on", "problem": "ends_on must not be before starts_on"})
+     elif (ends_on - start).days > MAX_BAN_DAYS:
+-        problems.append({"field": "ends_on", "problem": "ends_on must be at most 365 days after starts_on"})
++        problems.append({"field": "ends_on", "problem": f"ends_on must be {BAN_LENGTH_TEXT} after starts_on"})
+     if problems:
+         raise ValidationFailed(problems)
+-    overlapping = db.scalar(
++
++
++def _find_overlap(db: Session, member_id: int, start: datetime.date, ends_on: datetime.date) -> int | None:
++    """The id of the oldest ban of the member that is not lifted and overlaps the period, if any."""
++    return db.scalar(
+         sa.select(AccessBan.id)
+-        .where(
+-            AccessBan.member_id == member.id,
+-            AccessBan.lifted_at.is_(None),
+-            AccessBan.starts_on <= ends_on,
+-            AccessBan.ends_on >= start,
+-        )
++        .where(AccessBan.member_id == member_id, AccessBan.overlap_clause(start, ends_on))
+         .order_by(AccessBan.id)
+         .limit(1)
+     )
+-    if overlapping is not None:
+-        raise Conflict("The ban overlaps another ban", code="BAN_OVERLAPS", details={"ban_id": overlapping})
+-    ban = AccessBan(member_id=member.id, reason=reason, starts_on=start, ends_on=ends_on, created_by=actor.id)
+-    db.add(ban)
+-    db.flush()
+-    record(
++
++
++def _audit_created(db: Session, now: datetime.datetime, actor: User, ban: AccessBan) -> None:
++    record_event(
+         db,
+-        at=now,
+-        event="access_ban_created",
+-        actor_user_id=actor.id,
+-        entity_type="access_ban",
+-        entity_id=ban.id,
+-        details={
+-            "member_id": member.id,
+-            "reason": reason,
+-            "starts_on": start.isoformat(),
+-            "ends_on": ends_on.isoformat(),
++        now,
++        actor,
++        "access_ban_created",
++        "access_ban",
++        ban.id,
++        {
++            "member_id": ban.member_id,
++            "reason": ban.reason,
++            "starts_on": ban.starts_on.isoformat(),
++            "ends_on": ban.ends_on.isoformat(),
+         },
+     )
++
++
++def _notify_banned(db: Session, now: datetime.datetime, ban: AccessBan) -> None:
+     notify_access(
+-        db, now, member.id, "access_banned", f"You are banned from entering the library until {ends_on.isoformat()}."
++        db,
++        now,
++        ban.member_id,
++        "access_banned",
++        f"You are banned from entering the library until {ban.ends_on.isoformat()}.",
+     )
++
++
++def _close_open_visit(db: Session, now: datetime.datetime, member_id: int) -> None:
++    visit = open_visit_of_member(db, member_id)
++    if visit is not None:
++        visit.close(now, CLOSED_BY_STAFF)
++
++
++def create_ban(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    member: Member,
++    reason: str,
++    starts_on: datetime.date | None,
++    ends_on: datetime.date,
++) -> AccessBan:
++    """A ban from ``starts_on`` (today by default) to ``ends_on``; a ban that starts today ends an open visit."""
++    today = now.date()
++    start = starts_on if starts_on is not None else today
++    _check_dates(start, ends_on, today)
++    overlapping = _find_overlap(db, member.id, start, ends_on)
++    if overlapping is not None:
++        raise Conflict("The ban overlaps another ban", code="BAN_OVERLAPS", details={"ban_id": overlapping})
++    ban = AccessBan(member_id=member.id, reason=reason, starts_on=start, ends_on=ends_on, created_by=actor.id)
++    db.add(ban)
++    db.flush()
++    _audit_created(db, now, actor, ban)
++    _notify_banned(db, now, ban)
+     if start == today:
+-        visit = open_visit_of_member(db, member.id)
+-        if visit is not None:
+-            visit.left_at = now
+-            visit.closed_by = "staff"
++        _close_open_visit(db, now, member.id)
+     return ban
+ 
+ 
+ def lift_ban(db: Session, now: datetime.datetime, actor: User, ban: AccessBan) -> AccessBan:
+-    """LIB-ACC-30."""
++    """End a ban that is not lifted yet."""
+     if ban.lifted_at is not None:
+         raise Conflict("The ban is already lifted", code="BAN_ALREADY_LIFTED")
+     ban.lifted_at = now
+-    record(
+-        db,
+-        at=now,
+-        event="access_ban_lifted",
+-        actor_user_id=actor.id,
+-        entity_type="access_ban",
+-        entity_id=ban.id,
+-        details={"member_id": ban.member_id},
+-    )
++    record_event(db, now, actor, "access_ban_lifted", "access_ban", ban.id, {"member_id": ban.member_id})
+     return ban
+diff --git a/lms/access/cards.py b/lms/access/cards.py
+index 6972bf7..25318b7 100644
+--- a/lms/access/cards.py
++++ b/lms/access/cards.py
+@@ -1,13 +1,15 @@
+-"""Cards: issue, report, expiry (LIB-ACC-01 to LIB-ACC-09)."""
++"""Cards: issue, report, expiry."""
+ 
+ from __future__ import annotations
+ 
+ import datetime
++from decimal import Decimal
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.access.models import Card
++from lms.access.common import Problem, record_event, require
++from lms.access.models import CARD_ACTIVE, CARD_EXPIRED, Card
+ from lms.access.rules import (
+     CARD_FEES,
+     REPEAT_FEE,
+@@ -15,29 +17,34 @@ from lms.access.rules import (
+     REPEAT_WINDOW_DAYS,
+ )
+ from lms.access.usage import active_card, find_card, latest_card
+-from lms.audit.service import record
+ from lms.auth.models import User
+-from lms.core.errors import Conflict, NotFound
++from lms.core.errors import Conflict
+ from lms.core.money import format_amount
+ from lms.fines.service import create_fee
+ from lms.members.models import Member
+ from lms.notifications.service import notify_access
+ 
++CARD_REPLACEMENT_FEE_KIND = "card_replacement"
++
+ 
+ def get_card_or_404(db: Session, card_no: str) -> Card:
+-    card = find_card(db, card_no)
+-    if card is None:
+-        raise NotFound(f"Card {card_no} does not exist", details={"resource": "card", "card_no": card_no})
+-    return card
++    return require(find_card(db, card_no), "Card", card_no, "card", key_name="card_no")
+ 
+ 
+-def issue_card(db: Session, now: datetime.datetime, actor: User, member: Member) -> Card:
+-    """LIB-ACC-01 to LIB-ACC-04."""
+-    today = now.date()
++def membership_problem(member: Member, today: datetime.date) -> Problem | None:
++    """Why the membership does not allow a card or an entry (passive first, then expired), or ``None``."""
+     if member.status == "passive":
+-        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
++        return Problem("MEMBER_PASSIVE", "The member is passive")
+     if today > member.valid_until:
+-        raise Conflict("The membership has expired", code="MEMBERSHIP_EXPIRED")
++        return Problem("MEMBERSHIP_EXPIRED", "The membership has expired")
++    return None
++
++
++def _check_can_issue(db: Session, today: datetime.date, member: Member) -> None:
++    """The member is not passive, the membership is valid and there is no active card."""
++    problem = membership_problem(member, today)
++    if problem is not None:
++        raise problem.error()
+     current = active_card(db, member.id)
+     if current is not None:
+         raise Conflict(
+@@ -46,43 +53,70 @@ def issue_card(db: Session, now: datetime.datetime, actor: User, member: Member)
+             details={"card_no": current.card_no},
+         )
+ 
++
++def _replacement_fee(
++    db: Session, now: datetime.datetime, actor: User, member: Member, card: Card, replaces: Card
++) -> Decimal:
++    """Charge the fee for replacing a lost or damaged card; the third replacement within a year costs more."""
++    first = now.date() - datetime.timedelta(days=REPEAT_WINDOW_DAYS - 1)
++    earlier = db.scalar(
++        sa.select(sa.func.count())
++        .select_from(Card)
++        .where(
++            Card.member_id == member.id,
++            Card.replaces_id.is_not(None),
++            Card.issued_on >= first,
++            Card.id != card.id,
++        )
++    )
++    amount = REPEAT_FEE if (earlier or 0) + 1 >= REPEAT_REPLACEMENTS else CARD_FEES[replaces.status]
++    fee = create_fee(
++        db,
++        now,
++        actor,
++        member_id=member.id,
++        loan_id=None,
++        kind=CARD_REPLACEMENT_FEE_KIND,
++        amount=amount,
++        card_id=card.id,
++    )
++    card.fee_id = fee.id
++    return amount
++
++
++def issue_card(db: Session, now: datetime.datetime, actor: User, member: Member) -> Card:
++    """Issue a card to a member in good standing; a card that replaces a lost or damaged one costs a fee."""
++    today = now.date()
++    _check_can_issue(db, today, member)
++
+     previous = latest_card(db, member.id)
+     replaces = previous if previous is not None and previous.status in CARD_FEES else None
+     card = Card(
+         member_id=member.id,
+-        status="active",
++        status=CARD_ACTIVE,
+         issued_on=today,
+         expires_on=member.valid_until,
+         replaces_id=replaces.id if replaces is not None else None,
+     )
+     db.add(card)
+     db.flush()
++    amount: Decimal | None = None
+     if replaces is not None:
+-        first = today - datetime.timedelta(days=REPEAT_WINDOW_DAYS - 1)
+-        earlier = db.scalar(
+-            sa.select(sa.func.count())
+-            .select_from(Card)
+-            .where(Card.member_id == member.id, Card.replaces_id.is_not(None), Card.issued_on >= first, Card.id != card.id)
+-        )
+-        amount = REPEAT_FEE if (earlier or 0) + 1 >= REPEAT_REPLACEMENTS else CARD_FEES[replaces.status]
+-        fee = create_fee(
+-            db, now, actor, member_id=member.id, loan_id=None, kind="card_replacement", amount=amount, card_id=card.id
+-        )
+-        card.fee_id = fee.id
+-    record(
++        amount = _replacement_fee(db, now, actor, member, card, replaces)
++    record_event(
+         db,
+-        at=now,
+-        event="card_issued",
+-        actor_user_id=actor.id,
+-        entity_type="card",
+-        entity_id=card.id,
+-        details={
++        now,
++        actor,
++        "card_issued",
++        "card",
++        card.id,
++        {
+             "member_id": member.id,
+             "card_no": card.card_no,
+             "expires_on": card.expires_on.isoformat(),
+             "replaces_id": card.replaces_id,
+             "fee_id": card.fee_id,
+-            "fee_amount": format_amount(amount) if replaces is not None else None,
++            "fee_amount": format_amount(amount) if amount is not None else None,
+         },
+     )
+     notify_access(
+@@ -92,28 +126,26 @@ def issue_card(db: Session, now: datetime.datetime, actor: User, member: Member)
+ 
+ 
+ def report_card(db: Session, now: datetime.datetime, actor: User, card: Card, reason: str) -> Card:
+-    """LIB-ACC-05."""
+-    if card.status != "active":
++    """An active card is reported ``lost`` or ``damaged`` and ends today."""
++    if card.status != CARD_ACTIVE:
+         raise Conflict("The card is not active", code="CARD_NOT_ACTIVE", details={"status": card.status})
+-    card.status = reason
+-    card.ended_on = now.date()
+-    record(
++    card.end(reason, now.date())
++    record_event(
+         db,
+-        at=now,
+-        event="card_reported",
+-        actor_user_id=actor.id,
+-        entity_type="card",
+-        entity_id=card.id,
+-        details={"member_id": card.member_id, "card_no": card.card_no, "reason": reason},
++        now,
++        actor,
++        "card_reported",
++        "card",
++        card.id,
++        {"member_id": card.member_id, "card_no": card.card_no, "reason": reason},
+     )
+     return card
+ 
+ 
+ def expire_cards(db: Session, today: datetime.date) -> int:
+-    """LIB-ACC-08: ``active`` cards with ``expires_on`` before today become ``expired``."""
+-    cards = db.scalars(sa.select(Card).where(Card.status == "active", Card.expires_on < today)).all()
++    """``active`` cards with ``expires_on`` before today become ``expired``."""
++    cards = db.scalars(sa.select(Card).where(Card.status == CARD_ACTIVE, Card.expires_on < today)).all()
+     for card in cards:
+-        card.status = "expired"
+-        card.ended_on = today
++        card.end(CARD_EXPIRED, today)
+     db.flush()
+     return len(cards)
+diff --git a/lms/access/common.py b/lms/access/common.py
+new file mode 100644
+index 0000000..a49e782
+--- /dev/null
++++ b/lms/access/common.py
+@@ -0,0 +1,68 @@
++"""Helpers shared by the service files of the package: lookups that fail with 404, the audit event
++call and a refusal (code, message, details) that is raised or stored by the caller.
++
++Not imported by ``usage.py``, which must stay free of imports from the other business modules."""
++
++from __future__ import annotations
++
++import datetime
++from typing import Any, NamedTuple, TypeVar
++
++from sqlalchemy.orm import Session
++
++from lms.audit.service import record
++from lms.auth.models import User
++from lms.branches.models import Branch
++from lms.core.errors import Conflict, NotFound
++
++T = TypeVar("T")
++
++
++def require(found: T | None, label: str, key: object, resource: str, key_name: str = "id") -> T:
++    """``found`` itself, or a 404 that names the thing by ``label``, ``key`` and the ``details``."""
++    if found is None:
++        raise NotFound(f"{label} {key} does not exist", details={"resource": resource, key_name: key})
++    return found
++
++
++def get_or_404(db: Session, model: type[T], ident: int, label: str, resource: str) -> T:
++    """The row of ``model`` with this primary key, or a 404."""
++    return require(db.get(model, ident), label, ident, resource)
++
++
++def record_event(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    event: str,
++    entity_type: str,
++    entity_id: int | None,
++    details: dict[str, Any],
++) -> None:
++    """Write one audit event of the actor."""
++    record(
++        db,
++        at=now,
++        event=event,
++        actor_user_id=actor.id,
++        entity_type=entity_type,
++        entity_id=entity_id,
++        details=details,
++    )
++
++
++class Problem(NamedTuple):
++    """A refusal: error code, message and optional details. Raised as a conflict or stored by the gate."""
++
++    code: str
++    message: str
++    details: dict[str, Any] | None = None
++
++    def error(self) -> Conflict:
++        if self.details is None:
++            return Conflict(self.message, code=self.code)
++        return Conflict(self.message, code=self.code, details=self.details)
++
++
++def branch_inactive_problem(branch: Branch) -> Problem:
++    return Problem("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", {"field": "branch_id", "id": branch.id})
+diff --git a/lms/access/gate.py b/lms/access/gate.py
+index 3aa7ea8..e34d35c 100644
+--- a/lms/access/gate.py
++++ b/lms/access/gate.py
+@@ -1,4 +1,4 @@
+-"""Gate scans, closing visits and the daily process (LIB-ACC-14 to LIB-ACC-24, LIB-ACC-45, LIB-ACC-52)."""
++"""Gate scans, closing visits and the daily process."""
+ 
+ from __future__ import annotations
+ 
+@@ -9,21 +9,59 @@ from typing import Any, NoReturn
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.access.cards import expire_cards
+-from lms.access.models import AccessAlert, AccessBan, Card, DayPass, DeniedScan, Visit
++from lms.access.cards import expire_cards, get_card_or_404, membership_problem
++from lms.access.common import (
++    Problem,
++    branch_inactive_problem,
++    get_or_404,
++    record_event,
++)
++from lms.access.models import (
++    CARD_ACTIVE,
++    CARD_LOST,
++    CLOSED_BY_CLOSING,
++    CLOSED_BY_EXIT,
++    CLOSED_BY_STAFF,
++    DIRECTION_OUT,
++    PASS_UNUSED,
++    PASS_USED,
++    RESULT_ENTERED,
++    RESULT_LEFT,
++    AccessAlert,
++    AccessBan,
++    Card,
++    DayPass,
++    DeniedScan,
++    Visit,
++)
+ from lms.access.occupancy import occupancy, settings_of
++from lms.access.passes import expire_passes, get_pass_by_code_or_404
+ from lms.access.schemas import ProcessOut, ScanOut
+-from lms.access.usage import find_card, open_visit_of_member
+-from lms.audit.service import record
++from lms.access.usage import open_visit_of_member
+ from lms.auth.models import User
+ from lms.branches.models import Branch
+ from lms.core.clock import LOCAL_TZ
+-from lms.core.errors import Conflict, NotFound
++from lms.core.errors import Conflict, ValidationFailed
+ from lms.equipment.rules import desk_open
+ from lms.members.models import Member
+ from lms.notifications.service import notify_access
+ from lms.staff.schedule import load_schedule
+ 
++LOST_CARD_USED_TEXT = "Your lost library card {card_no} was used at the gate."
++
++
++def _alert_lost_card(db: Session, now: datetime.datetime, branch_id: int, card: Card) -> None:
++    """Staff are alerted and the member is told that a lost card was used at the gate."""
++    db.add(AccessAlert(card_id=card.id, branch_id=branch_id, at=now))
++    notify_access(
++        db,
++        now,
++        card.member_id,
++        "lost_card_used",
++        LOST_CARD_USED_TEXT.format(card_no=card.card_no),
++        card_id=card.id,
++    )
++
+ 
+ def _deny(
+     db: Session,
+@@ -36,8 +74,9 @@ def _deny(
+     card: Card | None = None,
+     day_pass: DayPass | None = None,
+ ) -> NoReturn:
+-    """A refused entry scan is stored with its error code (LIB-ACC-45); the refusal itself keeps its
+-    changes (LIB-TECH-08 exception, like a failed login): they are committed before the error is raised."""
++    """A refused entry scan is stored with its error code. The refusal itself keeps its changes, like a
++    failed login (the usual rollback of a failed request does not apply): they are committed before the
++    error is raised."""
+     db.add(
+         DeniedScan(
+             branch_id=branch_id,
+@@ -47,43 +86,69 @@ def _deny(
+             at=now,
+         )
+     )
+-    if card is not None and code == "CARD_NOT_ACTIVE" and card.status == "lost":  # LIB-ACC-21
+-        db.add(AccessAlert(card_id=card.id, branch_id=branch_id, at=now))
+-        notify_access(
+-            db,
+-            now,
+-            card.member_id,
+-            "lost_card_used",
+-            f"Your lost library card {card.card_no} was used at the gate.",
+-            card_id=card.id,
+-        )
++    if card is not None and code == "CARD_NOT_ACTIVE" and card.status == CARD_LOST:
++        _alert_lost_card(db, now, branch_id, card)
+     db.commit()
+     raise Conflict(message, code=code, details=details or {})
+ 
+ 
++class _Denier:
++    """Refuses the entry of one person at one branch: ``deny(code, message, details)``."""
++
++    def __init__(
++        self,
++        db: Session,
++        now: datetime.datetime,
++        branch: Branch,
++        *,
++        card: Card | None = None,
++        day_pass: DayPass | None = None,
++    ) -> None:
++        self._db = db
++        self._now = now
++        self._branch = branch
++        self._card = card
++        self._day_pass = day_pass
++
++    def __call__(self, code: str, message: str, details: dict[str, Any] | None = None) -> NoReturn:
++        _deny(
++            self._db,
++            self._now,
++            self._branch.id,
++            code,
++            message,
++            details,
++            card=self._card,
++            day_pass=self._day_pass,
++        )
++
++    def problem(self, problem: Problem) -> NoReturn:
++        self(*problem)
++
++
+ def branch_open_now(
+     db: Session, now: datetime.datetime, holidays: Container[datetime.date], branch_id: int
+ ) -> bool:
+-    """LIB-STF-09: the branch is open on the date and within its hours."""
++    """The branch is open on the date and within its hours."""
+     return desk_open(now, holidays, load_schedule(db, branch_id))
+ 
+ 
+ def _open_visit_of_pass(db: Session, day_pass_id: int) -> Visit | None:
+-    stmt = sa.select(Visit).where(Visit.day_pass_id == day_pass_id, Visit.left_at.is_(None))
++    stmt = sa.select(Visit).where(Visit.day_pass_id == day_pass_id, Visit.is_open)
+     return db.scalar(stmt.limit(1))
+ 
+ 
+ def _scanned(
+     db: Session, now: datetime.datetime, actor: User, direction: str, result: str, visit: Visit
+ ) -> ScanOut:
+-    record(
++    record_event(
+         db,
+-        at=now,
+-        event="access_scanned",
+-        actor_user_id=actor.id,
+-        entity_type="visit",
+-        entity_id=visit.id,
+-        details={
++        now,
++        actor,
++        "access_scanned",
++        "visit",
++        visit.id,
++        {
+             "branch_id": visit.branch_id,
+             "direction": direction,
+             "result": result,
+@@ -96,18 +161,51 @@ def _scanned(
+ 
+ 
+ def _leave(db: Session, now: datetime.datetime, branch: Branch, visit: Visit | None) -> Visit:
+-    """LIB-ACC-17: close the open visit of the scanned person (``exit``)."""
++    """Close the open visit of the scanned person (closed by ``exit``)."""
+     if visit is None:
+         raise Conflict("The person is not inside", code="NOT_INSIDE")
+     if visit.branch_id != branch.id:
+         raise Conflict(
+             "The person is inside another branch", code="WRONG_BRANCH", details={"branch_id": visit.branch_id}
+         )
+-    visit.left_at = now
+-    visit.closed_by = "exit"
++    visit.close(now, CLOSED_BY_EXIT)
+     return visit
+ 
+ 
++def _scan_member(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    holidays: Container[datetime.date],
++    branch: Branch,
++    direction: str,
++    card_no: str,
++) -> ScanOut:
++    card = get_card_or_404(db, card_no)
++    if direction == DIRECTION_OUT:
++        visit = _leave(db, now, branch, open_visit_of_member(db, card.member_id))
++        return _scanned(db, now, actor, direction, RESULT_LEFT, visit)
++    visit = _enter_member(db, now, holidays, branch, card)
++    return _scanned(db, now, actor, direction, RESULT_ENTERED, visit)
++
++
++def _scan_pass(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    holidays: Container[datetime.date],
++    branch: Branch,
++    direction: str,
++    pass_code: str,
++) -> ScanOut:
++    day_pass = get_pass_by_code_or_404(db, pass_code)
++    if direction == DIRECTION_OUT:
++        visit = _leave(db, now, branch, _open_visit_of_pass(db, day_pass.id))
++        return _scanned(db, now, actor, direction, RESULT_LEFT, visit)
++    visit = _enter_pass(db, now, holidays, branch, day_pass)
++    return _scanned(db, now, actor, direction, RESULT_ENTERED, visit)
++
++
+ def scan(
+     db: Session,
+     now: datetime.datetime,
+@@ -118,94 +216,55 @@ def scan(
+     card_no: str | None,
+     pass_code: str | None,
+ ) -> ScanOut:
+-    """LIB-ACC-14 to LIB-ACC-19."""
++    """A scan of a member card or of a day pass code, in or out."""
+     if card_no is not None:
+-        card = find_card(db, card_no)
+-        if card is None:
+-            raise NotFound(f"Card {card_no} does not exist", details={"resource": "card", "card_no": card_no})
+-        if direction == "out":
+-            visit = _leave(db, now, branch, open_visit_of_member(db, card.member_id))
+-            return _scanned(db, now, actor, direction, "left", visit)
+-        visit = _enter_member(db, now, holidays, branch, card)
+-        return _scanned(db, now, actor, direction, "entered", visit)
+-
+-    assert pass_code is not None
+-    day_pass = db.scalar(sa.select(DayPass).where(DayPass.code == pass_code))
+-    if day_pass is None:
+-        raise NotFound(f"Day pass {pass_code} does not exist", details={"resource": "day_pass", "code": pass_code})
+-    if direction == "out":
+-        visit = _leave(db, now, branch, _open_visit_of_pass(db, day_pass.id))
+-        return _scanned(db, now, actor, direction, "left", visit)
+-    visit = _enter_pass(db, now, holidays, branch, day_pass)
+-    return _scanned(db, now, actor, direction, "entered", visit)
++        return _scan_member(db, now, actor, holidays, branch, direction, card_no)
++    if pass_code is None:
++        raise ValidationFailed([{"field": "card_no", "problem": "card_no or pass_code is required"}])
++    return _scan_pass(db, now, actor, holidays, branch, direction, pass_code)
+ 
+ 
+-def _check_capacity(db: Session, now: datetime.datetime, branch: Branch, **who: Any) -> None:
+-    capacity = settings_of(db, branch.id)["capacity"]
++def _check_capacity(db: Session, branch: Branch, deny: _Denier) -> None:
++    capacity = settings_of(db, branch.id).capacity
+     if capacity is not None and occupancy(db, branch.id) >= capacity:
+-        _deny(db, now, branch.id, "BRANCH_FULL", "The branch is full", {"capacity": capacity}, **who)
++        deny("BRANCH_FULL", "The branch is full", {"capacity": capacity})
++
++
++def _active_ban(db: Session, member_id: int, today: datetime.date) -> AccessBan | None:
++    """The ban in force today that lasts longest."""
++    return db.scalar(
++        sa.select(AccessBan)
++        .where(AccessBan.member_id == member_id, AccessBan.in_force_clause(today))
++        .order_by(AccessBan.ends_on.desc(), AccessBan.id.desc())
++        .limit(1)
++    )
+ 
+ 
+ def _enter_member(
+     db: Session, now: datetime.datetime, holidays: Container[datetime.date], branch: Branch, card: Card
+ ) -> Visit:
+-    """LIB-ACC-15, LIB-ACC-16."""
++    """Let a member in, or refuse with the first failing check, in this order."""
++    deny = _Denier(db, now, branch, card=card)
+     today = now.date()
+-    if card.status != "active":
+-        _deny(db, now, branch.id, "CARD_NOT_ACTIVE", "The card is not active", {"status": card.status}, card=card)
+-    member = db.get(Member, card.member_id)
+-    assert member is not None
+-    if member.status == "passive":
+-        _deny(db, now, branch.id, "MEMBER_PASSIVE", "The member is passive", card=card)
+-    if today > member.valid_until:
+-        _deny(db, now, branch.id, "MEMBERSHIP_EXPIRED", "The membership has expired", card=card)
++    if card.status != CARD_ACTIVE:
++        deny("CARD_NOT_ACTIVE", "The card is not active", {"status": card.status})
++    member = get_or_404(db, Member, card.member_id, "Member", "member")
++    problem = membership_problem(member, today)
++    if problem is not None:
++        deny.problem(problem)
+     if not branch.is_active:
+-        _deny(
+-            db,
+-            now,
+-            branch.id,
+-            "BRANCH_INACTIVE",
+-            f"Branch {branch.code} is inactive",
+-            {"field": "branch_id", "id": branch.id},
+-            card=card,
+-        )
++        deny.problem(branch_inactive_problem(branch))
+     if not branch_open_now(db, now, holidays, branch.id):
+-        _deny(db, now, branch.id, "BRANCH_NOT_OPEN", "The branch is not open now", {"branch_id": branch.id}, card=card)
+-    ban = db.scalar(
+-        sa.select(AccessBan)
+-        .where(
+-            AccessBan.member_id == member.id,
+-            AccessBan.lifted_at.is_(None),
+-            AccessBan.starts_on <= today,
+-            AccessBan.ends_on >= today,
+-        )
+-        .order_by(AccessBan.ends_on.desc(), AccessBan.id.desc())
+-        .limit(1)
+-    )
++        deny("BRANCH_NOT_OPEN", "The branch is not open now", {"branch_id": branch.id})
++    ban = _active_ban(db, member.id, today)
+     if ban is not None:
+-        _deny(
+-            db,
+-            now,
+-            branch.id,
+-            "ACCESS_BANNED",
+-            "The member is banned from entering",
+-            {"ends_on": ban.ends_on.isoformat()},
+-            card=card,
+-        )
+-    if member.membership_type == "guest" and not settings_of(db, branch.id)["guest_entry"]:
+-        _deny(db, now, branch.id, "GUEST_ENTRY_NOT_ALLOWED", "Guests may not enter this branch", card=card)
++        deny("ACCESS_BANNED", "The member is banned from entering", {"ends_on": ban.ends_on.isoformat()})
++    if member.membership_type == "guest" and not settings_of(db, branch.id).guest_entry:
++        deny("GUEST_ENTRY_NOT_ALLOWED", "Guests may not enter this branch")
+     inside = open_visit_of_member(db, member.id)
+     if inside is not None:
+-        _deny(
+-            db,
+-            now,
+-            branch.id,
+-            "ALREADY_INSIDE",
+-            "The member is already inside",
+-            {"branch_id": inside.branch_id},
+-            card=card,
+-        )
+-    _check_capacity(db, now, branch, card=card)
++        deny("ALREADY_INSIDE", "The member is already inside", {"branch_id": inside.branch_id})
++    _check_capacity(db, branch, deny)
+     visit = Visit(branch_id=branch.id, member_id=member.id, card_id=card.id, entered_at=now)
+     db.add(visit)
+     db.flush()
+@@ -215,49 +274,18 @@ def _enter_member(
+ def _enter_pass(
+     db: Session, now: datetime.datetime, holidays: Container[datetime.date], branch: Branch, day_pass: DayPass
+ ) -> Visit:
+-    """LIB-ACC-19."""
++    """Let a day pass holder in, or refuse with the first failing check, in this order."""
++    deny = _Denier(db, now, branch, day_pass=day_pass)
+     if day_pass.branch_id != branch.id:
+-        _deny(
+-            db,
+-            now,
+-            branch.id,
+-            "WRONG_BRANCH",
+-            "The day pass belongs to another branch",
+-            {"branch_id": day_pass.branch_id},
+-            day_pass=day_pass,
+-        )
++        deny("WRONG_BRANCH", "The day pass belongs to another branch", {"branch_id": day_pass.branch_id})
+     if day_pass.valid_on != now.date():
+-        _deny(
+-            db,
+-            now,
+-            branch.id,
+-            "PASS_NOT_VALID_TODAY",
+-            "The day pass is not valid today",
+-            {"valid_on": day_pass.valid_on.isoformat()},
+-            day_pass=day_pass,
+-        )
+-    if day_pass.status != "unused":
+-        _deny(
+-            db,
+-            now,
+-            branch.id,
+-            "PASS_NOT_USABLE",
+-            "The day pass cannot be used",
+-            {"status": day_pass.status},
+-            day_pass=day_pass,
+-        )
++        deny("PASS_NOT_VALID_TODAY", "The day pass is not valid today", {"valid_on": day_pass.valid_on.isoformat()})
++    if day_pass.status != PASS_UNUSED:
++        deny("PASS_NOT_USABLE", "The day pass cannot be used", {"status": day_pass.status})
+     if not branch_open_now(db, now, holidays, branch.id):
+-        _deny(
+-            db,
+-            now,
+-            branch.id,
+-            "BRANCH_NOT_OPEN",
+-            "The branch is not open now",
+-            {"branch_id": branch.id},
+-            day_pass=day_pass,
+-        )
+-    _check_capacity(db, now, branch, day_pass=day_pass)
+-    day_pass.status = "used"
++        deny("BRANCH_NOT_OPEN", "The branch is not open now", {"branch_id": branch.id})
++    _check_capacity(db, branch, deny)
++    day_pass.status = PASS_USED
+     visit = Visit(branch_id=branch.id, day_pass_id=day_pass.id, entered_at=now)
+     db.add(visit)
+     db.flush()
+@@ -268,72 +296,54 @@ def _enter_pass(
+ 
+ 
+ def get_visit_or_404(db: Session, visit_id: int) -> Visit:
+-    visit = db.get(Visit, visit_id)
+-    if visit is None:
+-        raise NotFound(f"Visit {visit_id} does not exist", details={"resource": "visit", "id": visit_id})
+-    return visit
++    return get_or_404(db, Visit, visit_id, "Visit", "visit")
+ 
+ 
+ def close_by_hand(db: Session, now: datetime.datetime, actor: User, visit: Visit) -> Visit:
+-    """LIB-ACC-20."""
+-    if visit.left_at is not None:
++    """Staff end an open visit (closed by ``staff``)."""
++    if not visit.is_open:
+         raise Conflict("The visit is already ended", code="VISIT_NOT_OPEN")
+-    visit.left_at = now
+-    visit.closed_by = "staff"
+-    record(
++    visit.close(now, CLOSED_BY_STAFF)
++    record_event(
+         db,
+-        at=now,
+-        event="visit_closed",
+-        actor_user_id=actor.id,
+-        entity_type="visit",
+-        entity_id=visit.id,
+-        details={"branch_id": visit.branch_id, "member_id": visit.member_id, "day_pass_id": visit.day_pass_id},
++        now,
++        actor,
++        "visit_closed",
++        "visit",
++        visit.id,
++        {"branch_id": visit.branch_id, "member_id": visit.member_id, "day_pass_id": visit.day_pass_id},
+     )
+     return visit
+ 
+ 
+ def close_after_hours(db: Session, now: datetime.datetime, holidays: Container[datetime.date]) -> int:
+-    """LIB-ACC-22: open visits of a branch that is not open now are ended at closing time."""
+-    visits = db.scalars(sa.select(Visit).where(Visit.left_at.is_(None)).order_by(Visit.id)).all()
+-    open_cache: dict[int, bool] = {}
++    """Open visits of a branch that is not open now are ended at closing time."""
++    visits = db.scalars(sa.select(Visit).where(Visit.is_open).order_by(Visit.id)).all()
++    # per branch: (open now, closing time of the day)
++    schedules: dict[int, tuple[bool, datetime.time]] = {}
+     closed = 0
+     for visit in visits:
+-        if visit.branch_id not in open_cache:
+-            open_cache[visit.branch_id] = branch_open_now(db, now, holidays, visit.branch_id)
+-        if open_cache[visit.branch_id]:
++        if visit.branch_id not in schedules:
++            schedule = load_schedule(db, visit.branch_id)
++            schedules[visit.branch_id] = (desk_open(now, holidays, schedule), schedule.closes_at)
++        is_open, closes_at = schedules[visit.branch_id]
++        if is_open:
+             continue
+-        closes_at = load_schedule(db, visit.branch_id).closes_at
+         closing = datetime.datetime.combine(visit.entered_at.astimezone(LOCAL_TZ).date(), closes_at, LOCAL_TZ)
+-        visit.left_at = min(closing, now)
+-        visit.closed_by = "closing"
++        visit.close(min(closing, now), CLOSED_BY_CLOSING)
+         closed += 1
+     db.flush()
+     return closed
+ 
+ 
+-def expire_passes(db: Session, today: datetime.date) -> int:
+-    """LIB-ACC-24: ``unused`` passes with ``valid_on`` before today become ``cancelled``."""
+-    passes = db.scalars(sa.select(DayPass).where(DayPass.status == "unused", DayPass.valid_on < today)).all()
+-    for day_pass in passes:
+-        day_pass.status = "cancelled"
+-    db.flush()
+-    return len(passes)
+-
+-
+-def process(db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date]) -> ProcessOut:
+-    """LIB-ACC-08, LIB-ACC-22, LIB-ACC-24."""
++def process(
++    db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date]
++) -> ProcessOut:
++    """The daily process: close visits after hours, expire cards and expire day passes."""
+     result = ProcessOut(
+         visits_closed=close_after_hours(db, now, holidays),
+         cards_expired=expire_cards(db, now.date()),
+         passes_expired=expire_passes(db, now.date()),
+     )
+-    record(
+-        db,
+-        at=now,
+-        event="access_processed",
+-        actor_user_id=actor.id,
+-        entity_type="access",
+-        entity_id=None,
+-        details=result.model_dump(),
+-    )
++    record_event(db, now, actor, "access_processed", "access", None, result.model_dump())
+     return result
+diff --git a/lms/access/models.py b/lms/access/models.py
+index ca3a057..7b95e9a 100644
+--- a/lms/access/models.py
++++ b/lms/access/models.py
+@@ -1,4 +1,4 @@
+-"""Card, access settings, visit, day pass, ban and denied scan models (section 36.1)."""
++"""Card, access settings, visit, day pass, ban and denied scan models, with the names of their statuses."""
+ 
+ from __future__ import annotations
+ 
+@@ -6,13 +6,47 @@ import datetime
+ from decimal import Decimal
+ 
+ import sqlalchemy as sa
++from sqlalchemy.ext.hybrid import hybrid_property
+ from sqlalchemy.orm import Mapped, mapped_column
+ 
++from lms.access.rules import (
++    CARD_NO_DIGITS,
++    CARD_NO_PREFIX,
++    DEFAULT_CAPACITY,
++    DEFAULT_DAY_PASS_PRICE,
++    DEFAULT_DAY_PASSES,
++    DEFAULT_GUEST_ENTRY,
++)
+ from lms.core.db import Base
+ from lms.core.money import MoneyType
+ from lms.core.timeutil import TZDateTime
+ 
+-DEFAULT_DAY_PASS_PRICE = Decimal("5.00")
++# Card statuses. ``lost`` and ``damaged`` are the reasons a card can be reported for.
++CARD_ACTIVE = "active"
++CARD_LOST = "lost"
++CARD_DAMAGED = "damaged"
++CARD_EXPIRED = "expired"
++CARD_REVOKED = "revoked"
++CARD_STATUSES = (CARD_ACTIVE, CARD_LOST, CARD_DAMAGED, CARD_EXPIRED, CARD_REVOKED)
++
++# Day pass statuses; a pass counts as sold (for the revenue) while it is used or unused.
++PASS_UNUSED = "unused"
++PASS_USED = "used"
++PASS_CANCELLED = "cancelled"
++PASS_STATUSES = (PASS_UNUSED, PASS_USED, PASS_CANCELLED)
++PASS_SOLD_STATUSES = (PASS_USED, PASS_UNUSED)
++
++# Ways a visit is closed: the person scanned out, staff closed it, or the branch closed for the day.
++CLOSED_BY_EXIT = "exit"
++CLOSED_BY_STAFF = "staff"
++CLOSED_BY_CLOSING = "closing"
++
++# Scan directions and the results of an accepted scan.
++DIRECTION_IN = "in"
++DIRECTION_OUT = "out"
++DIRECTIONS = (DIRECTION_IN, DIRECTION_OUT)
++RESULT_ENTERED = "entered"
++RESULT_LEFT = "left"
+ 
+ 
+ class Card(Base):
+@@ -21,7 +55,7 @@ class Card(Base):
+ 
+     id: Mapped[int] = mapped_column(primary_key=True)
+     member_id: Mapped[int] = mapped_column(sa.ForeignKey("members.id"), index=True)
+-    status: Mapped[str] = mapped_column(sa.String(10), default="active", index=True)
++    status: Mapped[str] = mapped_column(sa.String(10), default=CARD_ACTIVE, index=True)
+     issued_on: Mapped[datetime.date] = mapped_column(sa.Date)
+     expires_on: Mapped[datetime.date] = mapped_column(sa.Date)
+     replaces_id: Mapped[int | None] = mapped_column(default=None)
+@@ -30,17 +64,22 @@ class Card(Base):
+ 
+     @property
+     def card_no(self) -> str:
+-        """``"LC"`` followed by the id padded to 8 digits, so numbers are given in order."""
+-        return f"LC{self.id:08d}"
++        """The number prefix and the id padded to the fixed digit count, so numbers are given in order."""
++        return f"{CARD_NO_PREFIX}{self.id:0{CARD_NO_DIGITS}d}"
++
++    def end(self, status: str, day: datetime.date) -> None:
++        """The card ends with this status on this day."""
++        self.status = status
++        self.ended_on = day
+ 
+ 
+ class AccessSettings(Base):
+     __tablename__ = "access_settings"
+ 
+     branch_id: Mapped[int] = mapped_column(sa.ForeignKey("branches.id"), primary_key=True)
+-    capacity: Mapped[int | None] = mapped_column(default=None)
+-    guest_entry: Mapped[bool] = mapped_column(default=True)
+-    day_passes: Mapped[bool] = mapped_column(default=True)
++    capacity: Mapped[int | None] = mapped_column(default=DEFAULT_CAPACITY)
++    guest_entry: Mapped[bool] = mapped_column(default=DEFAULT_GUEST_ENTRY)
++    day_passes: Mapped[bool] = mapped_column(default=DEFAULT_DAY_PASSES)
+     day_pass_price: Mapped[Decimal] = mapped_column(MoneyType, default=DEFAULT_DAY_PASS_PRICE)
+ 
+ 
+@@ -54,7 +93,7 @@ class DayPass(Base):
+     visitor_name: Mapped[str] = mapped_column(sa.String(200))
+     valid_on: Mapped[datetime.date] = mapped_column(sa.Date, index=True)
+     price: Mapped[Decimal] = mapped_column(MoneyType)
+-    status: Mapped[str] = mapped_column(sa.String(10), default="unused", index=True)
++    status: Mapped[str] = mapped_column(sa.String(10), default=PASS_UNUSED, index=True)
+     sold_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
+     sold_by: Mapped[int] = mapped_column(sa.ForeignKey("users.id"))
+ 
+@@ -78,6 +117,21 @@ class Visit(Base):
+             return None
+         return int((self.left_at - self.entered_at).total_seconds() // 60)
+ 
++    @hybrid_property
++    def is_open(self) -> bool:
++        """The person has not left yet. On the class this is the SQL clause ``left_at IS NULL``."""
++        return self.left_at is None
++
++    @is_open.inplace.expression
++    @classmethod
++    def _is_open_expression(cls) -> sa.ColumnElement[bool]:
++        return cls.left_at.is_(None)
++
++    def close(self, now: datetime.datetime, by: str) -> None:
++        """End the visit at ``now``; ``by`` is one of the ``CLOSED_BY_*`` values."""
++        self.left_at = now
++        self.closed_by = by
++
+ 
+ class AccessBan(Base):
+     __tablename__ = "access_bans"
+@@ -94,9 +148,19 @@ class AccessBan(Base):
+     def in_force_on(self, day: datetime.date) -> bool:
+         return self.lifted_at is None and self.starts_on <= day <= self.ends_on
+ 
++    @classmethod
++    def in_force_clause(cls, day: datetime.date) -> sa.ColumnElement[bool]:
++        """The SQL form of ``in_force_on``: not lifted and ``starts_on`` <= day <= ``ends_on``."""
++        return cls.overlap_clause(day, day)
++
++    @classmethod
++    def overlap_clause(cls, first: datetime.date, last: datetime.date) -> sa.ColumnElement[bool]:
++        """Not lifted and the ban period touches the days from ``first`` to ``last``."""
++        return sa.and_(cls.lifted_at.is_(None), cls.starts_on <= last, cls.ends_on >= first)
++
+ 
+ class AccessAlert(Base):
+-    """A scan with a lost card (LIB-ACC-21)."""
++    """A scan with a lost card, shown to staff as an alert."""
+ 
+     __tablename__ = "access_alerts"
+     __table_args__ = {"sqlite_autoincrement": True}
+@@ -108,7 +172,7 @@ class AccessAlert(Base):
+ 
+ 
+ class DeniedScan(Base):
+-    """A refused entry scan with its error code (LIB-ACC-45)."""
++    """A refused entry scan with its error code, counted in the visits report."""
+ 
+     __tablename__ = "access_denied_scans"
+     __table_args__ = {"sqlite_autoincrement": True}
+diff --git a/lms/access/occupancy.py b/lms/access/occupancy.py
+index f420077..61ee2e4 100644
+--- a/lms/access/occupancy.py
++++ b/lms/access/occupancy.py
+@@ -1,115 +1,136 @@
+-"""Access settings and occupancy (LIB-ACC-10 to LIB-ACC-13)."""
++"""Access settings and occupancy: the settings of a branch, who is inside and how full it is."""
+ 
+ from __future__ import annotations
+ 
++import dataclasses
+ import datetime
++from collections.abc import Sequence
+ from decimal import Decimal
+ from typing import Any
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.access.models import DEFAULT_DAY_PASS_PRICE, AccessSettings, DayPass, Visit
++from lms.access.common import record_event
++from lms.access.models import AccessSettings, DayPass, Visit
++from lms.access.rules import (
++    DEFAULT_CAPACITY,
++    DEFAULT_DAY_PASS_PRICE,
++    DEFAULT_DAY_PASSES,
++    DEFAULT_GUEST_ENTRY,
++)
+ from lms.access.schemas import InsideOut, OccupancyOut, SettingsOut
+-from lms.audit.service import changes, record
++from lms.audit.service import changes
+ from lms.auth.models import User
+ from lms.core.errors import Conflict
+ from lms.core.money import format_amount
+ from lms.core.timeutil import format_datetime
+ from lms.members.models import Member
+ 
+-DEFAULTS: dict[str, Any] = {"capacity": None, "guest_entry": True, "day_passes": True, "day_pass_price": DEFAULT_DAY_PASS_PRICE}
+ 
++@dataclasses.dataclass(frozen=True)
++class BranchSettings:
++    """The access settings of a branch."""
+ 
+-def settings_of(db: Session, branch_id: int) -> dict[str, Any]:
+-    """The settings of a branch; a branch without a record has the defaults (LIB-ACC-10)."""
++    capacity: int | None
++    guest_entry: bool
++    day_passes: bool
++    day_pass_price: Decimal
++
++
++DEFAULTS = BranchSettings(
++    capacity=DEFAULT_CAPACITY,
++    guest_entry=DEFAULT_GUEST_ENTRY,
++    day_passes=DEFAULT_DAY_PASSES,
++    day_pass_price=DEFAULT_DAY_PASS_PRICE,
++)
++_SETTING_NAMES = tuple(field.name for field in dataclasses.fields(BranchSettings))
++
++
++def settings_of(db: Session, branch_id: int) -> BranchSettings:
++    """The settings of a branch; a branch without a record has the defaults."""
+     row = db.get(AccessSettings, branch_id)
+     if row is None:
+-        return dict(DEFAULTS)
+-    return {
+-        "capacity": row.capacity,
+-        "guest_entry": row.guest_entry,
+-        "day_passes": row.day_passes,
+-        "day_pass_price": row.day_pass_price,
+-    }
++        return DEFAULTS
++    return BranchSettings(**{name: getattr(row, name) for name in _SETTING_NAMES})
+ 
+ 
+ def settings_out(db: Session, branch_id: int) -> SettingsOut:
+-    values = settings_of(db, branch_id)
++    settings = settings_of(db, branch_id)
+     return SettingsOut(
+         branch_id=branch_id,
+-        capacity=values["capacity"],
+-        guest_entry=values["guest_entry"],
+-        day_passes=values["day_passes"],
+-        day_pass_price=format_amount(values["day_pass_price"]),
++        capacity=settings.capacity,
++        guest_entry=settings.guest_entry,
++        day_passes=settings.day_passes,
++        day_pass_price=format_amount(settings.day_pass_price),
+     )
+ 
+ 
+ def count_inside(db: Session, branch_id: int) -> tuple[int, int]:
+     """(members, visitors) with an open visit at the branch."""
+-    members = db.scalar(
+-        sa.select(sa.func.count())
+-        .select_from(Visit)
+-        .where(Visit.branch_id == branch_id, Visit.left_at.is_(None), Visit.member_id.is_not(None))
+-    )
+-    visitors = db.scalar(
+-        sa.select(sa.func.count())
+-        .select_from(Visit)
+-        .where(Visit.branch_id == branch_id, Visit.left_at.is_(None), Visit.day_pass_id.is_not(None))
+-    )
+-    return members or 0, visitors or 0
++    row = db.execute(
++        sa.select(
++            sa.func.count(sa.case((Visit.member_id.is_not(None), 1))),
++            sa.func.count(sa.case((Visit.day_pass_id.is_not(None), 1))),
++        ).where(Visit.branch_id == branch_id, Visit.is_open)
++    ).one()
++    return row[0] or 0, row[1] or 0
+ 
+ 
+ def occupancy(db: Session, branch_id: int) -> int:
+-    members, visitors = count_inside(db, branch_id)
+-    return members + visitors
++    return sum(count_inside(db, branch_id))
++
++
++def _plain_values(settings: BranchSettings) -> dict[str, Any]:
++    """The settings as plain values for the audit log (amounts as text)."""
++    values = dataclasses.asdict(settings)
++    return {k: format_amount(v) if isinstance(v, Decimal) else v for k, v in values.items()}
++
++
++def _check_capacity_fits(db: Session, branch_id: int, capacity: int | None) -> None:
++    """A new capacity must not be below the number of people inside now."""
++    if capacity is None:
++        return
++    inside = occupancy(db, branch_id)
++    if capacity < inside:
++        raise Conflict(
++            "The capacity is below the current occupancy",
++            code="CAPACITY_BELOW_OCCUPANCY",
++            details={"occupancy": inside},
++        )
+ 
+ 
+ def update_settings(
+     db: Session, now: datetime.datetime, actor: User, branch_id: int, fields: dict[str, Any]
+ ) -> SettingsOut:
+-    """LIB-ACC-10, LIB-ACC-11."""
+-    capacity = fields.get("capacity")
+-    if capacity is not None:
+-        inside = occupancy(db, branch_id)
+-        if capacity < inside:
+-            raise Conflict(
+-                "The capacity is below the current occupancy",
+-                code="CAPACITY_BELOW_OCCUPANCY",
+-                details={"occupancy": inside},
+-            )
++    """Change the given settings of a branch; the others keep their values."""
++    _check_capacity_fits(db, branch_id, fields.get("capacity"))
+     old = settings_of(db, branch_id)
+-    new = {**old, **fields}
++    new = dataclasses.replace(old, **fields)
+     row = db.get(AccessSettings, branch_id)
+     if row is None:
+         row = AccessSettings(branch_id=branch_id)
+         db.add(row)
+-    row.capacity = new["capacity"]
+-    row.guest_entry = new["guest_entry"]
+-    row.day_passes = new["day_passes"]
+-    row.day_pass_price = new["day_pass_price"]
++    for name in _SETTING_NAMES:
++        setattr(row, name, getattr(new, name))
+     db.flush()
+-
+-    def plain(values: dict[str, Any]) -> dict[str, Any]:
+-        return {k: format_amount(v) if isinstance(v, Decimal) else v for k, v in values.items()}
+-
+-    record(
++    record_event(
+         db,
+-        at=now,
+-        event="access_settings_changed",
+-        actor_user_id=actor.id,
+-        entity_type="access_settings",
+-        entity_id=branch_id,
+-        details=changes(plain(old), plain(new)),
++        now,
++        actor,
++        "access_settings_changed",
++        "access_settings",
++        branch_id,
++        changes(_plain_values(old), _plain_values(new)),
+     )
+     return settings_out(db, branch_id)
+ 
+ 
+ def occupancy_out(db: Session, branch_id: int) -> OccupancyOut:
+-    """LIB-ACC-12."""
++    """The people inside a branch, split into members and visitors, and the free places."""
+     members, visitors = count_inside(db, branch_id)
+     inside = members + visitors
+-    capacity = settings_of(db, branch_id)["capacity"]
++    capacity = settings_of(db, branch_id).capacity
+     return OccupancyOut(
+         branch_id=branch_id,
+         inside=inside,
+@@ -121,21 +142,36 @@ def occupancy_out(db: Session, branch_id: int) -> OccupancyOut:
+ 
+ 
+ def inside_stmt(branch_id: int) -> sa.Select[tuple[Visit]]:
+-    """LIB-ACC-13: the open visits of the branch."""
+-    return (
+-        sa.select(Visit)
+-        .where(Visit.branch_id == branch_id, Visit.left_at.is_(None))
+-        .order_by(Visit.entered_at, Visit.id)
++    """The open visits of the branch."""
++    return sa.select(Visit).where(Visit.branch_id == branch_id, Visit.is_open).order_by(Visit.entered_at, Visit.id)
++
++
++def inside_page_out(db: Session, visits: Sequence[Visit]) -> list[InsideOut]:
++    """The entries for a page of open visits; the members and pass codes are loaded in two queries."""
++    member_ids = {v.member_id for v in visits if v.member_id is not None}
++    pass_ids = {v.day_pass_id for v in visits if v.day_pass_id}
++    members = (
++        {m.id: m for m in db.scalars(sa.select(Member).where(Member.id.in_(member_ids)))} if member_ids else {}
++    )
++    codes = (
++        dict(db.execute(sa.select(DayPass.id, DayPass.code).where(DayPass.id.in_(pass_ids))).all())
++        if pass_ids
++        else {}
+     )
++    entries = []
++    for visit in visits:
++        member = members.get(visit.member_id) if visit.member_id is not None else None
++        entries.append(
++            InsideOut(
++                visit_id=visit.id,
++                member_id=member.id if member is not None else None,
++                full_name=member.full_name if member is not None else None,
++                day_pass_code=codes.get(visit.day_pass_id) if visit.day_pass_id else None,
++                entered_at=format_datetime(visit.entered_at),
++            )
++        )
++    return entries
+ 
+ 
+ def inside_out(db: Session, visit: Visit) -> InsideOut:
+-    member = db.get(Member, visit.member_id) if visit.member_id is not None else None
+-    code = db.scalar(sa.select(DayPass.code).where(DayPass.id == visit.day_pass_id)) if visit.day_pass_id else None
+-    return InsideOut(
+-        visit_id=visit.id,
+-        member_id=member.id if member is not None else None,
+-        full_name=member.full_name if member is not None else None,
+-        day_pass_code=code,
+-        entered_at=format_datetime(visit.entered_at),
+-    )
++    return inside_page_out(db, [visit])[0]
+diff --git a/lms/access/passes.py b/lms/access/passes.py
+index 645f683..34ad0d2 100644
+--- a/lms/access/passes.py
++++ b/lms/access/passes.py
+@@ -1,4 +1,4 @@
+-"""Day passes (LIB-ACC-25 to LIB-ACC-28)."""
++"""Day passes: sell, cancel, expire and list."""
+ 
+ from __future__ import annotations
+ 
+@@ -7,41 +7,48 @@ import datetime
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.access.models import DayPass
++from lms.access.common import branch_inactive_problem, get_or_404, record_event, require
++from lms.access.models import PASS_CANCELLED, PASS_UNUSED, DayPass
+ from lms.access.occupancy import settings_of
+ from lms.access.rules import DAY_PASS_LIMIT
+-from lms.audit.service import record
+ from lms.auth.models import User
+ from lms.branches.models import Branch
+-from lms.core.errors import Conflict, NotFound
++from lms.core.errors import Conflict
+ from lms.core.money import format_amount
+ 
+ 
+ def get_pass_or_404(db: Session, pass_id: int) -> DayPass:
+-    day_pass = db.get(DayPass, pass_id)
+-    if day_pass is None:
+-        raise NotFound(f"Day pass {pass_id} does not exist", details={"resource": "day_pass", "id": pass_id})
+-    return day_pass
++    return get_or_404(db, DayPass, pass_id, "Day pass", "day_pass")
++
++
++def get_pass_by_code_or_404(db: Session, code: str) -> DayPass:
++    return require(db.scalar(sa.select(DayPass).where(DayPass.code == code)), "Day pass", code, "day_pass", "code")
++
++
++def _pass_code(branch: Branch, day: datetime.date, number: int) -> str:
++    """``DP-<branch code>-<yyyymmdd>-<number>``, the number counting the passes of the branch for that day."""
++    return f"DP-{branch.code}-{day.strftime('%Y%m%d')}-{number}"
++
++
++def _sold_today(db: Session, branch_id: int, today: datetime.date) -> int:
++    """All passes of the branch valid today, whatever their status."""
++    stmt = (
++        sa.select(sa.func.count())
++        .select_from(DayPass)
++        .where(DayPass.branch_id == branch_id, DayPass.valid_on == today)
++    )
++    return db.scalar(stmt) or 0
+ 
+ 
+ def sell_pass(db: Session, now: datetime.datetime, actor: User, branch: Branch, visitor_name: str) -> DayPass:
+-    """LIB-ACC-25, LIB-ACC-26."""
++    """Sell a day pass for today at an active branch that offers day passes, up to the daily limit."""
+     today = now.date()
+     if not branch.is_active:
+-        raise Conflict(
+-            f"Branch {branch.code} is inactive",
+-            code="BRANCH_INACTIVE",
+-            details={"field": "branch_id", "id": branch.id},
+-        )
++        raise branch_inactive_problem(branch).error()
+     values = settings_of(db, branch.id)
+-    if not values["day_passes"]:
++    if not values.day_passes:
+         raise Conflict("Day passes are disabled at this branch", code="DAY_PASSES_DISABLED")
+-    sold = (
+-        db.scalar(
+-            sa.select(sa.func.count()).select_from(DayPass).where(DayPass.branch_id == branch.id, DayPass.valid_on == today)
+-        )
+-        or 0
+-    )
++    sold = _sold_today(db, branch.id, today)
+     if sold >= DAY_PASS_LIMIT:
+         raise Conflict(
+             "The day pass limit of the branch is reached",
+@@ -49,25 +56,25 @@ def sell_pass(db: Session, now: datetime.datetime, actor: User, branch: Branch,
+             details={"limit": DAY_PASS_LIMIT},
+         )
+     day_pass = DayPass(
+-        code=f"DP-{branch.code}-{today.strftime('%Y%m%d')}-{sold + 1}",
++        code=_pass_code(branch, today, sold + 1),
+         branch_id=branch.id,
+         visitor_name=visitor_name,
+         valid_on=today,
+-        price=values["day_pass_price"],
+-        status="unused",
++        price=values.day_pass_price,
++        status=PASS_UNUSED,
+         sold_at=now,
+         sold_by=actor.id,
+     )
+     db.add(day_pass)
+     db.flush()
+-    record(
++    record_event(
+         db,
+-        at=now,
+-        event="day_pass_sold",
+-        actor_user_id=actor.id,
+-        entity_type="day_pass",
+-        entity_id=day_pass.id,
+-        details={
++        now,
++        actor,
++        "day_pass_sold",
++        "day_pass",
++        day_pass.id,
++        {
+             "code": day_pass.code,
+             "branch_id": branch.id,
+             "visitor_name": visitor_name,
+@@ -78,26 +85,35 @@ def sell_pass(db: Session, now: datetime.datetime, actor: User, branch: Branch,
+ 
+ 
+ def cancel_pass(db: Session, now: datetime.datetime, actor: User, day_pass: DayPass) -> DayPass:
+-    """LIB-ACC-27."""
+-    if day_pass.status != "unused":
++    """Only an unused pass can be cancelled."""
++    if day_pass.status != PASS_UNUSED:
+         raise Conflict("The day pass cannot be cancelled", code="PASS_NOT_USABLE", details={"status": day_pass.status})
+-    day_pass.status = "cancelled"
+-    record(
++    day_pass.status = PASS_CANCELLED
++    record_event(
+         db,
+-        at=now,
+-        event="day_pass_cancelled",
+-        actor_user_id=actor.id,
+-        entity_type="day_pass",
+-        entity_id=day_pass.id,
+-        details={"code": day_pass.code, "branch_id": day_pass.branch_id},
++        now,
++        actor,
++        "day_pass_cancelled",
++        "day_pass",
++        day_pass.id,
++        {"code": day_pass.code, "branch_id": day_pass.branch_id},
+     )
+     return day_pass
+ 
+ 
++def expire_passes(db: Session, today: datetime.date) -> int:
++    """``unused`` passes with ``valid_on`` before today become ``cancelled``."""
++    passes = db.scalars(sa.select(DayPass).where(DayPass.status == PASS_UNUSED, DayPass.valid_on < today)).all()
++    for day_pass in passes:
++        day_pass.status = PASS_CANCELLED
++    db.flush()
++    return len(passes)
++
++
+ def list_stmt(
+     *, branch_id: int | None = None, valid_on: datetime.date | None = None, status: str | None = None
+ ) -> sa.Select[tuple[DayPass]]:
+-    """LIB-ACC-28."""
++    """Day passes, newest first, optionally narrowed by branch, valid day and status."""
+     stmt = sa.select(DayPass).order_by(DayPass.id.desc())
+     if branch_id is not None:
+         stmt = stmt.where(DayPass.branch_id == branch_id)
+diff --git a/lms/access/reports.py b/lms/access/reports.py
+index c601399..d27e291 100644
+--- a/lms/access/reports.py
++++ b/lms/access/reports.py
+@@ -1,4 +1,4 @@
+-"""Visits report (LIB-ACC-44, LIB-ACC-46)."""
++"""Visits report: visits, peak occupancy, day pass revenue and refused scans per branch."""
+ 
+ from __future__ import annotations
+ 
+@@ -8,12 +8,14 @@ from decimal import ROUND_HALF_UP, Decimal
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.access.models import DayPass, DeniedScan, Visit
++from lms.access.models import PASS_SOLD_STATUSES, DayPass, DeniedScan, Visit
+ from lms.access.schemas import VisitsReportOut
++from lms.access.usage import day_window
+ from lms.branches.models import Branch
+-from lms.core.clock import LOCAL_TZ
+ from lms.core.money import ZERO, format_amount
+ 
++ONE_DECIMAL = Decimal("0.1")
++
+ 
+ def peak_occupancy(visits: list[Visit]) -> int:
+     """The most visits open at the same time; a visit ending at ``t`` is not open at ``t``."""
+@@ -30,61 +32,84 @@ def peak_occupancy(visits: list[Visit]) -> int:
+     return peak
+ 
+ 
++def _round_one_decimal(value: Decimal) -> str:
++    return format(value.quantize(ONE_DECIMAL, rounding=ROUND_HALF_UP), "f")
++
++
+ def _mean_minutes(visits: list[Visit]) -> str | None:
+     ended = [(v.left_at - v.entered_at).total_seconds() for v in visits if v.left_at is not None]
+     if not ended:
+         return None
+-    mean = (Decimal(sum(ended)) / Decimal(len(ended)) / Decimal(60)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+-    return format(mean, "f")
++    return _round_one_decimal(Decimal(sum(ended)) / Decimal(len(ended)) / Decimal(60))
+ 
+ 
+-def visits_report(
+-    db: Session, first: datetime.date, last: datetime.date, branch_id: int | None
+-) -> list[VisitsReportOut]:
+-    start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
+-    end = datetime.datetime.combine(last + datetime.timedelta(days=1), datetime.time.min, LOCAL_TZ)
++def _group_visits(
++    db: Session, start: datetime.datetime, end: datetime.datetime, branch_id: int | None
++) -> dict[int, list[Visit]]:
++    """The visits that started in the window, by branch, in the order of their ids."""
+     stmt = sa.select(Visit).where(Visit.entered_at >= start, Visit.entered_at < end).order_by(Visit.id)
+     if branch_id is not None:
+         stmt = stmt.where(Visit.branch_id == branch_id)
+     by_branch: dict[int, list[Visit]] = {}
+     for visit in db.scalars(stmt):
+         by_branch.setdefault(visit.branch_id, []).append(visit)
+-    codes = dict(db.execute(sa.select(Branch.id, Branch.code).where(Branch.id.in_(by_branch or [0]))).all())
+-
+-    rows: list[VisitsReportOut] = []
+-    for bid in sorted(by_branch, key=lambda b: (codes[b], b)):
+-        visits = by_branch[bid]
+-        members = [v for v in visits if v.member_id is not None]
+-        revenue = sum(
+-            (
+-                p.price
+-                for p in db.scalars(
+-                    sa.select(DayPass).where(
+-                        DayPass.branch_id == bid,
+-                        DayPass.status.in_(("used", "unused")),
+-                        DayPass.sold_at >= start,
+-                        DayPass.sold_at < end,
+-                    )
+-                )
+-            ),
+-            ZERO,
+-        )
+-        denied = db.scalar(
+-            sa.select(sa.func.count())
+-            .select_from(DeniedScan)
+-            .where(DeniedScan.branch_id == bid, DeniedScan.at >= start, DeniedScan.at < end)
+-        )
+-        rows.append(
+-            VisitsReportOut(
+-                branch_id=bid,
+-                visits=len(visits),
+-                member_visits=len(members),
+-                unique_members=len({v.member_id for v in members}),
+-                pass_visits=len(visits) - len(members),
+-                average_minutes=_mean_minutes(visits),
+-                peak_occupancy=peak_occupancy(visits),
+-                pass_revenue=format_amount(revenue),
+-                denied=denied or 0,
+-            )
+-        )
+-    return rows
++    return by_branch
++
++
++def _pass_revenue(
++    db: Session, start: datetime.datetime, end: datetime.datetime, branch_ids: list[int]
++) -> dict[int, Decimal]:
++    """The price of the passes sold in the window and not cancelled, summed by branch."""
++    revenue: dict[int, Decimal] = {}
++    stmt = sa.select(DayPass.branch_id, DayPass.price).where(
++        DayPass.branch_id.in_(branch_ids),
++        DayPass.status.in_(PASS_SOLD_STATUSES),
++        DayPass.sold_at >= start,
++        DayPass.sold_at < end,
++    )
++    for bid, price in db.execute(stmt):
++        revenue[bid] = revenue.get(bid, ZERO) + price
++    return revenue
++
++
++def _denied_scans(
++    db: Session, start: datetime.datetime, end: datetime.datetime, branch_ids: list[int]
++) -> dict[int, int]:
++    """The refused scans in the window, counted by branch."""
++    stmt = (
++        sa.select(DeniedScan.branch_id, sa.func.count())
++        .where(DeniedScan.branch_id.in_(branch_ids), DeniedScan.at >= start, DeniedScan.at < end)
++        .group_by(DeniedScan.branch_id)
++    )
++    return {bid: count for bid, count in db.execute(stmt)}
++
++
++def _branch_row(bid: int, visits: list[Visit], revenue: Decimal, denied: int) -> VisitsReportOut:
++    members = [v for v in visits if v.member_id is not None]
++    return VisitsReportOut(
++        branch_id=bid,
++        visits=len(visits),
++        member_visits=len(members),
++        unique_members=len({v.member_id for v in members}),
++        pass_visits=len(visits) - len(members),
++        average_minutes=_mean_minutes(visits),
++        peak_occupancy=peak_occupancy(visits),
++        pass_revenue=format_amount(revenue),
++        denied=denied,
++    )
++
++
++def visits_report(
++    db: Session, first: datetime.date, last: datetime.date, branch_id: int | None
++) -> list[VisitsReportOut]:
++    start, end = day_window(first, last)
++    by_branch = _group_visits(db, start, end, branch_id)
++    if not by_branch:
++        return []
++    codes = dict(db.execute(sa.select(Branch.id, Branch.code).where(Branch.id.in_(list(by_branch)))).all())
++    revenue = _pass_revenue(db, start, end, list(by_branch))
++    denied = _denied_scans(db, start, end, list(by_branch))
++    return [
++        _branch_row(bid, by_branch[bid], revenue.get(bid, ZERO), denied.get(bid, 0))
++        for bid in sorted(by_branch, key=lambda b: (codes[b], b))
++    ]
+diff --git a/lms/access/rules.py b/lms/access/rules.py
+index 9bf36e4..2945ebb 100644
+--- a/lms/access/rules.py
++++ b/lms/access/rules.py
+@@ -1,15 +1,41 @@
+-"""Constants of module 28 (sections 36.1, 36.2, 36.4 and 36.7)."""
++"""Fixed values of member cards and building access: card fees, ban length, day passes, settings
++defaults, report range and the card number format."""
+ 
+ from __future__ import annotations
+ 
+ from decimal import Decimal
+ 
++# --- card number format: "LC" followed by the card id padded to 8 digits -----------------------
++
++CARD_NO_PREFIX = "LC"
++CARD_NO_DIGITS = 8
++
++# --- card fees: a replacement for a lost or damaged card; repeated replacements cost more -------
++
+ CARD_FEES = {"lost": Decimal("25.00"), "damaged": Decimal("10.00")}
+ REPEAT_FEE = Decimal("50.00")
+ REPEAT_REPLACEMENTS = 3
+ REPEAT_WINDOW_DAYS = 365
+-DAY_PASS_LIMIT = 50
++
++# --- bans ---------------------------------------------------------------------------------------
++
+ MAX_BAN_DAYS = 365
++BAN_LENGTH_TEXT = f"at most {MAX_BAN_DAYS} days"
++
++# --- branch settings: defaults of a branch without a settings record and the allowed ranges -----
++
++DEFAULT_CAPACITY: int | None = None
++DEFAULT_GUEST_ENTRY = True
++DEFAULT_DAY_PASSES = True
++DEFAULT_DAY_PASS_PRICE = Decimal("5.00")
+ MAX_CAPACITY = 5000
++
++# --- day passes ---------------------------------------------------------------------------------
++
++DAY_PASS_LIMIT = 50
++MIN_DAY_PASS_PRICE = Decimal("0.00")
+ MAX_DAY_PASS_PRICE = Decimal("100.00")
++
++# --- reports ------------------------------------------------------------------------------------
++
+ MAX_REPORT_DAYS = 365
+diff --git a/lms/access/schemas.py b/lms/access/schemas.py
+index f74c499..c22fa46 100644
+--- a/lms/access/schemas.py
++++ b/lms/access/schemas.py
+@@ -1,4 +1,4 @@
+-"""Request and response schemas of module 28 (section 36)."""
++"""Request and response schemas of member cards and building access."""
+ 
+ from __future__ import annotations
+ 
+@@ -8,16 +8,34 @@ from typing import Annotated, Literal
+ 
+ from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator
+ 
+-from lms.access.models import AccessBan, Card, DayPass, Visit
+-from lms.access.rules import MAX_CAPACITY, MAX_DAY_PASS_PRICE
+-from lms.core.money import ZERO, Money, format_amount
++from lms.access.models import (
++    DIRECTIONS,
++    PASS_STATUSES,
++    AccessBan,
++    Card,
++    DayPass,
++    Visit,
++)
++from lms.access.rules import CARD_FEES, MAX_CAPACITY, MAX_DAY_PASS_PRICE, MIN_DAY_PASS_PRICE
++from lms.core.money import Money, format_amount
+ from lms.core.schemas import RequestModel
+ from lms.core.timeutil import format_datetime
+ from lms.rooms.schemas import DateValue
+ 
+-ReportReason = Literal["lost", "damaged"]
+-Direction = Literal["in", "out"]
+-PassStatus = Literal["unused", "used", "cancelled"]
++# The value lists live next to the constants they come from; the type checker cannot see through them.
++ReportReason = Literal[tuple(CARD_FEES)]  # type: ignore[valid-type]
++Direction = Literal[DIRECTIONS]  # type: ignore[valid-type]
++PassStatus = Literal[PASS_STATUSES]  # type: ignore[valid-type]
++
++
++def _iso(day: datetime.date | None) -> str | None:
++    """An optional date as an ISO string."""
++    return day.isoformat() if day is not None else None
++
++
++def _stamp(moment: datetime.datetime | None) -> str | None:
++    """An optional date-time in the API format."""
++    return format_datetime(moment) if moment is not None else None
+ 
+ 
+ # --- requests --------------------------------------------------------------------------------
+@@ -28,12 +46,12 @@ class ReportIn(RequestModel):
+ 
+ 
+ class SettingsIn(RequestModel):
+-    """Any subset of the fields (LIB-ACC-10)."""
++    """Any subset of the settings fields. Only ``capacity`` may be given as ``null`` (no limit)."""
+ 
+     capacity: Annotated[StrictInt, Field(ge=1, le=MAX_CAPACITY)] | None = None
+-    guest_entry: StrictBool = None  # type: ignore[assignment]
+-    day_passes: StrictBool = None  # type: ignore[assignment]
+-    day_pass_price: Money = None  # type: ignore[assignment]
++    guest_entry: StrictBool | None = None
++    day_passes: StrictBool | None = None
++    day_pass_price: Money | None = None
+ 
+     @field_validator("guest_entry", "day_passes", "day_pass_price", mode="before")
+     @classmethod
+@@ -44,9 +62,12 @@ class SettingsIn(RequestModel):
+ 
+     @field_validator("day_pass_price")
+     @classmethod
+-    def _price(cls, value: Decimal) -> Decimal:
+-        if not ZERO <= value <= MAX_DAY_PASS_PRICE:
+-            raise ValueError("day_pass_price must be between 0.00 and 100.00")
++    def _price(cls, value: Decimal | None) -> Decimal | None:
++        if value is not None and not MIN_DAY_PASS_PRICE <= value <= MAX_DAY_PASS_PRICE:
++            raise ValueError(
++                f"day_pass_price must be between {format_amount(MIN_DAY_PASS_PRICE)} "
++                f"and {format_amount(MAX_DAY_PASS_PRICE)}"
++            )
+         return value
+ 
+ 
+@@ -105,7 +126,7 @@ def card_out(card: Card) -> CardOut:
+         expires_on=card.expires_on.isoformat(),
+         replaces_id=card.replaces_id,
+         fee_id=card.fee_id,
+-        ended_on=card.ended_on.isoformat() if card.ended_on is not None else None,
++        ended_on=_iso(card.ended_on),
+     )
+ 
+ 
+@@ -161,7 +182,7 @@ def visit_out(visit: Visit) -> VisitOut:
+         day_pass_id=visit.day_pass_id,
+         card_id=visit.card_id,
+         entered_at=format_datetime(visit.entered_at),
+-        left_at=format_datetime(visit.left_at) if visit.left_at is not None else None,
++        left_at=_stamp(visit.left_at),
+         closed_by=visit.closed_by,
+         minutes=visit.minutes,
+     )
+@@ -217,7 +238,7 @@ def ban_out(ban: AccessBan, today: datetime.date) -> BanOut:
+         reason=ban.reason,
+         starts_on=ban.starts_on.isoformat(),
+         ends_on=ban.ends_on.isoformat(),
+-        lifted_at=format_datetime(ban.lifted_at) if ban.lifted_at is not None else None,
++        lifted_at=_stamp(ban.lifted_at),
+         created_by=ban.created_by,
+         in_force=ban.in_force_on(today),
+     )
+diff --git a/lms/access/usage.py b/lms/access/usage.py
+index 1b9e670..d3bcf63 100644
+--- a/lms/access/usage.py
++++ b/lms/access/usage.py
+@@ -1,4 +1,5 @@
+-"""Hooks and figures of module 28 used by other modules (members, branches).
++"""Hooks and figures of cards and building access used by other modules (members, branches), and the
++date-window helpers shared with the report.
+ 
+ Imports only models, schemas and the audit log, so that the other modules can use it without import cycles."""
+ 
+@@ -6,15 +7,46 @@ from __future__ import annotations
+ 
+ import datetime
+ import re
++from typing import TypeVar
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.access.models import Card, DayPass, Visit
++from lms.access.models import (
++    CARD_ACTIVE,
++    CARD_REVOKED,
++    CLOSED_BY_STAFF,
++    PASS_UNUSED,
++    Card,
++    DayPass,
++    Visit,
++)
++from lms.access.rules import CARD_NO_DIGITS, CARD_NO_PREFIX
+ from lms.access.schemas import AccessSummaryOut
+ from lms.core.clock import LOCAL_TZ
+ 
+-_CARD_NO = re.compile(r"LC([0-9]{8})")
++T = TypeVar("T")
++
++_CARD_NO = re.compile(rf"{re.escape(CARD_NO_PREFIX)}([0-9]{{{CARD_NO_DIGITS}}})")
++
++
++def _midnight(day: datetime.date) -> datetime.datetime:
++    return datetime.datetime.combine(day, datetime.time.min, LOCAL_TZ)
++
++
++def day_window(first: datetime.date, last: datetime.date) -> tuple[datetime.datetime, datetime.datetime]:
++    """The half-open range ``[start, end)`` of local time that covers the days ``first`` to ``last``."""
++    return _midnight(first), _midnight(last + datetime.timedelta(days=1))
++
++
++def month_window(day: datetime.date) -> tuple[datetime.datetime, datetime.datetime]:
++    """The half-open range of local time that covers the whole month of ``day``."""
++    first = day.replace(day=1)
++    if first.month == 12:
++        following = first.replace(year=first.year + 1, month=1)
++    else:
++        following = first.replace(month=first.month + 1)
++    return _midnight(first), _midnight(following)
+ 
+ 
+ def find_card(db: Session, card_no: str) -> Card | None:
+@@ -25,67 +57,78 @@ def find_card(db: Session, card_no: str) -> Card | None:
+     return db.get(Card, int(match.group(1)))
+ 
+ 
+-def active_card(db: Session, member_id: int) -> Card | None:
+-    stmt = sa.select(Card).where(Card.member_id == member_id, Card.status == "active").order_by(Card.id.desc())
++def _latest(db: Session, stmt: sa.Select[tuple[T]]) -> T | None:
++    """The first row of a statement that is already ordered newest first."""
+     return db.scalar(stmt.limit(1))
+ 
+ 
++def active_card(db: Session, member_id: int) -> Card | None:
++    return _latest(
++        db,
++        sa.select(Card).where(Card.member_id == member_id, Card.status == CARD_ACTIVE).order_by(Card.id.desc()),
++    )
++
++
+ def latest_card(db: Session, member_id: int) -> Card | None:
+-    stmt = sa.select(Card).where(Card.member_id == member_id).order_by(Card.id.desc())
+-    return db.scalar(stmt.limit(1))
++    return _latest(db, sa.select(Card).where(Card.member_id == member_id).order_by(Card.id.desc()))
+ 
+ 
+ def open_visit_of_member(db: Session, member_id: int) -> Visit | None:
+-    stmt = sa.select(Visit).where(Visit.member_id == member_id, Visit.left_at.is_(None)).order_by(Visit.id.desc())
+-    return db.scalar(stmt.limit(1))
++    return _latest(db, sa.select(Visit).where(Visit.member_id == member_id, Visit.is_open).order_by(Visit.id.desc()))
+ 
+ 
+ def on_membership_renewed(db: Session, member_id: int, valid_until: datetime.date) -> None:
+-    """LIB-ACC-07: the active card follows the renewal."""
++    """The active card follows the renewal of the membership."""
+     card = active_card(db, member_id)
+     if card is not None:
+         card.expires_on = valid_until
+ 
+ 
+ def on_member_deactivated(db: Session, now: datetime.datetime, member_id: int) -> None:
+-    """LIB-ACC-36: the active card is revoked and an open visit is ended."""
++    """The active card of a deactivated member is revoked and an open visit is ended."""
+     card = active_card(db, member_id)
+     if card is not None:
+-        card.status = "revoked"
+-        card.ended_on = now.date()
++        card.end(CARD_REVOKED, now.date())
+     visit = open_visit_of_member(db, member_id)
+     if visit is not None:
+-        visit.left_at = now
+-        visit.closed_by = "staff"
++        visit.close(now, CLOSED_BY_STAFF)
+     db.flush()
+ 
+ 
+-def branch_in_use(db: Session, branch_id: int, today: datetime.date) -> bool:
+-    """LIB-ACC-40: someone is inside or an ``unused`` day pass for today or later exists."""
+-    if db.scalar(sa.select(Visit.id).where(Visit.branch_id == branch_id, Visit.left_at.is_(None)).limit(1)):
+-        return True
+-    unused = sa.select(DayPass.id).where(
+-        DayPass.branch_id == branch_id, DayPass.status == "unused", DayPass.valid_on >= today
++def _someone_inside(db: Session, branch_id: int) -> bool:
++    return db.scalar(sa.select(Visit.id).where(Visit.branch_id == branch_id, Visit.is_open).limit(1)) is not None
++
++
++def _unused_pass_ahead(db: Session, branch_id: int, today: datetime.date) -> bool:
++    stmt = sa.select(DayPass.id).where(
++        DayPass.branch_id == branch_id, DayPass.status == PASS_UNUSED, DayPass.valid_on >= today
+     )
+-    return db.scalar(unused.limit(1)) is not None
++    return db.scalar(stmt.limit(1)) is not None
++
++
++def branch_in_use(db: Session, branch_id: int, today: datetime.date) -> bool:
++    """Someone is inside or an ``unused`` day pass for today or later exists."""
++    return _someone_inside(db, branch_id) or _unused_pass_ahead(db, branch_id, today)
++
++
++def _count(db: Session, stmt: sa.Select[tuple[int]]) -> int:
++    return db.scalar(stmt) or 0
+ 
+ 
+ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> AccessSummaryOut:
+-    """LIB-ACC-38."""
++    """The latest card, the branch the member is inside of and the visits of this month."""
+     card = latest_card(db, member_id)
+     visit = open_visit_of_member(db, member_id)
+-    first = now.date().replace(day=1)
+-    following = (first + datetime.timedelta(days=32)).replace(day=1)
+-    start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
+-    end = datetime.datetime.combine(following, datetime.time.min, LOCAL_TZ)
+-    visits = db.scalar(
++    start, end = month_window(now.date())
++    visits = _count(
++        db,
+         sa.select(sa.func.count())
+         .select_from(Visit)
+-        .where(Visit.member_id == member_id, Visit.entered_at >= start, Visit.entered_at < end)
++        .where(Visit.member_id == member_id, Visit.entered_at >= start, Visit.entered_at < end),
+     )
+     return AccessSummaryOut(
+         card_no=card.card_no if card is not None else None,
+         card_status=card.status if card is not None else None,
+         inside_branch_id=visit.branch_id if visit is not None else None,
+-        visits_this_month=visits or 0,
++        visits_this_month=visits,
+     )

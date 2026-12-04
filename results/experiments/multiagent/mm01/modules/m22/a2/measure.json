@@ -1,0 +1,26 @@
+{
+  "label": "mm01-modules-m22-a2",
+  "code_sha": "893bb47e216844b00d3b38cf7a9548acff893a23",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 38.3
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 139.6
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 16.1
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": "real API change"
+}

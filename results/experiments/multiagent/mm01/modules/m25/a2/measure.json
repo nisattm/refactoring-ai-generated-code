@@ -1,0 +1,26 @@
+{
+  "label": "mm01-modules-m25-a2",
+  "code_sha": "cca1aedfa2105060a4fef5caf738da7afc24eb52",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 38.2
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 142.9
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 16.2
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": "real API change"
+}
