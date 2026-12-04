@@ -1,0 +1,212 @@
+{
+  "modules": [
+    {
+      "no": 2,
+      "name": "Identity and access",
+      "level": "complex",
+      "paths": [
+        "lms/auth/"
+      ]
+    },
+    {
+      "no": 3,
+      "name": "Members",
+      "level": "complex",
+      "paths": [
+        "lms/members/"
+      ]
+    },
+    {
+      "no": 4,
+      "name": "Catalog",
+      "level": "complex",
+      "paths": [
+        "lms/catalog/"
+      ]
+    },
+    {
+      "no": 11,
+      "name": "Branches and transfers",
+      "level": "medium",
+      "paths": [
+        "lms/branches/"
+      ]
+    },
+    {
+      "no": 12,
+      "name": "Purchasing",
+      "level": "medium",
+      "paths": [
+        "lms/purchasing/"
+      ]
+    },
+    {
+      "no": 14,
+      "name": "API layer",
+      "level": "medium",
+      "paths": [
+        "lms/api/"
+      ]
+    }
+  ],
+  "order": [
+    14,
+    12,
+    3,
+    11,
+    4,
+    2
+  ],
+  "position": 6,
+  "current": null,
+  "attempt": 1,
+  "module_start": "f53cc1317afaeeead5811a5b1d0a5965648804ae",
+  "tests": {
+    "2": {
+      "stems": [
+        "api",
+        "audit_io",
+        "auth",
+        "branches",
+        "catalog",
+        "core",
+        "e2e",
+        "fees",
+        "loans",
+        "members",
+        "notifications",
+        "purchasing",
+        "reservations"
+      ],
+      "source": "feedback",
+      "modules": [
+        2,
+        1,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        11,
+        12,
+        13,
+        14
+      ],
+      "note": "",
+      "cases": 271
+    },
+    "3": {
+      "stems": [
+        "api",
+        "audit_io",
+        "branches",
+        "core",
+        "e2e",
+        "loans",
+        "members",
+        "purchasing",
+        "reports",
+        "reservations"
+      ],
+      "source": "feedback",
+      "modules": [
+        3,
+        1,
+        5,
+        6,
+        10,
+        11,
+        12,
+        13,
+        14
+      ],
+      "note": "",
+      "cases": 187
+    },
+    "4": {
+      "stems": [
+        "api",
+        "audit_io",
+        "branches",
+        "catalog",
+        "core",
+        "e2e",
+        "loans",
+        "notifications",
+        "purchasing",
+        "reports",
+        "reservations",
+        "search"
+      ],
+      "source": "feedback",
+      "modules": [
+        4,
+        1,
+        5,
+        6,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14
+      ],
+      "note": "",
+      "cases": 212
+    },
+    "11": {
+      "stems": [
+        "api",
+        "audit_io",
+        "branches",
+        "catalog",
+        "core",
+        "e2e",
+        "loans",
+        "members",
+        "purchasing",
+        "reservations"
+      ],
+      "source": "feedback",
+      "modules": [
+        11,
+        1,
+        3,
+        4,
+        5,
+        6,
+        12,
+        13,
+        14
+      ],
+      "note": "",
+      "cases": 194
+    },
+    "12": {
+      "stems": [
+        "api",
+        "core",
+        "e2e",
+        "purchasing"
+      ],
+      "source": "feedback",
+      "modules": [
+        12,
+        1,
+        14
+      ],
+      "note": "",
+      "cases": 75
+    },
+    "14": {
+      "stems": null,
+      "source": "full",
+      "modules": [],
+      "note": "API layer: every HTTP test goes through it",
+      "cases": 282
+    }
+  },
+  "prepared": true
+}

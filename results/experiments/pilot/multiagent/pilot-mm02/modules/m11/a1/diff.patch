@@ -1,0 +1,436 @@
+diff --git a/lms/branches/__init__.py b/lms/branches/__init__.py
+index b7f4789..fe52e7e 100644
+--- a/lms/branches/__init__.py
++++ b/lms/branches/__init__.py
+@@ -1 +1,9 @@
+-"""Module placeholder; implemented in a later step."""
++"""Module 11: branches and transfers of copies between them (section 17).
++
++* ``models.py``: the ``Branch`` and ``Transfer`` tables and the transfer status and reason constants.
++* ``schemas.py``: request and response schemas.
++* ``service.py``: branch management (LIB-BR-01 to LIB-BR-04), the lookup helpers used by other
++  modules and ``start_transfer`` (LIB-BR-05).
++* ``transfers.py``: relocation, arrival of due transfers and the transfer list query
++  (LIB-BR-06 to LIB-BR-09).
++"""
+diff --git a/lms/branches/models.py b/lms/branches/models.py
+index c4a7b01..2f66dd8 100644
+--- a/lms/branches/models.py
++++ b/lms/branches/models.py
+@@ -23,6 +23,12 @@ class Branch(Base):
+     created_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
+ 
+ 
++TRANSFER_IN_TRANSIT = "in_transit"
++TRANSFER_RECEIVED = "received"
++TRANSFER_REASON_RELOCATION = "relocation"
++TRANSFER_REASON_RESERVATION = "reservation"
++
++
+ class Transfer(Base):
+     """A copy moving between branches (section 17.1)."""
+ 
+@@ -37,5 +43,5 @@ class Transfer(Base):
+     reservation_id: Mapped[int | None] = mapped_column(default=None)
+     started_on: Mapped[datetime.date] = mapped_column(sa.Date)
+     expected_on: Mapped[datetime.date] = mapped_column(sa.Date)
+-    status: Mapped[str] = mapped_column(sa.String(10), default="in_transit", index=True)
++    status: Mapped[str] = mapped_column(sa.String(10), default=TRANSFER_IN_TRANSIT, index=True)
+     received_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
+diff --git a/lms/branches/schemas.py b/lms/branches/schemas.py
+index c46515f..c18acbb 100644
+--- a/lms/branches/schemas.py
++++ b/lms/branches/schemas.py
+@@ -2,6 +2,7 @@
+ 
+ from __future__ import annotations
+ 
++import datetime
+ import re
+ from typing import Annotated
+ 
+@@ -17,6 +18,18 @@ BranchName = Annotated[str, Field(min_length=1, max_length=200)]
+ BranchAddress = Annotated[str, Field(max_length=300)]
+ 
+ 
++def normalize_branch_code(value: str) -> str:
++    """Upper-case a branch code and check it; ``ValueError`` if it is not 2-10 of A-Z and 0-9."""
++    value = value.upper()
++    if not _CODE_RE.match(value):
++        raise ValueError("code must be 2-10 characters from A-Z and 0-9")
++    return value
++
++
++def _iso_or_none(value: datetime.date | None) -> str | None:
++    return value.isoformat() if value is not None else None
++
++
+ class BranchCreateIn(RequestModel):
+     code: str
+     name: BranchName
+@@ -25,10 +38,7 @@ class BranchCreateIn(RequestModel):
+     @field_validator("code")
+     @classmethod
+     def _code(cls, value: str) -> str:
+-        value = value.upper()
+-        if not _CODE_RE.match(value):
+-            raise ValueError("code must be 2-10 characters from A-Z and 0-9")
+-        return value
++        return normalize_branch_code(value)
+ 
+ 
+ class BranchPatchIn(RequestModel):
+@@ -92,5 +102,5 @@ def transfer_out(transfer: Transfer) -> TransferOut:
+         started_on=transfer.started_on.isoformat(),
+         expected_on=transfer.expected_on.isoformat(),
+         status=transfer.status,
+-        received_on=transfer.received_on.isoformat() if transfer.received_on is not None else None,
++        received_on=_iso_or_none(transfer.received_on),
+     )
+diff --git a/lms/branches/service.py b/lms/branches/service.py
+index c94ae71..a028653 100644
+--- a/lms/branches/service.py
++++ b/lms/branches/service.py
+@@ -7,13 +7,14 @@ from __future__ import annotations
+ 
+ import datetime
+ from collections.abc import Container
++from typing import TypeVar
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+ from lms.audit.service import changes, record
+ from lms.auth.models import User
+-from lms.branches.models import Branch, Transfer
++from lms.branches.models import TRANSFER_IN_TRANSIT, Branch, Transfer
+ from lms.catalog.models import Copy
+ from lms.catalog.status import set_status
+ from lms.core.calendar import add_working_days
+@@ -21,31 +22,59 @@ from lms.core.errors import Conflict, NotFound, reference_not_found
+ from lms.members.models import Member
+ from lms.reservations.models import ACTIVE_STATUSES, Reservation
+ 
++_T = TypeVar("_T")
++_COPY_WITHDRAWN = "withdrawn"  # the catalog module has no constant for this status
++
+ 
+ def create_branch(db: Session, now: datetime.datetime, actor: User, code: str, name: str, address: str) -> Branch:
+     """LIB-BR-01. ``code`` is already upper case and valid."""
+-    if db.scalar(sa.select(Branch.id).where(Branch.code == code)) is not None:
++    if _exists(db, sa.select(Branch.id).where(Branch.code == code)):
+         raise Conflict("A branch with this code already exists", details={"field": "code"})
+     branch = Branch(code=code, name=name, address=address, is_active=True, created_at=now)
+     db.add(branch)
+     db.flush()
++    _record_event(
++        db, now, actor.id, "branch_created", "branch", branch.id, {"code": code, "name": name, "address": address}
++    )
++    return branch
++
++
++def _exists(db: Session, stmt: sa.Select) -> bool:
++    return db.scalar(stmt.limit(1)) is not None
++
++
++def _record_event(
++    db: Session,
++    now: datetime.datetime,
++    actor_user_id: int | None,
++    event: str,
++    entity_type: str,
++    entity_id: int,
++    details: dict[str, object],
++) -> None:
+     record(
+         db,
+         at=now,
+-        event="branch_created",
+-        actor_user_id=actor.id,
+-        entity_type="branch",
+-        entity_id=branch.id,
+-        details={"code": code, "name": name, "address": address},
++        event=event,
++        actor_user_id=actor_user_id,
++        entity_type=entity_type,
++        entity_id=entity_id,
++        details=details,
+     )
+-    return branch
++
++
++def get_or_404(db: Session, model: type[_T], entity_id: int, resource: str) -> _T:
++    """Load ``model`` by primary key or raise ``404 NOT_FOUND`` naming ``resource``."""
++    entity = db.get(model, entity_id)
++    if entity is None:
++        raise NotFound(
++            f"{resource.capitalize()} {entity_id} does not exist", details={"resource": resource, "id": entity_id}
++        )
++    return entity
+ 
+ 
+ def get_branch_or_404(db: Session, branch_id: int) -> Branch:
+-    branch = db.get(Branch, branch_id)
+-    if branch is None:
+-        raise NotFound(f"Branch {branch_id} does not exist", details={"resource": "branch", "id": branch_id})
+-    return branch
++    return get_or_404(db, Branch, branch_id, "branch")
+ 
+ 
+ def require_active_branch(db: Session, field: str, branch_id: int) -> Branch:
+@@ -63,15 +92,15 @@ def require_active_branch(db: Session, field: str, branch_id: int) -> Branch:
+ 
+ def is_branch_in_use(db: Session, branch_id: int) -> bool:
+     """LIB-BR-03."""
+-    if db.scalar(sa.select(Member.id).where(Member.home_branch_id == branch_id).limit(1)) is not None:
++    if _exists(db, sa.select(Member.id).where(Member.home_branch_id == branch_id)):
+         return True
+     in_branch = sa.or_(Copy.home_branch_id == branch_id, Copy.current_branch_id == branch_id)
+-    if db.scalar(sa.select(Copy.id).where(Copy.status != "withdrawn", in_branch).limit(1)) is not None:
++    if _exists(db, sa.select(Copy.id).where(Copy.status != _COPY_WITHDRAWN, in_branch)):
+         return True
+     pickup = sa.select(Reservation.id).where(
+         Reservation.pickup_branch_id == branch_id, Reservation.status.in_(ACTIVE_STATUSES)
+     )
+-    return db.scalar(pickup.limit(1)) is not None
++    return _exists(db, pickup)
+ 
+ 
+ def update_branch(db: Session, now: datetime.datetime, actor: User, branch: Branch, fields: dict[str, object]) -> Branch:
+@@ -86,15 +115,7 @@ def update_branch(db: Session, now: datetime.datetime, actor: User, branch: Bran
+     for name, value in fields.items():
+         setattr(branch, name, value)
+     if diff:
+-        record(
+-            db,
+-            at=now,
+-            event="branch_updated",
+-            actor_user_id=actor.id,
+-            entity_type="branch",
+-            entity_id=branch.id,
+-            details=diff,
+-        )
++        _record_event(db, now, actor.id, "branch_updated", "branch", branch.id, diff)
+     return branch
+ 
+ 
+@@ -108,10 +129,31 @@ def start_transfer(
+     holidays: Container[datetime.date],
+     reservation_id: int | None = None,
+ ) -> Transfer:
+-    """LIB-BR-05: the copy becomes ``in_transfer`` and has no current branch until it arrives."""
++    """LIB-BR-05: the copy becomes ``in_transfer`` and has no current branch until it arrives.
++
++    Precondition: ``copy.current_branch_id`` is set (the copy is at a branch); it is the origin
++    of the transfer.
++    """
++    transfer = _new_transfer(now, copy, to_branch_id, reason, holidays, reservation_id)
++    set_status(copy, "in_transfer")
++    copy.current_branch_id = None
++    db.add(transfer)
++    db.flush()
++    _record_transfer_started(db, now, actor_user_id, transfer)
++    return transfer
++
++
++def _new_transfer(
++    now: datetime.datetime,
++    copy: Copy,
++    to_branch_id: int,
++    reason: str,
++    holidays: Container[datetime.date],
++    reservation_id: int | None,
++) -> Transfer:
+     assert copy.current_branch_id is not None
+     started_on = now.date()
+-    transfer = Transfer(
++    return Transfer(
+         copy_id=copy.id,
+         from_branch_id=copy.current_branch_id,
+         to_branch_id=to_branch_id,
+@@ -119,26 +161,26 @@ def start_transfer(
+         reservation_id=reservation_id,
+         started_on=started_on,
+         expected_on=add_working_days(started_on, 2, holidays),
+-        status="in_transit",
++        status=TRANSFER_IN_TRANSIT,
+     )
+-    set_status(copy, "in_transfer")
+-    copy.current_branch_id = None
+-    db.add(transfer)
+-    db.flush()
+-    record(
++
++
++def _record_transfer_started(
++    db: Session, now: datetime.datetime, actor_user_id: int | None, transfer: Transfer
++) -> None:
++    _record_event(
+         db,
+-        at=now,
+-        event="transfer_started",
+-        actor_user_id=actor_user_id,
+-        entity_type="transfer",
+-        entity_id=transfer.id,
+-        details={
+-            "copy_id": copy.id,
++        now,
++        actor_user_id,
++        "transfer_started",
++        "transfer",
++        transfer.id,
++        {
++            "copy_id": transfer.copy_id,
+             "from_branch_id": transfer.from_branch_id,
+-            "to_branch_id": to_branch_id,
+-            "reason": reason,
+-            "reservation_id": reservation_id,
++            "to_branch_id": transfer.to_branch_id,
++            "reason": transfer.reason,
++            "reservation_id": transfer.reservation_id,
+             "expected_on": transfer.expected_on.isoformat(),
+         },
+     )
+-    return transfer
+diff --git a/lms/branches/transfers.py b/lms/branches/transfers.py
+index a8423d8..17d71e5 100644
+--- a/lms/branches/transfers.py
++++ b/lms/branches/transfers.py
+@@ -10,20 +10,23 @@ from sqlalchemy.orm import Session
+ 
+ from lms.audit.service import record
+ from lms.auth.models import User
+-from lms.branches.models import Branch, Transfer
+-from lms.branches.service import start_transfer
++from lms.branches.models import (
++    TRANSFER_IN_TRANSIT,
++    TRANSFER_RECEIVED,
++    TRANSFER_REASON_RELOCATION,
++    TRANSFER_REASON_RESERVATION,
++    Transfer,
++)
++from lms.branches.service import get_or_404, require_active_branch, start_transfer
+ from lms.catalog.models import Copy
+ from lms.catalog.status import invalid_status
+-from lms.core.errors import Conflict, NotFound, reference_not_found
++from lms.core.errors import Conflict, reference_not_found
+ from lms.reservations import service as reservations
+ from lms.reservations.models import Reservation
+ 
+ 
+ def get_transfer_or_404(db: Session, transfer_id: int) -> Transfer:
+-    transfer = db.get(Transfer, transfer_id)
+-    if transfer is None:
+-        raise NotFound(f"Transfer {transfer_id} does not exist", details={"resource": "transfer", "id": transfer_id})
+-    return transfer
++    return get_or_404(db, Transfer, transfer_id, "transfer")
+ 
+ 
+ def relocate(
+@@ -39,22 +42,14 @@ def relocate(
+     copy = db.get(Copy, copy_id)
+     if copy is None:
+         raise reference_not_found("copy_id", copy_id)
+-    branch = db.get(Branch, to_branch_id)
+-    if branch is None:
+-        raise reference_not_found("to_branch_id", to_branch_id)
+-    if not branch.is_active:
+-        raise Conflict(
+-            f"Branch {branch.code} is inactive",
+-            code="BRANCH_INACTIVE",
+-            details={"field": "to_branch_id", "id": to_branch_id},
+-        )
++    require_active_branch(db, "to_branch_id", to_branch_id)
+     if copy.status != "available":
+         raise invalid_status(copy, "relocate")
+     if copy.current_branch_id == to_branch_id:
+         raise Conflict(
+             "The copy is already at the target branch", code="SAME_BRANCH", details={"branch_id": to_branch_id}
+         )
+-    return start_transfer(db, now, actor.id, copy, to_branch_id, "relocation", holidays)
++    return start_transfer(db, now, actor.id, copy, to_branch_id, TRANSFER_REASON_RELOCATION, holidays)
+ 
+ 
+ def process_arrivals(
+@@ -64,38 +59,55 @@ def process_arrivals(
+     today = now.date()
+     due = db.scalars(
+         sa.select(Transfer)
+-        .where(Transfer.status == "in_transit", Transfer.expected_on <= today)
++        .where(Transfer.status == TRANSFER_IN_TRANSIT, Transfer.expected_on <= today)
+         .order_by(Transfer.expected_on, Transfer.id)
+     ).all()
+     for transfer in due:
+-        copy = db.get(Copy, transfer.copy_id)
+-        assert copy is not None
+-        transfer.status = "received"
+-        transfer.received_on = today
+-        copy.current_branch_id = transfer.to_branch_id
+-        record(
+-            db,
+-            at=now,
+-            event="transfer_received",
+-            actor_user_id=actor.id,
+-            entity_type="transfer",
+-            entity_id=transfer.id,
+-            details={"copy_id": copy.id, "to_branch_id": transfer.to_branch_id, "reason": transfer.reason},
+-        )
+-        reservation = (
+-            db.get(Reservation, transfer.reservation_id)
+-            if transfer.reason == "reservation" and transfer.reservation_id is not None
+-            else None
+-        )
+-        if transfer.reason == "relocation":
+-            copy.home_branch_id = transfer.to_branch_id
+-        if reservation is not None and reservation.status == "in_transit":
+-            reservations.make_ready(db, now, reservation, copy, holidays, actor.id)
+-        else:
+-            reservations.release_copy(db, copy, now, holidays, actor.id)
++        _receive_transfer(db, now, actor, holidays, transfer)
+     return len(due)
+ 
+ 
++def _receive_transfer(
++    db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date], transfer: Transfer
++) -> None:
++    copy = db.get(Copy, transfer.copy_id)
++    assert copy is not None
++    transfer.status = TRANSFER_RECEIVED
++    transfer.received_on = now.date()
++    copy.current_branch_id = transfer.to_branch_id
++    record(
++        db,
++        at=now,
++        event="transfer_received",
++        actor_user_id=actor.id,
++        entity_type="transfer",
++        entity_id=transfer.id,
++        details={"copy_id": copy.id, "to_branch_id": transfer.to_branch_id, "reason": transfer.reason},
++    )
++    reservation = None
++    if transfer.reason == TRANSFER_REASON_RESERVATION:
++        if transfer.reservation_id is not None:
++            reservation = db.get(Reservation, transfer.reservation_id)
++    elif transfer.reason == TRANSFER_REASON_RELOCATION:
++        copy.home_branch_id = transfer.to_branch_id
++    _ready_or_release(db, now, actor, holidays, copy, reservation)
++
++
++def _ready_or_release(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    holidays: Container[datetime.date],
++    copy: Copy,
++    reservation: Reservation | None,
++) -> None:
++    """Make the reservation ready if it still waits for this copy, else release the copy."""
++    if reservation is not None and reservation.status == "in_transit":
++        reservations.make_ready(db, now, reservation, copy, holidays, actor.id)
++    else:
++        reservations.release_copy(db, copy, now, holidays, actor.id)
++
++
+ def transfer_list_stmt(
+     *,
+     status: str | None = None,
