@@ -600,3 +600,10 @@ def test_the_retry_orchestrator_is_told_why_the_attempt_failed(tmp_path, monkeyp
     first, retry, core = (value_of(args_of(tmp_path, n), "-p") for n in (2, 3, 4))
     assert code == 0 and not first.startswith("This is attempt") and not core.startswith("This is attempt")
     assert retry.startswith("This is attempt 2 for this module.") and "T-A-02-a: AssertionError" in retry
+
+
+def test_the_orchestrator_passes_the_retry_note_to_the_refactoring_role():
+    """The note stands before the orchestrator prompt only; the role that changes files must get it too."""
+    assert ("This text may begin with a note about a previous attempt for this module. If it does, give that note "
+            "unchanged to the refactoring subagent every time you call it, in addition to what the steps below "
+            "name.") in prompt("orchestrator.md")
