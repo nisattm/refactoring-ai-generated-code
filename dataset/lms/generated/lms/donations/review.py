@@ -7,16 +7,35 @@ import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import record
 from lms.auth.models import User
-from lms.branches.models import Branch
 from lms.catalog.models import Book, Copy
 from lms.core.errors import Conflict, ValidationFailed
 from lms.donations import offers
-from lms.donations.models import Donation, Donor
-from lms.donations.rules import DUPLICATE_COPIES, EXPECTED_DAYS, TOO_OLD_YEARS
+from lms.donations.common import donation_event, fmt_date, get_branch, inactive_branch, invalid_status, required
+from lms.donations.models import Donation, DonationItem, Donor
+from lms.donations.notify import notify_donor
+from lms.donations.rules import (
+    CONDITION_POOR,
+    DECISION_ACCEPTED,
+    DECISION_DECLINED,
+    DECISION_PENDING,
+    DECLINE_DUPLICATE,
+    DECLINE_POOR_CONDITION,
+    DECLINE_TOO_OLD,
+    DUPLICATE_COPIES,
+    EXPECTED_DAYS,
+    STATUS_ACCEPTED,
+    STATUS_OFFERED,
+    STATUS_REJECTED,
+    TOO_OLD_YEARS,
+)
 from lms.donations.schemas import ReviewItemIn, SuggestionOut, SuggestionsOut
-from lms.notifications.service import notify_donation
+
+#: Copies in these statuses are gone from the branch and do not count as duplicates.
+UNAVAILABLE_COPY_STATUSES = ("lost", "withdrawn")
+
+
+# --- suggestions ------------------------------------------------------------------------------
 
 
 def _book_by_isbn(db: Session, isbn: str | None) -> Book | None:
@@ -29,38 +48,52 @@ def _copies_at_branch(db: Session, book_id: int, branch_id: int) -> int:
     stmt = (
         sa.select(sa.func.count())
         .select_from(Copy)
-        .where(Copy.book_id == book_id, Copy.home_branch_id == branch_id, Copy.status.not_in(("lost", "withdrawn")))
+        .where(
+            Copy.book_id == book_id,
+            Copy.home_branch_id == branch_id,
+            Copy.status.not_in(UNAVAILABLE_COPY_STATUSES),
+        )
     )
     return db.scalar(stmt) or 0
+
+
+def _suggest(item: DonationItem, book: Book | None, copies_at_branch: int, year: int) -> SuggestionOut:
+    """The suggested decision for an item. ``copies_at_branch`` is the number of copies of ``book`` at the branch."""
+    if item.condition == CONDITION_POOR:
+        return SuggestionOut(
+            item_id=item.id, decision=DECISION_DECLINED, decline_reason=DECLINE_POOR_CONDITION, book_id=None
+        )
+    if item.publication_year < year - TOO_OLD_YEARS:
+        return SuggestionOut(item_id=item.id, decision=DECISION_DECLINED, decline_reason=DECLINE_TOO_OLD, book_id=None)
+    if book is None:
+        return SuggestionOut(item_id=item.id, decision=None, decline_reason=None, book_id=None)
+    if copies_at_branch >= DUPLICATE_COPIES:
+        return SuggestionOut(
+            item_id=item.id, decision=DECISION_DECLINED, decline_reason=DECLINE_DUPLICATE, book_id=book.id
+        )
+    return SuggestionOut(item_id=item.id, decision=DECISION_ACCEPTED, decline_reason=None, book_id=book.id)
 
 
 def suggestions(db: Session, now: datetime.datetime, donation: Donation) -> SuggestionsOut:
     """LIB-DON-14."""
     result: list[SuggestionOut] = []
     for item in offers.items_of(db, donation.id):
-        if item.decision != "pending":
+        if item.decision != DECISION_PENDING:
             continue
-        decision: str | None = None
-        reason: str | None = None
-        book_id: int | None = None
         book = _book_by_isbn(db, item.isbn)
-        if item.condition == "poor":
-            decision, reason = "declined", "poor_condition"
-        elif item.publication_year < now.year - TOO_OLD_YEARS:
-            decision, reason = "declined", "too_old"
-        elif book is not None and _copies_at_branch(db, book.id, donation.branch_id) >= DUPLICATE_COPIES:
-            decision, reason, book_id = "declined", "duplicate", book.id
-        elif book is not None:
-            decision, book_id = "accepted", book.id
-        result.append(SuggestionOut(item_id=item.id, decision=decision, decline_reason=reason, book_id=book_id))
+        copies = _copies_at_branch(db, book.id, donation.branch_id) if book is not None else 0
+        result.append(_suggest(item, book, copies, now.year))
     return SuggestionsOut(items=result)
 
 
-def review(
-    db: Session, now: datetime.datetime, actor: User, donation: Donation, entries: list[ReviewItemIn]
-) -> Donation:
-    """LIB-DON-16 to LIB-DON-18."""
-    items = {i.id: i for i in offers.items_of(db, donation.id)}
+# --- review -----------------------------------------------------------------------------------
+
+
+def _collect_problems(
+    db: Session, items: dict[int, DonationItem], entries: list[ReviewItemIn]
+) -> list[dict[str, str]]:
+    """The ``422`` problems of the entries: unknown or repeated items, too large quantities, unknown books and
+    items that are not decided."""
     problems: list[dict[str, str]] = []
     seen: set[int] = set()
     for index, entry in enumerate(entries):
@@ -72,83 +105,96 @@ def review(
         if entry.item_id in seen:
             problems.append({"field": f"{field}.item_id", "problem": "item decided more than once"})
         seen.add(entry.item_id)
-        if entry.decision == "accepted":
-            assert entry.book_id is not None and entry.accepted_quantity is not None
-            if entry.accepted_quantity > item.quantity:
-                problems.append(
-                    {"field": f"{field}.accepted_quantity", "problem": "accepted_quantity must not exceed quantity"}
-                )
-            if db.get(Book, entry.book_id) is None:
-                problems.append({"field": f"{field}.book_id", "problem": f"book {entry.book_id} does not exist"})
+        if entry.decision != DECISION_ACCEPTED:
+            continue
+        if entry.accepted_quantity is not None and entry.accepted_quantity > item.quantity:
+            problems.append(
+                {"field": f"{field}.accepted_quantity", "problem": "accepted_quantity must not exceed quantity"}
+            )
+        if entry.book_id is not None and db.get(Book, entry.book_id) is None:
+            problems.append({"field": f"{field}.book_id", "problem": f"book {entry.book_id} does not exist"})
     if not problems and seen != set(items):
         problems.append({"field": "items", "problem": "every item of the donation must be decided"})
-    if problems:
-        raise ValidationFailed(problems)
+    return problems
 
-    if donation.status != "offered":
-        raise offers.invalid_status(donation, "review")
+
+def _require_reviewable(
+    db: Session, donation: Donation, items: dict[int, DonationItem], entries: list[ReviewItemIn]
+) -> None:
+    """The state checks of a review, in this order: status, ISBN of the books, branch."""
+    if donation.status != STATUS_OFFERED:
+        raise invalid_status(donation, "review")
     for entry in entries:
         item = items[entry.item_id]
-        if entry.decision != "accepted" or item.isbn is None:
+        if entry.decision != DECISION_ACCEPTED or item.isbn is None or entry.book_id is None:
             continue
-        book = db.get(Book, entry.book_id)
-        assert book is not None
+        book = required(db.get(Book, entry.book_id), f"book {entry.book_id}")
         if book.isbn != item.isbn:
             raise Conflict(
                 f"The ISBN of item {item.id} differs from the ISBN of book {book.id}",
                 code="ISBN_MISMATCH",
                 details={"item_id": item.id},
             )
-    branch = db.get(Branch, donation.branch_id)
-    assert branch is not None
+    branch = get_branch(db, donation.branch_id)
     if not branch.is_active:
-        raise Conflict(
-            f"Branch {branch.code} is inactive",
-            code="BRANCH_INACTIVE",
-            details={"field": "branch_id", "id": branch.id},
-        )
+        raise inactive_branch(branch, "branch_id")
 
+
+def _apply_decisions(items: dict[int, DonationItem], entries: list[ReviewItemIn]) -> None:
     for entry in entries:
         item = items[entry.item_id]
         item.decision = entry.decision
-        if entry.decision == "accepted":
+        if entry.decision == DECISION_ACCEPTED:
             item.book_id = entry.book_id
             item.accepted_quantity = entry.accepted_quantity
             item.estimated_value = entry.estimated_value
             item.decline_reason = None
         else:
             item.decline_reason = entry.decline_reason
-    accepted = sum(1 for i in items.values() if i.decision == "accepted")
-    declined = len(items) - accepted
+
+
+def _close_review(donation: Donation, now: datetime.datetime, accepted: int) -> None:
+    """The donation is ``rejected`` when no item is accepted; otherwise it is ``accepted`` and has a date by which
+    the copies are expected."""
     donation.reviewed_at = now
     if accepted == 0:
-        donation.status = "rejected"
+        donation.status = STATUS_REJECTED
     else:
-        donation.status = "accepted"
+        donation.status = STATUS_ACCEPTED
         donation.expected_by = now.date() + datetime.timedelta(days=EXPECTED_DAYS)
-    record(
+
+
+def _notify_reviewed(db: Session, now: datetime.datetime, donation: Donation, accepted: int, declined: int) -> None:
+    donor = db.get(Donor, donation.donor_id)
+    text = f"Your donation {donation.id} was reviewed: {accepted} item(s) accepted, {declined} item(s) declined."
+    notify_donor(db, now, donor, "donation_reviewed", text, donation)
+
+
+def review(
+    db: Session, now: datetime.datetime, actor: User, donation: Donation, entries: list[ReviewItemIn]
+) -> Donation:
+    """LIB-DON-16 to LIB-DON-18. The checks run in this order: ``422`` problems, status, ISBN mismatch, branch."""
+    items = {i.id: i for i in offers.items_of(db, donation.id)}
+    problems = _collect_problems(db, items, entries)
+    if problems:
+        raise ValidationFailed(problems)
+    _require_reviewable(db, donation, items, entries)
+    _apply_decisions(items, entries)
+    accepted = sum(1 for i in items.values() if i.decision == DECISION_ACCEPTED)
+    declined = len(items) - accepted
+    _close_review(donation, now, accepted)
+    donation_event(
         db,
-        at=now,
-        event="donation_reviewed",
-        actor_user_id=actor.id,
-        entity_type="donation",
-        entity_id=donation.id,
-        details={
+        now,
+        actor.id,
+        "donation_reviewed",
+        donation,
+        {
             "status": donation.status,
             "accepted": accepted,
             "declined": declined,
-            "expected_by": donation.expected_by.isoformat() if donation.expected_by is not None else None,
+            "expected_by": fmt_date(donation.expected_by),
         },
     )
-    donor = db.get(Donor, donation.donor_id)
-    if donor is not None and donor.member_id is not None:
-        notify_donation(
-            db,
-            now,
-            donor.member_id,
-            "donation_reviewed",
-            f"Your donation {donation.id} was reviewed: {accepted} item(s) accepted, {declined} item(s) declined.",
-            donation_id=donation.id,
-        )
+    _notify_reviewed(db, now, donation, accepted, declined)
     return donation
-
