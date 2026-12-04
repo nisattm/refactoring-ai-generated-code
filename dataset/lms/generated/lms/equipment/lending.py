@@ -5,7 +5,6 @@ from __future__ import annotations
 import datetime
 from collections.abc import Container
 from decimal import Decimal
-from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -13,12 +12,14 @@ from sqlalchemy.orm import Session
 from lms.audit.service import record
 from lms.auth.models import User
 from lms.branches.models import Branch
-from lms.core.errors import Conflict, NotFound, reference_not_found
+from lms.core.errors import NotFound, reference_not_found
 from lms.core.money import ZERO, format_amount
 from lms.core.timeutil import format_datetime
 from lms.equipment import capacity
-from lms.equipment.accrual import accrued_late_fee, overdue_open_loans
-from lms.equipment.inventory import get_type_or_404, has_valid_training
+from lms.equipment.accrual import accrued_late_fee, overdue_clause
+from lms.equipment.eligibility import check_member_may_borrow
+from lms.equipment.errors import error
+from lms.equipment.inventory import get_type_or_404
 from lms.equipment.models import (
     EquipmentItem,
     EquipmentLoan,
@@ -27,8 +28,6 @@ from lms.equipment.models import (
 )
 from lms.equipment.rules import (
     COLLECT_LATE,
-    DEBT_BLOCK,
-    EQUIPMENT_RULES,
     GRACE,
     HOLD_EARLY,
     desk_open,
@@ -39,7 +38,6 @@ from lms.equipment.rules import (
     next_desk_opening,
 )
 from lms.fines import service as fines
-from lms.loans.models import Loan
 from lms.members.models import Member
 from lms.notifications.service import notify_equipment
 from lms.staff.schedule import load_schedule
@@ -52,10 +50,6 @@ def get_loan_or_404(db: Session, loan_id: int) -> EquipmentLoan:
     return loan
 
 
-def error(code: str, message: str, **details: Any) -> Conflict:
-    return Conflict(message, code=code, details=details)
-
-
 def loan_with_labels(db: Session, loan: EquipmentLoan) -> tuple[str, str]:
     """The asset tag and the type code of the loan's item."""
     row = db.execute(
@@ -66,62 +60,23 @@ def loan_with_labels(db: Session, loan: EquipmentLoan) -> tuple[str, str]:
     return row[0], row[1]
 
 
-def open_loans_of(db: Session, member_id: int, type_id: int | None = None) -> int:
-    stmt = sa.select(sa.func.count()).select_from(EquipmentLoan).where(
-        EquipmentLoan.member_id == member_id, EquipmentLoan.status == "open"
-    )
-    if type_id is not None:
-        stmt = stmt.where(EquipmentLoan.type_id == type_id)
-    return db.scalar(stmt) or 0
+def accrued_for(db: Session, loan: EquipmentLoan, now: datetime.datetime) -> Decimal:
+    return accrued_late_fee(db, loan, now)
 
 
-def total_debt(db: Session, member_id: int, now: datetime.datetime, holidays: Container[datetime.date]) -> Decimal:
-    return fines.outstanding_fees(db, member_id) + fines.accrued_late_fees(db, member_id, now, holidays)
+def _require_open(loan: EquipmentLoan) -> None:
+    if loan.status != "open":
+        raise error("LOAN_NOT_OPEN", "The loan is not open", status=loan.status)
 
 
-def has_overdue_book_loan(db: Session, member_id: int, today: datetime.date) -> bool:
-    stmt = sa.select(Loan.id).where(Loan.member_id == member_id, Loan.status == "open", Loan.due_date < today)
-    return db.scalar(stmt.limit(1)) is not None
+def _item_and_type(db: Session, loan: EquipmentLoan) -> tuple[EquipmentItem, EquipmentType]:
+    item = db.get(EquipmentItem, loan.item_id)
+    equipment_type = get_type_or_404(db, loan.type_id)
+    assert item is not None
+    return item, equipment_type
 
 
 # --- lending -------------------------------------------------------------------------------
-
-
-def _check_member(
-    db: Session,
-    now: datetime.datetime,
-    holidays: Container[datetime.date],
-    member: Member,
-    equipment_type: EquipmentType,
-) -> None:
-    """Steps (4) to (11) of LIB-EQ-13."""
-    today = now.date()
-    if member.status == "passive":
-        raise error("MEMBER_PASSIVE", "The member is passive")
-    if today > member.valid_until:
-        raise error("MEMBERSHIP_EXPIRED", "The membership has expired")
-    if member.membership_type == "guest":
-        raise error("EQUIPMENT_NOT_ALLOWED_FOR_TYPE", "Guests cannot borrow equipment")
-    if overdue_open_loans(db, member.id, now) or has_overdue_book_loan(db, member.id, today):
-        raise error("MEMBER_HAS_OVERDUE", "The member has an overdue loan")
-    debt = total_debt(db, member.id, now, holidays)
-    if debt >= DEBT_BLOCK:
-        raise error("MEMBER_BLOCKED_BY_DEBT", "The member's debt blocks lending", total_debt=format_amount(debt))
-    rules = EQUIPMENT_RULES[member.membership_type]
-    if (
-        equipment_type.requires_training
-        and rules.training_needed
-        and not has_valid_training(db, member.id, equipment_type.id, today)
-    ):
-        raise error("TRAINING_REQUIRED", "The member needs a valid training for this equipment type")
-    if open_loans_of(db, member.id) >= rules.open_loans:
-        raise error("EQUIPMENT_LIMIT_REACHED", "The member has reached the equipment loan limit", limit=rules.open_loans)
-    if open_loans_of(db, member.id, equipment_type.id) >= equipment_type.max_open_per_member:
-        raise error(
-            "TYPE_LIMIT_REACHED",
-            "The member has reached the loan limit of this equipment type",
-            limit=equipment_type.max_open_per_member,
-        )
 
 
 def _check_desk(db: Session, now: datetime.datetime, holidays: Container[datetime.date], branch_id: int) -> None:
@@ -139,6 +94,22 @@ def _check_desk(db: Session, now: datetime.datetime, holidays: Container[datetim
         )
 
 
+def _resolve_target(
+    db: Session, item_id: int | None, reservation_id: int | None
+) -> tuple[EquipmentItem | None, EquipmentReservation | None]:
+    """The item or the reservation named in the request; exactly one of them is not ``None``."""
+    if item_id is not None:
+        item = db.get(EquipmentItem, item_id)
+        if item is None:
+            raise reference_not_found("item_id", item_id)
+        return item, None
+    assert reservation_id is not None
+    reservation = db.get(EquipmentReservation, reservation_id)
+    if reservation is None:
+        raise reference_not_found("reservation_id", reservation_id)
+    return None, reservation
+
+
 def lend(
     db: Session,
     now: datetime.datetime,
@@ -153,44 +124,22 @@ def lend(
     member = db.get(Member, member_id)
     if member is None:
         raise reference_not_found("member_id", member_id)
-    item: EquipmentItem | None = None
-    reservation: EquipmentReservation | None = None
-    if item_id is not None:
-        item = db.get(EquipmentItem, item_id)
-        if item is None:
-            raise reference_not_found("item_id", item_id)
-        type_id, branch_id = item.type_id, item.branch_id
-    else:
-        assert reservation_id is not None
-        reservation = db.get(EquipmentReservation, reservation_id)
-        if reservation is None:
-            raise reference_not_found("reservation_id", reservation_id)
-        type_id, branch_id = reservation.type_id, reservation.branch_id
-    equipment_type = get_type_or_404(db, type_id)
+    item, reservation = _resolve_target(db, item_id, reservation_id)
+    target = item if item is not None else reservation
+    assert target is not None
+    equipment_type = get_type_or_404(db, target.type_id)
 
-    _check_desk(db, now, holidays, branch_id)
+    _check_desk(db, now, holidays, target.branch_id)
     if not equipment_type.is_active:
         raise error("TYPE_INACTIVE", "The equipment type is inactive")
-    _check_member(db, now, holidays, member, equipment_type)
+    check_member_may_borrow(db, now, holidays, member, equipment_type)
 
     due_at = due_at_from(now, equipment_type.period_unit, equipment_type.period, holidays)
     if reservation is not None:
         item = _check_collectable(db, now, member, reservation)  # LIB-EQ-29: no capacity check
     else:
         assert item is not None
-        if item.status != "available":
-            raise error("ITEM_NOT_AVAILABLE", "The item is not available", status=item.status)
-        reservation = _own_reservation(db, now, member.id, item)  # LIB-EQ-18
-        intervals = capacity.existing_intervals(
-            db,
-            item.type_id,
-            item.branch_id,
-            now,
-            exclude_reservation_id=reservation.id if reservation is not None else None,
-        )
-        cap = capacity.capacity(db, item.type_id, item.branch_id)
-        if not capacity.fits(intervals, (now, due_at + GRACE), cap, now):
-            raise error("ITEM_NEEDED_FOR_RESERVATION", "A reservation needs the item", item_id=item.id)
+        reservation = _check_item_lendable(db, now, member, item, due_at)
 
     loan = EquipmentLoan(
         item_id=item.id,
@@ -212,6 +161,38 @@ def lend(
         reservation.status = "collected"
         reservation.loan_id = loan.id
         reservation.closed_at = now
+    _record_lent(db, now, actor, loan, item, equipment_type)
+    return loan
+
+
+def _check_item_lendable(
+    db: Session, now: datetime.datetime, member: Member, item: EquipmentItem, due_at: datetime.datetime
+) -> EquipmentReservation | None:
+    """LIB-EQ-18, LIB-EQ-27: lending a named item; returns the member's own reservation that this loan collects."""
+    if item.status != "available":
+        raise error("ITEM_NOT_AVAILABLE", "The item is not available", status=item.status)
+    reservation = _own_reservation(db, now, member.id, item)
+    intervals = capacity.existing_intervals(
+        db,
+        item.type_id,
+        item.branch_id,
+        now,
+        exclude_reservation_id=reservation.id if reservation is not None else None,
+    )
+    cap = capacity.capacity(db, item.type_id, item.branch_id)
+    if not capacity.fits(intervals, (now, due_at + GRACE), cap, now):
+        raise error("ITEM_NEEDED_FOR_RESERVATION", "A reservation needs the item", item_id=item.id)
+    return reservation
+
+
+def _record_lent(
+    db: Session,
+    now: datetime.datetime,
+    actor: User,
+    loan: EquipmentLoan,
+    item: EquipmentItem,
+    equipment_type: EquipmentType,
+) -> None:
     record(
         db,
         at=now,
@@ -220,23 +201,22 @@ def lend(
         entity_type="equipment_loan",
         entity_id=loan.id,
         details={
-            "member_id": member.id,
+            "member_id": loan.member_id,
             "item_id": item.id,
             "type_id": item.type_id,
             "branch_id": item.branch_id,
             "reservation_id": loan.reservation_id,
-            "due_at": format_datetime(due_at),
+            "due_at": format_datetime(loan.due_at),
         },
     )
     notify_equipment(
         db,
         now,
-        member.id,
+        loan.member_id,
         "equipment_loan_created",
-        f"You borrowed {equipment_type.name} ({item.asset_tag}). It is due at {format_datetime(due_at)}.",
+        f"You borrowed {equipment_type.name} ({item.asset_tag}). It is due at {format_datetime(loan.due_at)}.",
         equipment_loan_id=loan.id,
     )
-    return loan
 
 
 def _own_reservation(db: Session, now: datetime.datetime, member_id: int, item: EquipmentItem) -> EquipmentReservation | None:
@@ -294,8 +274,7 @@ def _check_collectable(
 
 def extend(db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date], loan: EquipmentLoan) -> EquipmentLoan:
     """LIB-EQ-19."""
-    if loan.status != "open":
-        raise error("LOAN_NOT_OPEN", "The loan is not open", status=loan.status)
+    _require_open(loan)
     if loan.extended:
         raise error("EXTENSION_LIMIT_REACHED", "The loan was already extended")
     if is_overdue(loan.due_at, now):
@@ -334,6 +313,19 @@ def _create_fee(
     )
 
 
+def _close_loan(
+    db: Session, now: datetime.datetime, actor: User, loan: EquipmentLoan, item: EquipmentItem, status: str
+) -> int:
+    """Close the loan with ``status`` and charge its late fee (LIB-EQ-22, LIB-EQ-23); returns the late hours."""
+    late_hours = late_hours_between(loan.due_at, now)
+    loan.status = status
+    loan.closed_at = now
+    loan.late_hours = late_hours
+    if late_hours > 0:
+        _create_fee(db, now, actor, loan, "equipment_late_fee", late_fee_amount(late_hours, loan.hourly_late_fee, item.value))
+    return late_hours
+
+
 def return_loan(
     db: Session,
     now: datetime.datetime,
@@ -344,11 +336,8 @@ def return_loan(
     damage_fee: Decimal | None,
 ) -> EquipmentLoan:
     """LIB-EQ-20 to LIB-EQ-23, LIB-EQ-25."""
-    if loan.status != "open":
-        raise error("LOAN_NOT_OPEN", "The loan is not open", status=loan.status)
-    item = db.get(EquipmentItem, loan.item_id)
-    equipment_type = get_type_or_404(db, loan.type_id)
-    assert item is not None
+    _require_open(loan)
+    item, equipment_type = _item_and_type(db, loan)
     if condition == "damaged":
         assert damage_fee is not None
         if damage_fee > item.value:
@@ -357,15 +346,10 @@ def return_loan(
                 "The damage fee exceeds the value of the item",
                 value=format_amount(item.value),
             )
-    late_hours = late_hours_between(loan.due_at, now)
-    loan.status = "returned"
     loan.returned_at = now
-    loan.closed_at = now
     loan.received_by = actor.id
     loan.return_condition = condition
-    loan.late_hours = late_hours
-    if late_hours > 0:
-        _create_fee(db, now, actor, loan, "equipment_late_fee", late_fee_amount(late_hours, loan.hourly_late_fee, item.value))
+    late_hours = _close_loan(db, now, actor, loan, item, "returned")
     if condition == "damaged":
         assert damage_fee is not None
         if damage_fee > ZERO:
@@ -401,18 +385,10 @@ def return_loan(
 
 def report_lost(db: Session, now: datetime.datetime, actor: User, loan: EquipmentLoan) -> EquipmentLoan:
     """LIB-EQ-24."""
-    if loan.status != "open":
-        raise error("LOAN_NOT_OPEN", "The loan is not open", status=loan.status)
-    item = db.get(EquipmentItem, loan.item_id)
-    equipment_type = get_type_or_404(db, loan.type_id)
-    assert item is not None
-    late_hours = late_hours_between(loan.due_at, now)
-    loan.status = "lost"
+    _require_open(loan)
+    item, equipment_type = _item_and_type(db, loan)
     loan.returned_at = None
-    loan.closed_at = now
-    loan.late_hours = late_hours
-    if late_hours > 0:
-        _create_fee(db, now, actor, loan, "equipment_late_fee", late_fee_amount(late_hours, loan.hourly_late_fee, item.value))
+    late_hours = _close_loan(db, now, actor, loan, item, "lost")
     _create_fee(db, now, actor, loan, "equipment_lost", item.value)
     item.status = "lost"
     record(
@@ -436,10 +412,6 @@ def report_lost(db: Session, now: datetime.datetime, actor: User, loan: Equipmen
     return loan
 
 
-def accrued_for(db: Session, loan: EquipmentLoan, now: datetime.datetime) -> Decimal:
-    return accrued_late_fee(db, loan, now)
-
-
 def loan_list_stmt(
     now: datetime.datetime,
     *,
@@ -460,6 +432,6 @@ def loan_list_stmt(
     if branch_id is not None:
         stmt = stmt.where(EquipmentLoan.branch_id == branch_id)
     if overdue is not None:
-        is_late = sa.and_(EquipmentLoan.status == "open", EquipmentLoan.due_at < now - GRACE)
+        is_late = overdue_clause(now)
         stmt = stmt.where(is_late if overdue else sa.not_(is_late))
     return stmt

@@ -10,7 +10,14 @@ from sqlalchemy.orm import Mapped, mapped_column
 from lms.core.db import Base
 from lms.core.timeutil import TZDateTime
 
-ACTIVE_STATUSES = ("waiting", "in_transit", "ready")
+WAITING = "waiting"
+IN_TRANSIT = "in_transit"
+READY = "ready"
+FULFILLED = "fulfilled"
+CANCELLED = "cancelled"
+EXPIRED = "expired"
+
+ACTIVE_STATUSES = (WAITING, IN_TRANSIT, READY)
 
 
 class Reservation(Base):

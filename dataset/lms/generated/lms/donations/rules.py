@@ -13,6 +13,7 @@ TOO_OLD_YEARS = 30
 DUPLICATE_COPIES = 3
 MAX_ITEMS = 30
 MAX_TOTAL_QUANTITY = 100
+MIN_PUBLICATION_YEAR = 1450
 
 Level = Literal["none", "bronze", "silver", "gold"]
 LEVEL_RANK = {"none": 0, "bronze": 1, "silver": 2, "gold": 3}

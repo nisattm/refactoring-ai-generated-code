@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session
 from lms.audit.service import changes
 from lms.auth.models import User
 from lms.catalog.models import Book
-from lms.core.errors import NotFound, ValidationFailed
+from lms.core.errors import ValidationFailed
+from lms.core.money import format_amount
 from lms.core.text import normalize
 from lms.digital import state
 from lms.digital.models import DigitalHold, DigitalLicense, DigitalResource
@@ -25,7 +26,6 @@ from lms.digital.schemas import (
     ResourceOut,
     resource_out,
 )
-from lms.core.money import format_amount
 from lms.purchasing.models import PurchaseOrder
 
 ORDER_STATUSES_FOR_LICENSE = ("ordered", "partially_received", "received")
@@ -52,16 +52,28 @@ def counts_out(db: Session, resource: DigitalResource, now: datetime.datetime) -
     return resource_out(resource, capacity=capacity, in_use=in_use, available=available, waiting_holds=waiting)
 
 
+def _ebook_only_problems(book_id: int | None, loan_days: int | None) -> list[dict[str, str]]:
+    """The fields of a database resource that only an ebook may have."""
+    problems = []
+    if book_id is not None:
+        problems.append(_problem("book_id", "book_id is only allowed for an ebook"))
+    if loan_days is not None:
+        problems.append(_problem("loan_days", "loan_days is only allowed for an ebook"))
+    return problems
+
+
+def _missing_book_problems(db: Session, book_id: int | None) -> list[dict[str, str]]:
+    if book_id is not None and db.get(Book, book_id) is None:
+        return [_problem("book_id", f"book {book_id} does not exist")]
+    return []
+
+
 def create_resource(db: Session, now: datetime.datetime, actor: User, body: ResourceCreateIn) -> DigitalResource:
     """LIB-DIG-01."""
-    problems: list[dict[str, str]] = []
     if body.kind == "database":
-        if body.book_id is not None:
-            problems.append(_problem("book_id", "book_id is only allowed for an ebook"))
-        if body.loan_days is not None:
-            problems.append(_problem("loan_days", "loan_days is only allowed for an ebook"))
-    elif body.book_id is not None and db.get(Book, body.book_id) is None:
-        problems.append(_problem("book_id", f"book {body.book_id} does not exist"))
+        problems = _ebook_only_problems(body.book_id, body.loan_days)
+    else:
+        problems = _missing_book_problems(db, body.book_id)
     if problems:
         raise ValidationFailed(problems)
     loan_days = None
@@ -101,17 +113,13 @@ def update_resource(
     """LIB-DIG-02, LIB-DIG-03."""
     problems: list[dict[str, str]] = []
     if resource.kind == "database":
-        if fields.get("book_id") is not None:
-            problems.append(_problem("book_id", "book_id is only allowed for an ebook"))
-        if fields.get("loan_days") is not None:
-            problems.append(_problem("loan_days", "loan_days is only allowed for an ebook"))
+        problems += _ebook_only_problems(fields.get("book_id"), fields.get("loan_days"))
         fields.pop("book_id", None)
         fields.pop("loan_days", None)
     else:
         if "loan_days" in fields and fields["loan_days"] is None:
             problems.append(_problem("loan_days", "loan_days must not be null for an ebook"))
-        if fields.get("book_id") is not None and db.get(Book, fields["book_id"]) is None:
-            problems.append(_problem("book_id", f"book {fields['book_id']} does not exist"))
+        problems += _missing_book_problems(db, fields.get("book_id"))
     for name in ("title", "provider", "is_active"):
         if name in fields and fields[name] is None:
             problems.append(_problem(name, f"{name} must not be null"))
@@ -171,7 +179,7 @@ def calendar(db: Session, resource: DigitalResource, first: datetime.date, last:
     days: list[tuple[datetime.date, int]] = []
     day = first
     while day <= last:
-        days.append((day, sum(lic.copies for lic in licenses if lic.counts_on(day))))
+        days.append((day, state.capacity_of(licenses, day)))
         day += datetime.timedelta(days=1)
     return days
 
@@ -180,10 +188,7 @@ def calendar(db: Session, resource: DigitalResource, first: datetime.date, last:
 
 
 def get_license_or_404(db: Session, license_id: int) -> DigitalLicense:
-    lic = db.get(DigitalLicense, license_id)
-    if lic is None:
-        raise NotFound(f"Digital license {license_id} does not exist", details={"resource": "digital_license", "id": license_id})
-    return lic
+    return state.get_or_404(db, DigitalLicense, license_id, "license")
 
 
 def _copies_problem(resource: DigitalResource, copies: int) -> dict[str, str] | None:
