@@ -23,6 +23,12 @@ class Branch(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
 
 
+TRANSFER_IN_TRANSIT = "in_transit"
+TRANSFER_RECEIVED = "received"
+TRANSFER_REASON_RELOCATION = "relocation"
+TRANSFER_REASON_RESERVATION = "reservation"
+
+
 class Transfer(Base):
     """A copy moving between branches (section 17.1)."""
 
@@ -37,5 +43,5 @@ class Transfer(Base):
     reservation_id: Mapped[int | None] = mapped_column(default=None)
     started_on: Mapped[datetime.date] = mapped_column(sa.Date)
     expected_on: Mapped[datetime.date] = mapped_column(sa.Date)
-    status: Mapped[str] = mapped_column(sa.String(10), default="in_transit", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=TRANSFER_IN_TRANSIT, index=True)
     received_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)

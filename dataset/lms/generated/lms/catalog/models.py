@@ -8,6 +8,7 @@ from decimal import Decimal
 import sqlalchemy as sa
 from sqlalchemy.orm import Mapped, mapped_column
 
+from lms.catalog.status_values import AVAILABLE
 from lms.core.db import Base
 from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
@@ -70,7 +71,7 @@ class Copy(Base):
     home_branch_id: Mapped[int] = mapped_column(sa.ForeignKey("branches.id"), index=True)
     current_branch_id: Mapped[int | None] = mapped_column(sa.ForeignKey("branches.id"), index=True, default=None)
     price: Mapped[Decimal] = mapped_column(MoneyType)
-    status: Mapped[str] = mapped_column(sa.String(20), default="available")
+    status: Mapped[str] = mapped_column(sa.String(20), default=AVAILABLE)
     acquired_on: Mapped[datetime.date] = mapped_column(sa.Date)
     shelf_location: Mapped[str | None] = mapped_column(sa.String(50), default=None)
     withdrawn_reason: Mapped[str | None] = mapped_column(sa.String(500), default=None)
