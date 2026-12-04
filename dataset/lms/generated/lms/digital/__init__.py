@@ -1,1 +1,1 @@
-"""Module 17: Digital resources."""
+"""Digital resources: e-book and database resources with licenses, e-book loans and holds, and database sessions."""
