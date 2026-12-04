@@ -60,6 +60,10 @@ class Event(Base):
         """LIB-EVT section 28.1: ``published`` and now < start."""
         return self.status == "published" and now < self.start_at
 
+    def is_open(self, now: datetime.datetime) -> bool:
+        """``draft``, or upcoming ``published``: the events that can still be changed or cancelled."""
+        return self.status == "draft" or self.is_upcoming(now)
+
 
 class EventRegistration(Base):
     __tablename__ = "event_registrations"
