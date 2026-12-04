@@ -8,45 +8,46 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import changes, record
+from lms.audit.service import changes
 from lms.auth.models import User
 from lms.branches.models import Branch
-from lms.core.errors import (
-    Conflict,
-    Forbidden,
-    NotFound,
-    ValidationFailed,
-    reference_not_found,
-)
+from lms.core.errors import Conflict, Forbidden, ValidationFailed, reference_not_found
 from lms.events.queries import open_event_ids_of_staff
 from lms.staff import leave as leave_service
 from lms.staff import shifts
+from lms.staff.common import (
+    audit,
+    branch_inactive,
+    get_profile_or_404,
+    own_profile,
+    profile_of_user,
+)
 from lms.staff.models import LeaveRequest, Shift, StaffProfile
 from lms.staff.schemas import StaffOut, staff_out
 
 FULL_TIME_HOURS = 40
 PART_TIME_HOURS = (10, 30)
+MAX_ANNUAL_LEAVE_DAYS = 30
 LEAVE_DEFAULTS = {"full_time": 14, "part_time": 7}
 _FIELDS = ("home_branch_id", "employment", "weekly_hours", "annual_leave_days", "is_active")
 
-
-def get_profile_or_404(db: Session, staff_id: int) -> StaffProfile:
-    profile = db.get(StaffProfile, staff_id)
-    if profile is None:
-        raise NotFound(f"Staff profile {staff_id} does not exist", details={"resource": "staff", "id": staff_id})
-    return profile
-
-
-def profile_of_user(db: Session, user_id: int) -> StaffProfile | None:
-    return db.scalar(sa.select(StaffProfile).where(StaffProfile.user_id == user_id))
-
-
-def own_profile(db: Session, user: User) -> StaffProfile:
-    """The staff profile of the authenticated user; ``409 NOT_STAFF`` without one (27.2)."""
-    profile = profile_of_user(db, user.id)
-    if profile is None:
-        raise Conflict("The user has no staff profile", code="NOT_STAFF")
-    return profile
+__all__ = [
+    "FULL_TIME_HOURS",
+    "LEAVE_DEFAULTS",
+    "PART_TIME_HOURS",
+    "create_profile",
+    "deactivate",
+    "get_profile_or_404",
+    "list_stmt",
+    "on_user_deactivated",
+    "own_profile",
+    "profile_of_user",
+    "require_no_open_events",
+    "require_own_or_admin",
+    "to_out",
+    "update_profile",
+    "weekly_hours_problems",
+]
 
 
 def require_own_or_admin(db: Session, user: User, staff_id: int) -> None:
@@ -71,13 +72,18 @@ def weekly_hours_problems(employment: str, weekly_hours: int | None, annual_leav
             problems.append({"field": "weekly_hours", "problem": "weekly_hours must be 40 for full_time"})
     elif weekly_hours is None or not PART_TIME_HOURS[0] <= weekly_hours <= PART_TIME_HOURS[1]:
         problems.append({"field": "weekly_hours", "problem": "weekly_hours must be 10-30 for part_time"})
-    if annual_leave_days is None or not 0 <= annual_leave_days <= 30:
+    if annual_leave_days is None or not 0 <= annual_leave_days <= MAX_ANNUAL_LEAVE_DAYS:
         problems.append({"field": "annual_leave_days", "problem": "annual_leave_days must be 0-30"})
     return problems
 
 
 def _snapshot(profile: StaffProfile) -> dict[str, Any]:
     return {name: getattr(profile, name) for name in _FIELDS}
+
+
+def _require_active_branch(branch: Branch, field: str) -> None:
+    if not branch.is_active:
+        raise branch_inactive(branch, field=field)
 
 
 def create_profile(
@@ -116,12 +122,7 @@ def create_profile(
         raise Conflict("Members cannot have a staff profile", code="NOT_STAFF_ROLE")
     if profile_of_user(db, user_id) is not None:
         raise Conflict("The user already has a staff profile", details={"field": "user_id"})
-    if not branch.is_active:
-        raise Conflict(
-            f"Branch {branch.code} is inactive",
-            code="BRANCH_INACTIVE",
-            details={"field": "home_branch_id", "id": branch.id},
-        )
+    _require_active_branch(branch, "home_branch_id")
     profile = StaffProfile(
         user_id=user_id,
         home_branch_id=home_branch_id,
@@ -133,15 +134,8 @@ def create_profile(
     )
     db.add(profile)
     db.flush()
-    record(
-        db,
-        at=now,
-        event="staff_created",
-        actor_user_id=actor.id,
-        entity_type="staff",
-        entity_id=profile.id,
-        details={**_snapshot(profile), "user_id": user_id, "started_on": started_on.isoformat()},
-    )
+    details = {**_snapshot(profile), "user_id": user_id, "started_on": started_on.isoformat()}
+    audit(db, now, actor.id, "staff_created", "staff", profile.id, details)
     return profile
 
 
@@ -180,12 +174,7 @@ def update_profile(
         branch = db.get(Branch, fields["home_branch_id"])
         if branch is None:
             raise reference_not_found("home_branch_id", fields["home_branch_id"])
-        if not branch.is_active:
-            raise Conflict(
-                f"Branch {branch.code} is inactive",
-                code="BRANCH_INACTIVE",
-                details={"field": "home_branch_id", "id": branch.id},
-            )
+        _require_active_branch(branch, "home_branch_id")
     old = _snapshot(profile)
     deactivating = profile.is_active and new["is_active"] is False
     if deactivating:
@@ -194,9 +183,7 @@ def update_profile(
         setattr(profile, name, value)
     diff = changes(old, _snapshot(profile))
     if diff:
-        record(
-            db, at=now, event="staff_updated", actor_user_id=actor.id, entity_type="staff", entity_id=profile.id, details=diff
-        )
+        audit(db, now, actor.id, "staff_updated", "staff", profile.id, diff)
     if deactivating:
         deactivate(db, now, actor.id, profile)
     return profile
@@ -212,15 +199,7 @@ def on_user_deactivated(db: Session, now: datetime.datetime, actor: User, user: 
     if profile.is_active:
         require_no_open_events(db, now, profile)
         profile.is_active = False
-        record(
-            db,
-            at=now,
-            event="staff_updated",
-            actor_user_id=actor.id,
-            entity_type="staff",
-            entity_id=profile.id,
-            details={"is_active": {"old": True, "new": False}},
-        )
+        audit(db, now, actor.id, "staff_updated", "staff", profile.id, {"is_active": {"old": True, "new": False}})
         deactivate(db, now, actor.id, profile)
 
 

@@ -42,6 +42,16 @@ class Announcement(Base):
         )
 
 
+def not_expired(now: datetime.datetime) -> sa.ColumnElement[bool]:
+    """SQL form of "has no expiry or expires after ``now``"."""
+    return sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now)
+
+
+def is_live_condition(now: datetime.datetime) -> sa.ColumnElement[bool]:
+    """SQL form of ``Announcement.is_live``."""
+    return sa.and_(Announcement.status == "published", Announcement.publish_at <= now, not_expired(now))
+
+
 class ReadMark(Base):
     __tablename__ = "announcement_reads"
     __table_args__ = (sa.UniqueConstraint("announcement_id", "member_id"), {"sqlite_autoincrement": True})

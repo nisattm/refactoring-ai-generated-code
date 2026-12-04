@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.members.models import Member
-from lms.messaging.models import Announcement, Message, ReadMark, Thread
+from lms.messaging.models import Announcement, Message, ReadMark, Thread, is_live_condition, not_expired
 from lms.messaging.schemas import MessagesSummaryOut, audience_key
 
 
@@ -36,11 +36,7 @@ def audience_members(db: Session, announcement: Announcement) -> list[Member]:
 
 
 def live_stmt(now: datetime.datetime) -> sa.Select[tuple[Announcement]]:
-    return sa.select(Announcement).where(
-        Announcement.status == "published",
-        Announcement.publish_at <= now,
-        sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
-    )
+    return sa.select(Announcement).where(is_live_condition(now))
 
 
 def live_for_member(db: Session, now: datetime.datetime, member: Member) -> list[Announcement]:
@@ -64,7 +60,7 @@ def branch_has_open_items(db: Session, branch_id: int, now: datetime.datetime) -
     announcement = sa.select(Announcement.id).where(
         Announcement.branch_id == branch_id,
         Announcement.status == "published",
-        sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
+        not_expired(now),
     )
     return db.scalar(announcement.limit(1)) is not None
 
@@ -77,6 +73,16 @@ def on_member_deactivated(db: Session, now: datetime.datetime, actor_user_id: in
     for thread in threads:
         close_thread(db, now, actor_user_id, thread, "member_deactivated")
     db.flush()
+
+
+def open_thread_count(db: Session, member_id: int) -> int:
+    """The number of threads of the member that are not ``closed``."""
+    return (
+        db.scalar(
+            sa.select(sa.func.count()).select_from(Thread).where(Thread.member_id == member_id, Thread.status != "closed")
+        )
+        or 0
+    )
 
 
 def close_thread(
@@ -108,9 +114,6 @@ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> Messa
     if member is not None:
         seen = read_ids(db, member_id)
         unread_announcements = sum(1 for a in live_for_member(db, now, member) if a.id not in seen)
-    open_threads = db.scalar(
-        sa.select(sa.func.count()).select_from(Thread).where(Thread.member_id == member_id, Thread.status != "closed")
-    )
     unread_replies = db.scalar(
         sa.select(sa.func.count())
         .select_from(Message)
@@ -123,5 +126,7 @@ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> Messa
         )
     )
     return MessagesSummaryOut(
-        unread_announcements=unread_announcements, open_threads=open_threads or 0, unread_replies=unread_replies or 0
+        unread_announcements=unread_announcements,
+        open_threads=open_thread_count(db, member_id),
+        unread_replies=unread_replies or 0,
     )
