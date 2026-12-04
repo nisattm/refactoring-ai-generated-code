@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import datetime
 import re
+from collections.abc import Iterable
 from decimal import Decimal
 from typing import Annotated
 
-from pydantic import BaseModel, BeforeValidator, Field, StrictInt, field_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, StrictInt, field_validator
 
 from lms.catalog.isbn import normalize_isbn
-from lms.catalog.models import Copy
+from lms.catalog.models import Book, Copy, Publisher
 from lms.core.money import Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime, parse_date
@@ -23,22 +24,15 @@ MIN_PUBLICATION_YEAR = 1450
 MIN_PRICE = Decimal("0.01")
 MAX_PRICE = Decimal("100000.00")
 
-Name = Annotated[str, Field(min_length=1, max_length=200)]
-Subtitle = Annotated[str, Field(max_length=200)]
-ShelfLocation = Annotated[str, Field(max_length=50)]
+
+# --- validation helpers -------------------------------------------------------------
 
 
-def _date(value: object) -> object:
+def _parse_date_string(value: object) -> object:
+    """Parse a ``YYYY-MM-DD`` string (surrounding blanks allowed); any other input type is rejected."""
     if isinstance(value, str):
         return parse_date(value.strip())
     raise ValueError("expected a date in the form YYYY-MM-DD")
-
-
-DateField = Annotated[datetime.date, BeforeValidator(_date)]
-
-
-def _isbn(value: str) -> str:
-    return normalize_isbn(value)
 
 
 def _unique_authors(value: list[int]) -> list[int]:
@@ -65,7 +59,57 @@ def _price(value: Decimal) -> Decimal:
     return value
 
 
+def normalize_barcode(value: str) -> str:
+    """The stored form of a barcode: upper case."""
+    return value.upper()
+
+
+def check_barcode(value: str) -> str:
+    value = normalize_barcode(value)
+    if not _BARCODE_RE.match(value):
+        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
+    return value
+
+
+# --- field types ----------------------------------------------------------------------
+
+Name = Annotated[str, Field(min_length=1, max_length=200)]
+Subtitle = Annotated[str, Field(max_length=200)]
+ShelfLocation = Annotated[str, Field(max_length=50)]
+DateField = Annotated[datetime.date, BeforeValidator(_parse_date_string)]
+
 AuthorIds = Annotated[list[StrictInt], Field(min_length=1, max_length=10)]
+
+_Isbn = Annotated[str, AfterValidator(normalize_isbn)]
+_UniqueAuthorIds = Annotated[AuthorIds, AfterValidator(_unique_authors)]
+_Language = Annotated[str, AfterValidator(_language)]
+_Classification = Annotated[str, AfterValidator(_classification)]
+_Barcode = Annotated[str, AfterValidator(check_barcode)]
+_Price = Annotated[Money, AfterValidator(_price)]
+
+
+class _BookChecks:
+    """Book field validators as a mixin, for models that declare plain ``str`` fields (the audit import)."""
+
+    @field_validator("isbn", check_fields=False)
+    @classmethod
+    def _check_isbn(cls, value: str) -> str:
+        return normalize_isbn(value)
+
+    @field_validator("author_ids", check_fields=False)
+    @classmethod
+    def _check_author_ids(cls, value: list[int]) -> list[int]:
+        return _unique_authors(value)
+
+    @field_validator("language", check_fields=False)
+    @classmethod
+    def _check_language(cls, value: str) -> str:
+        return _language(value)
+
+    @field_validator("classification", check_fields=False)
+    @classmethod
+    def _check_classification(cls, value: str) -> str:
+        return _classification(value)
 
 
 # --- authors and publishers ---------------------------------------------------
@@ -92,50 +136,28 @@ class PublisherOut(BaseModel):
 # --- books ------------------------------------------------------------------------
 
 
-class _BookChecks:
-    @field_validator("isbn", check_fields=False)
-    @classmethod
-    def _isbn(cls, value: str) -> str:
-        return _isbn(value)
-
-    @field_validator("author_ids", check_fields=False)
-    @classmethod
-    def _authors(cls, value: list[int]) -> list[int]:
-        return _unique_authors(value)
-
-    @field_validator("language", check_fields=False)
-    @classmethod
-    def _language(cls, value: str) -> str:
-        return _language(value)
-
-    @field_validator("classification", check_fields=False)
-    @classmethod
-    def _classification(cls, value: str) -> str:
-        return _classification(value)
-
-
-class BookCreateIn(_BookChecks, RequestModel):
-    isbn: str
+class BookCreateIn(RequestModel):
+    isbn: _Isbn
     title: Name
     subtitle: Subtitle | None = None
-    author_ids: AuthorIds
+    author_ids: _UniqueAuthorIds
     publisher_id: StrictInt
     publication_year: Annotated[StrictInt, Field(ge=MIN_PUBLICATION_YEAR)]
-    language: str
-    classification: str
+    language: _Language
+    classification: _Classification
 
 
-class BookPatchIn(_BookChecks, RequestModel):
+class BookPatchIn(RequestModel):
     """Any subset of the create fields. Only ``subtitle`` may be ``null``."""
 
-    isbn: str = None  # type: ignore[assignment]
+    isbn: _Isbn = None  # type: ignore[assignment]
     title: Name = None  # type: ignore[assignment]
     subtitle: Subtitle | None = None
-    author_ids: AuthorIds = None  # type: ignore[assignment]
+    author_ids: _UniqueAuthorIds = None  # type: ignore[assignment]
     publisher_id: StrictInt = None  # type: ignore[assignment]
     publication_year: Annotated[StrictInt, Field(ge=MIN_PUBLICATION_YEAR)] = None  # type: ignore[assignment]
-    language: str = None  # type: ignore[assignment]
-    classification: str = None  # type: ignore[assignment]
+    language: _Language = None  # type: ignore[assignment]
+    classification: _Classification = None  # type: ignore[assignment]
 
 
 class AvailabilityOut(BaseModel):
@@ -162,45 +184,23 @@ class BookOut(BaseModel):
 
 
 class CopyCreateIn(RequestModel):
-    barcode: str
+    barcode: _Barcode
     home_branch_id: StrictInt
-    price: Money
+    price: _Price
     acquired_on: DateField | None = None
     shelf_location: ShelfLocation | None = None
-
-    @field_validator("barcode")
-    @classmethod
-    def _barcode(cls, value: str) -> str:
-        return check_barcode(value)
-
-    @field_validator("price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _price(value)
 
 
 class CopyPatchIn(RequestModel):
     """Any subset of the fields. Only ``shelf_location`` may be ``null``."""
 
-    price: Money = None  # type: ignore[assignment]
+    price: _Price = None  # type: ignore[assignment]
     shelf_location: ShelfLocation | None = None
     home_branch_id: StrictInt = None  # type: ignore[assignment]
-
-    @field_validator("price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _price(value)
 
 
 class WithdrawIn(RequestModel):
     reason: Annotated[str, Field(min_length=5, max_length=500)]
-
-
-def check_barcode(value: str) -> str:
-    value = value.upper()
-    if not _BARCODE_RE.match(value):
-        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
-    return value
 
 
 class CopyOut(BaseModel):
@@ -214,6 +214,9 @@ class CopyOut(BaseModel):
     acquired_on: str
     shelf_location: str | None
     withdrawn_reason: str | None
+
+
+# --- presenters (database objects to response models) ---------------------------------
 
 
 def copy_out(copy: Copy) -> CopyOut:
@@ -231,3 +234,28 @@ def copy_out(copy: Copy) -> CopyOut:
     )
 
 
+def availability_out(rows: Iterable[tuple[int, int, int]]) -> list[AvailabilityOut]:
+    """One entry per ``(branch_id, available, total)`` row."""
+    return [AvailabilityOut(branch_id=b, available=int(a), total=int(t)) for b, a, t in rows]
+
+
+def book_view(
+    book: Book,
+    authors: Iterable[tuple[int, str]],
+    publisher: Publisher,
+    availability: list[AvailabilityOut],
+) -> BookOut:
+    """The response of ``book``; ``authors`` are ``(id, name)`` pairs in book order."""
+    return BookOut(
+        id=book.id,
+        isbn=book.isbn,
+        title=book.title,
+        subtitle=book.subtitle,
+        authors=[AuthorOut(id=i, name=n) for i, n in authors],
+        publisher=PublisherOut(id=publisher.id, name=publisher.name),
+        publication_year=book.publication_year,
+        language=book.language,
+        classification=book.classification,
+        created_at=format_datetime(book.created_at),
+        availability=availability,
+    )
