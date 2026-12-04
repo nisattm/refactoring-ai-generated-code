@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import datetime
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, Field, StrictBool, StrictInt, field_validator
 
 from lms.core.clock import LOCAL_TZ
-from lms.core.money import format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime, parse_datetime
 from lms.messaging.models import MEMBERSHIP_TYPES, Announcement, Message, Thread
@@ -125,6 +125,11 @@ class RateIn(RequestModel):
 
 def _dt(value: datetime.datetime | None) -> str | None:
     return None if value is None else format_datetime(value)
+
+
+def format_tenths(value: Decimal) -> str:
+    """Round half up to one decimal place and format as a plain string (rates and averages)."""
+    return format(value.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP), "f")
 
 
 class AnnouncementOut(BaseModel):
