@@ -1,0 +1,376 @@
+diff --git a/lms/messaging/announcements.py b/lms/messaging/announcements.py
+index 11d7984..f4d8f2b 100644
+--- a/lms/messaging/announcements.py
++++ b/lms/messaging/announcements.py
+@@ -13,13 +13,13 @@ from lms.audit.service import changes, record
+ from lms.auth.models import User
+ from lms.branches.models import Branch
+ from lms.core.errors import Conflict, NotFound, ValidationFailed
++from lms.core.timeutil import format_datetime
+ from lms.members.models import Member
+ from lms.messaging import usage
+ from lms.messaging.models import Announcement, ReadMark
+ from lms.messaging.rules import MAX_ANNOUNCEMENT_DAYS, PIN_LIMIT
+ from lms.messaging.schemas import AnnouncementOut, ReadOut, StatsOut, announcement_out
+ from lms.notifications.service import notify_announcement
+-from lms.core.timeutil import format_datetime
+ 
+ 
+ def get_announcement_or_404(db: Session, announcement_id: int) -> Announcement:
+@@ -146,6 +146,27 @@ def notify_audience(db: Session, now: datetime.datetime, announcement: Announcem
+         notify_announcement(db, now, member.id, announcement.title, announcement_id=announcement.id)
+ 
+ 
++def _other_pinned_count(db: Session, now: datetime.datetime, announcement: Announcement) -> int:
++    """Published, pinned and unexpired announcements of the same branch scope (or none) besides this one."""
++    same_branch = (
++        Announcement.branch_id.is_(None)
++        if announcement.branch_id is None
++        else Announcement.branch_id == announcement.branch_id
++    )
++    count = db.scalar(
++        sa.select(sa.func.count())
++        .select_from(Announcement)
++        .where(
++            Announcement.id != announcement.id,
++            Announcement.status == "published",
++            Announcement.pinned.is_(True),
++            Announcement.unexpired_clause(now),
++            same_branch,
++        )
++    )
++    return count or 0
++
++
+ def publish(db: Session, now: datetime.datetime, actor: User, announcement: Announcement) -> Announcement:
+     """LIB-MSG-03 and LIB-MSG-04."""
+     if announcement.status != "draft":
+@@ -156,26 +177,12 @@ def publish(db: Session, now: datetime.datetime, actor: User, announcement: Anno
+             code="ANNOUNCEMENT_EXPIRED",
+             details={"expires_at": format_datetime(announcement.expires_at)},
+         )
+-    if announcement.pinned:
+-        pinned = db.scalar(
+-            sa.select(sa.func.count())
+-            .select_from(Announcement)
+-            .where(
+-                Announcement.id != announcement.id,
+-                Announcement.status == "published",
+-                Announcement.pinned.is_(True),
+-                sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
+-                Announcement.branch_id.is_(None)
+-                if announcement.branch_id is None
+-                else Announcement.branch_id == announcement.branch_id,
+-            )
++    if announcement.pinned and _other_pinned_count(db, now, announcement) >= PIN_LIMIT:
++        raise Conflict(
++            "Too many pinned announcements",
++            code="PIN_LIMIT_REACHED",
++            details={"limit": PIN_LIMIT},
+         )
+-        if (pinned or 0) >= PIN_LIMIT:
+-            raise Conflict(
+-                "Too many pinned announcements",
+-                code="PIN_LIMIT_REACHED",
+-                details={"limit": PIN_LIMIT},
+-            )
+     announcement.status = "published"
+     released = announcement.publish_at <= now
+     if released:
+@@ -249,15 +256,11 @@ def list_stmt(
+         stmt = stmt.where(Announcement.status == status)
+     if branch_id is not None:
+         stmt = stmt.where(Announcement.branch_id == branch_id)
+-    is_live = sa.and_(
+-        Announcement.status == "published",
+-        Announcement.publish_at <= now,
+-        sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
+-    )
+     if live is not None:
++        is_live = Announcement.live_clause(now)
+         stmt = stmt.where(is_live if live else sa.not_(is_live))
+     if scheduled is not None:
+-        is_scheduled = sa.and_(Announcement.status == "published", Announcement.publish_at > now)
++        is_scheduled = Announcement.scheduled_clause(now)
+         stmt = stmt.where(is_scheduled if scheduled else sa.not_(is_scheduled))
+     return stmt
+ 
+diff --git a/lms/messaging/models.py b/lms/messaging/models.py
+index 8377e65..726b97c 100644
+--- a/lms/messaging/models.py
++++ b/lms/messaging/models.py
+@@ -41,6 +41,22 @@ class Announcement(Base):
+             and (self.expires_at is None or now < self.expires_at)
+         )
+ 
++    # SQL counterparts of the Python predicates, so that queries and objects agree.
++
++    @classmethod
++    def unexpired_clause(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
++        return sa.or_(cls.expires_at.is_(None), cls.expires_at > now)
++
++    @classmethod
++    def live_clause(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
++        """SQL form of :meth:`is_live`."""
++        return sa.and_(cls.status == "published", cls.publish_at <= now, cls.unexpired_clause(now))
++
++    @classmethod
++    def scheduled_clause(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
++        """``published`` but ``publish_at`` is still in the future."""
++        return sa.and_(cls.status == "published", cls.publish_at > now)
++
+ 
+ class ReadMark(Base):
+     __tablename__ = "announcement_reads"
+diff --git a/lms/messaging/schemas.py b/lms/messaging/schemas.py
+index 37f3ee8..e34e900 100644
+--- a/lms/messaging/schemas.py
++++ b/lms/messaging/schemas.py
+@@ -8,7 +8,6 @@ from typing import Annotated, Any, Literal
+ from pydantic import BaseModel, BeforeValidator, Field, StrictBool, StrictInt, field_validator
+ 
+ from lms.core.clock import LOCAL_TZ
+-from lms.core.money import format_amount
+ from lms.core.schemas import RequestModel
+ from lms.core.timeutil import format_datetime, parse_datetime
+ from lms.messaging.models import MEMBERSHIP_TYPES, Announcement, Message, Thread
+diff --git a/lms/messaging/threads.py b/lms/messaging/threads.py
+index 4d426d8..c185d9b 100644
+--- a/lms/messaging/threads.py
++++ b/lms/messaging/threads.py
+@@ -34,7 +34,7 @@ from lms.messaging.schemas import (
+     message_out,
+     thread_out,
+ )
+-from lms.messaging.usage import close_thread
++from lms.messaging.usage import close_thread, open_thread_count, unread_conditions
+ from lms.notifications.service import notify_message_reply
+ 
+ 
+@@ -81,44 +81,44 @@ def _message_audit(db: Session, now: datetime.datetime, actor_user_id: int | Non
+ # --- write --------------------------------------------------------------------------------------
+ 
+ 
+-def open_thread_count(db: Session, member_id: int) -> int:
+-    return (
+-        db.scalar(
+-            sa.select(sa.func.count()).select_from(Thread).where(Thread.member_id == member_id, Thread.status != "closed")
+-        )
+-        or 0
+-    )
+-
+-
+ def _limit_error() -> Conflict:
+     return Conflict(
+         "The member has too many threads that are not closed", code="THREAD_LIMIT_REACHED", details={"limit": THREAD_LIMIT}
+     )
+ 
+ 
+-def create_thread(
+-    db: Session,
+-    now: datetime.datetime,
+-    holidays: Container[datetime.date],
+-    user: User,
+-    member: Member,
+-    data: dict[str, Any],
+-) -> Thread:
+-    """LIB-MSG-14, LIB-MSG-15 and LIB-MSG-20."""
++def _not_closed_error(thread: Thread) -> Conflict:
++    return Conflict("The thread is not closed", code="THREAD_NOT_CLOSED", details={"status": thread.status})
++
++
++def _check_link_categories(data: dict[str, Any]) -> None:
++    """A loan or fee link needs the matching category (validation of the request itself)."""
+     if data["loan_id"] is not None and data["category"] != "loan":
+         raise ValidationFailed.single("loan_id", "loan_id needs the category loan")
+     if data["fee_id"] is not None and data["category"] != "fee":
+         raise ValidationFailed.single("fee_id", "fee_id needs the category fee")
++
++
++def _load_references(db: Session, data: dict[str, Any]) -> tuple[Branch, Loan | None, Fee | None]:
++    """The branch, loan and fee the request refers to; an unknown id is ``404``."""
+     branch = db.get(Branch, data["branch_id"])
+     if branch is None:
+         raise reference_not_found("branch_id", data["branch_id"])
+-    loan = db.get(Loan, data["loan_id"]) if data["loan_id"] is not None else None
+-    if data["loan_id"] is not None and loan is None:
+-        raise reference_not_found("loan_id", data["loan_id"])
+-    fee = db.get(Fee, data["fee_id"]) if data["fee_id"] is not None else None
+-    if data["fee_id"] is not None and fee is None:
+-        raise reference_not_found("fee_id", data["fee_id"])
+-
++    loan = None
++    if data["loan_id"] is not None:
++        loan = db.get(Loan, data["loan_id"])
++        if loan is None:
++            raise reference_not_found("loan_id", data["loan_id"])
++    fee = None
++    if data["fee_id"] is not None:
++        fee = db.get(Fee, data["fee_id"])
++        if fee is None:
++            raise reference_not_found("fee_id", data["fee_id"])
++    return branch, loan, fee
++
++
++def _check_may_open(db: Session, member: Member, branch: Branch, loan: Loan | None, fee: Fee | None) -> None:
++    """State and ownership rules for a new thread."""
+     if member.status == "passive":
+         raise Conflict("The member is passive", code="MEMBER_PASSIVE")
+     if not branch.is_active:
+@@ -134,6 +134,20 @@ def create_thread(
+     if fee is not None and fee.member_id != member.id:
+         raise Conflict("The fee is not a fee of the member", code="NOT_OWN_RECORD", details={"field": "fee_id"})
+ 
++
++def create_thread(
++    db: Session,
++    now: datetime.datetime,
++    holidays: Container[datetime.date],
++    user: User,
++    member: Member,
++    data: dict[str, Any],
++) -> Thread:
++    """LIB-MSG-14, LIB-MSG-15 and LIB-MSG-20."""
++    _check_link_categories(data)
++    branch, loan, fee = _load_references(db, data)
++    _check_may_open(db, member, branch, loan, fee)
++
+     thread = Thread(
+         member_id=member.id,
+         branch_id=branch.id,
+@@ -261,7 +275,7 @@ def close(db: Session, now: datetime.datetime, actor: User, thread: Thread) -> T
+ def reopen(db: Session, now: datetime.datetime, holidays: Container[datetime.date], actor: User, thread: Thread) -> Thread:
+     """LIB-MSG-27."""
+     if thread.status != "closed":
+-        raise Conflict("The thread is not closed", code="THREAD_NOT_CLOSED", details={"status": thread.status})
++        raise _not_closed_error(thread)
+     if (
+         thread.close_reason not in ("member_request", "staff_request", "inactive")
+         or thread.closed_at is None
+@@ -293,7 +307,7 @@ def reopen(db: Session, now: datetime.datetime, holidays: Container[datetime.dat
+ def rate(db: Session, now: datetime.datetime, actor: User, thread: Thread, rating: int) -> Thread:
+     """LIB-MSG-30."""
+     if thread.status != "closed":
+-        raise Conflict("The thread is not closed", code="THREAD_NOT_CLOSED", details={"status": thread.status})
++        raise _not_closed_error(thread)
+     if thread.rating is not None:
+         raise Conflict("The thread is already rated", code="ALREADY_RATED", details={"rating": thread.rating})
+     replied = db.scalar(
+@@ -367,11 +381,10 @@ def _last_message_at(db: Session, thread_id: int, staff: bool) -> datetime.datet
+ 
+ def _unread(db: Session, thread_id: int, staff: bool) -> int:
+     """Messages of the other side without ``read_at``; internal notes never count."""
+-    stmt = sa.select(sa.func.count()).select_from(Message).where(
+-        Message.thread_id == thread_id,
+-        Message.author == ("member" if staff else "staff"),
+-        Message.internal.is_(False),
+-        Message.read_at.is_(None),
++    stmt = (
++        sa.select(sa.func.count())
++        .select_from(Message)
++        .where(Message.thread_id == thread_id, *unread_conditions(staff))
+     )
+     return db.scalar(stmt) or 0
+ 
+@@ -380,12 +393,7 @@ def mark_read(db: Session, now: datetime.datetime, thread: Thread, staff: bool)
+     """LIB-MSG-17: the other side's messages are read."""
+     db.execute(
+         sa.update(Message)
+-        .where(
+-            Message.thread_id == thread.id,
+-            Message.author == ("member" if staff else "staff"),
+-            Message.internal.is_(False),
+-            Message.read_at.is_(None),
+-        )
++        .where(Message.thread_id == thread.id, *unread_conditions(staff))
+         .values(read_at=now)
+     )
+     db.flush()
+diff --git a/lms/messaging/usage.py b/lms/messaging/usage.py
+index b8681ba..1ba1c19 100644
+--- a/lms/messaging/usage.py
++++ b/lms/messaging/usage.py
+@@ -5,6 +5,7 @@ Imports only models, schemas and the audit log, so that the other modules can us
+ from __future__ import annotations
+ 
+ import datetime
++from typing import Any
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+@@ -36,11 +37,7 @@ def audience_members(db: Session, announcement: Announcement) -> list[Member]:
+ 
+ 
+ def live_stmt(now: datetime.datetime) -> sa.Select[tuple[Announcement]]:
+-    return sa.select(Announcement).where(
+-        Announcement.status == "published",
+-        Announcement.publish_at <= now,
+-        sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
+-    )
++    return sa.select(Announcement).where(Announcement.live_clause(now))
+ 
+ 
+ def live_for_member(db: Session, now: datetime.datetime, member: Member) -> list[Announcement]:
+@@ -53,6 +50,28 @@ def read_ids(db: Session, member_id: int) -> set[int]:
+     return set(db.scalars(sa.select(ReadMark.announcement_id).where(ReadMark.member_id == member_id)))
+ 
+ 
++# --- threads: shared queries --------------------------------------------------------------------
++
++
++def open_thread_count(db: Session, member_id: int) -> int:
++    """The number of threads of the member that are not ``closed``."""
++    return (
++        db.scalar(
++            sa.select(sa.func.count()).select_from(Thread).where(Thread.member_id == member_id, Thread.status != "closed")
++        )
++        or 0
++    )
++
++
++def unread_conditions(staff: bool) -> list[Any]:
++    """Messages of the other side that were not read yet; internal notes never count."""
++    return [
++        Message.author == ("member" if staff else "staff"),
++        Message.internal.is_(False),
++        Message.read_at.is_(None),
++    ]
++
++
+ # --- hooks --------------------------------------------------------------------------------------
+ 
+ 
+@@ -64,7 +83,7 @@ def branch_has_open_items(db: Session, branch_id: int, now: datetime.datetime) -
+     announcement = sa.select(Announcement.id).where(
+         Announcement.branch_id == branch_id,
+         Announcement.status == "published",
+-        sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
++        Announcement.unexpired_clause(now),
+     )
+     return db.scalar(announcement.limit(1)) is not None
+ 
+@@ -108,20 +127,14 @@ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> Messa
+     if member is not None:
+         seen = read_ids(db, member_id)
+         unread_announcements = sum(1 for a in live_for_member(db, now, member) if a.id not in seen)
+-    open_threads = db.scalar(
+-        sa.select(sa.func.count()).select_from(Thread).where(Thread.member_id == member_id, Thread.status != "closed")
+-    )
+     unread_replies = db.scalar(
+         sa.select(sa.func.count())
+         .select_from(Message)
+         .join(Thread, Thread.id == Message.thread_id)
+-        .where(
+-            Thread.member_id == member_id,
+-            Message.author == "staff",
+-            Message.internal.is_(False),
+-            Message.read_at.is_(None),
+-        )
++        .where(Thread.member_id == member_id, *unread_conditions(staff=False))
+     )
+     return MessagesSummaryOut(
+-        unread_announcements=unread_announcements, open_threads=open_threads or 0, unread_replies=unread_replies or 0
++        unread_announcements=unread_announcements,
++        open_threads=open_thread_count(db, member_id),
++        unread_replies=unread_replies or 0,
+     )

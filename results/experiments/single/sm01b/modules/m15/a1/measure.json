@@ -1,0 +1,26 @@
+{
+  "label": "sm01b-modules-m15-a1",
+  "code_sha": "ce54caf7e509ddf12acb9e8ce875651f7cf12660",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 33.2
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 343.7
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 22.5
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}

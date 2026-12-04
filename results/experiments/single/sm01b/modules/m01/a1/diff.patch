@@ -1,0 +1,208 @@
+diff --git a/lms/core/calendar.py b/lms/core/calendar.py
+index 3fbfdd8..6436981 100644
+--- a/lms/core/calendar.py
++++ b/lms/core/calendar.py
+@@ -42,10 +42,5 @@ def working_days_between(
+     start: datetime.date, end: datetime.date, holidays: Container[datetime.date]
+ ) -> int:
+     """LIB-COM-10: number of working days x with start < x <= end; 0 if end <= start."""
+-    total = 0
+-    day = start
+-    while day < end:
+-        day += _ONE_DAY
+-        if is_working_day(day, holidays):
+-            total += 1
+-    return total
++    days_after_start = (start + datetime.timedelta(days=offset) for offset in range(1, (end - start).days + 1))
++    return sum(1 for day in days_after_start if is_working_day(day, holidays))
+diff --git a/lms/core/db.py b/lms/core/db.py
+index c5ea57c..07820c7 100644
+--- a/lms/core/db.py
++++ b/lms/core/db.py
+@@ -2,43 +2,76 @@
+ 
+ from __future__ import annotations
+ 
++import importlib
+ import weakref
+ from collections.abc import Iterator
+-
+-import sqlalchemy as sa
+ from typing import Annotated
+ 
++import sqlalchemy as sa
+ from fastapi import Depends, Request
+-from sqlalchemy.engine import make_url
++from sqlalchemy.engine import URL, make_url
+ from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
+ from sqlalchemy.pool import StaticPool
+ 
+ from lms.core.text import normalize
+ 
++# Modules whose ORM models must be registered on ``Base.metadata`` before the schema is created.
++_MODEL_MODULES = (
++    "access",
++    "audit",
++    "auth",
++    "branches",
++    "catalog",
++    "courses",
++    "digital",
++    "donations",
++    "equipment",
++    "events",
++    "fines",
++    "ill",
++    "inventory",
++    "loans",
++    "members",
++    "messaging",
++    "notifications",
++    "preservation",
++    "printing",
++    "programs",
++    "purchasing",
++    "reservations",
++    "rooms",
++    "staff",
++    "suggestions",
++)
++
+ 
+ class Base(DeclarativeBase):
+     """Base of all ORM models. Models set ``__table_args__ = {"sqlite_autoincrement": True}``
+     so that ids are never reused (LIB-COM-14)."""
+ 
+ 
++def _is_memory_database(url: URL) -> bool:
++    return url.get_backend_name() == "sqlite" and url.database in (None, "", ":memory:")
++
++
++def _configure_connection(dbapi_connection, _record) -> None:  # noqa: ANN001
++    cursor = dbapi_connection.cursor()
++    cursor.execute("PRAGMA foreign_keys=ON")
++    cursor.close()
++    # Normalization of LIB-COM-30 for columns that have no stored key (used by search, LIB-SRCH-01).
++    dbapi_connection.create_function(
++        "lms_normalize", 1, lambda text: None if text is None else normalize(text), deterministic=True
++    )
++
++
+ def create_db_engine(database_url: str) -> sa.Engine:
+     url = make_url(database_url)
+     kwargs: dict = {"connect_args": {"check_same_thread": False}}
+-    if url.get_backend_name() == "sqlite" and url.database in (None, "", ":memory:"):
++    if _is_memory_database(url):
+         # In-memory database: all connections of one application must see the same data.
+         kwargs["poolclass"] = StaticPool
+     engine = sa.create_engine(url, **kwargs)
+-
+-    @sa.event.listens_for(engine, "connect")
+-    def _on_connect(dbapi_connection, _record) -> None:  # noqa: ANN001
+-        cursor = dbapi_connection.cursor()
+-        cursor.execute("PRAGMA foreign_keys=ON")
+-        cursor.close()
+-        # Normalization of LIB-COM-30 for columns that have no stored key (used by search, LIB-SRCH-01).
+-        dbapi_connection.create_function(
+-            "lms_normalize", 1, lambda text: None if text is None else normalize(text), deterministic=True
+-        )
+-
++    sa.event.listen(engine, "connect", _configure_connection)
+     return engine
+ 
+ 
+@@ -48,45 +81,20 @@ _MEMORY_ENGINES: dict[int, sa.Engine] = {}
+ def get_engine(settings) -> sa.Engine:  # noqa: ANN001
+     """The engine of ``settings``. An in-memory database exists once per ``Settings`` object, so that
+     ``create_app`` and ``import_dataset`` / ``export_dataset`` called with the same settings see the same data."""
+-    url = make_url(settings.database_url)
+-    if url.get_backend_name() == "sqlite" and url.database in (None, "", ":memory:"):
+-        key = id(settings)
+-        engine = _MEMORY_ENGINES.get(key)
+-        if engine is None:
+-            engine = _MEMORY_ENGINES[key] = create_db_engine(settings.database_url)
+-            weakref.finalize(settings, _MEMORY_ENGINES.pop, key, None)
+-        return engine
+-    return create_db_engine(settings.database_url)
++    if not _is_memory_database(make_url(settings.database_url)):
++        return create_db_engine(settings.database_url)
++    key = id(settings)
++    engine = _MEMORY_ENGINES.get(key)
++    if engine is None:
++        engine = _MEMORY_ENGINES[key] = create_db_engine(settings.database_url)
++        weakref.finalize(settings, _MEMORY_ENGINES.pop, key, None)
++    return engine
+ 
+ 
+ def create_schema(engine: sa.Engine) -> None:
+     """LIB-TECH-07: create missing tables."""
+-    import lms.access.models  # noqa: F401  (register models)
+-    import lms.audit.models  # noqa: F401
+-    import lms.auth.models  # noqa: F401
+-    import lms.branches.models  # noqa: F401
+-    import lms.catalog.models  # noqa: F401
+-    import lms.courses.models  # noqa: F401
+-    import lms.digital.models  # noqa: F401
+-    import lms.donations.models  # noqa: F401
+-    import lms.equipment.models  # noqa: F401
+-    import lms.events.models  # noqa: F401
+-    import lms.fines.models  # noqa: F401
+-    import lms.ill.models  # noqa: F401
+-    import lms.inventory.models  # noqa: F401
+-    import lms.loans.models  # noqa: F401
+-    import lms.members.models  # noqa: F401
+-    import lms.messaging.models  # noqa: F401
+-    import lms.notifications.models  # noqa: F401
+-    import lms.preservation.models  # noqa: F401
+-    import lms.printing.models  # noqa: F401
+-    import lms.programs.models  # noqa: F401
+-    import lms.purchasing.models  # noqa: F401
+-    import lms.reservations.models  # noqa: F401
+-    import lms.rooms.models  # noqa: F401
+-    import lms.staff.models  # noqa: F401
+-    import lms.suggestions.models  # noqa: F401
+-
++    for name in _MODEL_MODULES:
++        importlib.import_module(f"lms.{name}.models")
+     Base.metadata.create_all(engine)
+ 
+ 
+diff --git a/lms/core/money.py b/lms/core/money.py
+index 64c4f18..e05b695 100644
+--- a/lms/core/money.py
++++ b/lms/core/money.py
+@@ -31,9 +31,10 @@ def format_amount(value: decimal.Decimal) -> str:
+ 
+ def parse_amount(text: str) -> decimal.Decimal:
+     """Parse a request amount: a string with at most two decimal places."""
+-    if not isinstance(text, str) or not _AMOUNT_RE.match(text.strip()):
++    stripped = text.strip() if isinstance(text, str) else None
++    if stripped is None or not _AMOUNT_RE.match(stripped):
+         raise ValueError("amount must be a string with at most two decimal places")
+-    return quantize(D(text.strip()))
++    return quantize(D(stripped))
+ 
+ 
+ class _MoneyAnnotation:
+@@ -43,9 +44,10 @@ class _MoneyAnnotation:
+     def __get_pydantic_core_schema__(cls, source: Any, handler: GetCoreSchemaHandler) -> core_schema.CoreSchema:
+         def validate(value: Any) -> decimal.Decimal:
+             if isinstance(value, decimal.Decimal):
+-                if value != quantize(value):
++                rounded = quantize(value)
++                if value != rounded:
+                     raise PydanticCustomError("amount_precision", "amount must have at most two decimal places")
+-                return quantize(value)
++                return rounded
+             if not isinstance(value, str):
+                 raise PydanticCustomError("amount_type", "amount must be a string such as \"12.50\"")
+             try:
+@@ -77,7 +79,7 @@ class MoneyType(sa.TypeDecorator[decimal.Decimal]):
+     def process_bind_param(self, value: decimal.Decimal | None, dialect: Any) -> int | None:
+         if value is None:
+             return None
+-        return int(quantize(value) * 100)
++        return int(quantize(value).scaleb(2))
+ 
+     def process_result_value(self, value: int | None, dialect: Any) -> decimal.Decimal | None:
+         if value is None:

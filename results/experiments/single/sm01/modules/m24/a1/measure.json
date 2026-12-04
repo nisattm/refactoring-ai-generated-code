@@ -1,0 +1,26 @@
+{
+  "label": "sm01-modules-m24-a1",
+  "code_sha": "d98a559c5aeca40ccbeb378e218c0eca29f6a930",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 37.2
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 81.4
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 29.7
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}

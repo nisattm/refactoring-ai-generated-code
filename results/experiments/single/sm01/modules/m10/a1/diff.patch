@@ -1,0 +1,281 @@
+diff --git a/lms/reports/__init__.py b/lms/reports/__init__.py
+index b7f4789..106703d 100644
+--- a/lms/reports/__init__.py
++++ b/lms/reports/__init__.py
+@@ -1 +1 @@
+-"""Module placeholder; implemented in a later step."""
++"""Module 10: reports (section 16)."""
+diff --git a/lms/reports/csv_export.py b/lms/reports/csv_export.py
+new file mode 100644
+index 0000000..6caabd3
+--- /dev/null
++++ b/lms/reports/csv_export.py
+@@ -0,0 +1,26 @@
++"""CSV rendering shared by the report endpoints and the exporter (LIB-REP-05)."""
++
++from __future__ import annotations
++
++import csv
++import io
++from collections.abc import Iterable, Sequence
++from typing import Any
++
++
++def to_csv(columns: Sequence[str], rows: Iterable[dict[str, Any]]) -> str:
++    """LIB-IO-13, LIB-IO-14: header row, ``\\r\\n`` line ends, RFC 4180 quoting, null as an empty field."""
++    out = io.StringIO(newline="")
++    writer = csv.writer(out)
++    writer.writerow(columns)
++    for row in rows:
++        writer.writerow([_csv_value(row[c]) for c in columns])
++    return out.getvalue()
++
++
++def _csv_value(value: Any) -> Any:
++    if value is None:
++        return ""
++    if isinstance(value, bool):
++        return "true" if value else "false"
++    return value
+diff --git a/lms/reports/service.py b/lms/reports/service.py
+index e55df1a..2f4e3de 100644
+--- a/lms/reports/service.py
++++ b/lms/reports/service.py
+@@ -3,10 +3,8 @@
+ from __future__ import annotations
+ 
+ import calendar
+-import csv
+ import datetime
+-import io
+-from collections.abc import Container, Iterable, Sequence
++from collections.abc import Container, Iterable
+ from decimal import Decimal
+ from typing import Any
+ 
+@@ -24,6 +22,7 @@ from lms.fines.models import Fee, Payment, PaymentAllocation
+ from lms.fines.service import late_fee_amount
+ from lms.loans.models import Loan
+ from lms.members.models import Member
++from lms.reports.csv_export import to_csv  # noqa: F401  (re-exported for lms.api and lms.audit)
+ from lms.reports.schemas import (
+     InventoryItemOut,
+     MonthlySummaryOut,
+@@ -35,6 +34,7 @@ from lms.reservations.models import Reservation
+ # Order of section 8.2.
+ STATUS_ORDER = ("available", "on_loan", "on_hold", "in_transfer", "damaged", "lost", "withdrawn", "at_partner", "on_reserve", "in_repair", "missing")
+ assert set(STATUS_ORDER) == set(ALLOWED_TRANSITIONS)
++_STATUS_RANK = {status: rank for rank, status in enumerate(STATUS_ORDER)}
+ 
+ 
+ def _bounds(first: datetime.date, last: datetime.date) -> tuple[datetime.datetime, datetime.datetime]:
+@@ -143,6 +143,20 @@ def month_range(year: int, month: int) -> tuple[datetime.date, datetime.date]:
+     return datetime.date(year, month, 1), datetime.date(year, month, calendar.monthrange(year, month)[1])
+ 
+ 
++class _Month:
++    """Column filters for one calendar month, on date columns and on local date-time columns."""
++
++    def __init__(self, year: int, month: int) -> None:
++        self.first, self.last = month_range(year, month)
++        self.start, self.end = _bounds(self.first, self.last)
++
++    def on(self, column: sa.ColumnElement[Any]) -> sa.ColumnElement[bool]:
++        return sa.and_(column >= self.first, column <= self.last)
++
++    def at(self, column: sa.ColumnElement[Any]) -> sa.ColumnElement[bool]:
++        return sa.and_(column >= self.start, column < self.end)
++
++
+ def _count(db: Session, stmt: sa.Select[Any]) -> int:
+     return db.scalar(sa.select(sa.func.count()).select_from(stmt.order_by(None).subquery())) or 0
+ 
+@@ -151,75 +165,96 @@ def _sum(values: Iterable[Decimal]) -> Decimal:
+     return sum(values, ZERO)
+ 
+ 
+-def monthly_summary(db: Session, year: int, month: int, branch_id: int | None) -> MonthlySummaryOut:
+-    first, last = month_range(year, month)
+-    start, end = _bounds(first, last)
++def _new_members(month: _Month, branch_id: int | None) -> sa.Select[Any]:
++    stmt = sa.select(Member.id).where(month.on(Member.membership_start))
++    if branch_id is not None:
++        stmt = stmt.where(Member.home_branch_id == branch_id)
++    return stmt
++
+ 
+-    def in_month(column: sa.ColumnElement[Any]) -> sa.ColumnElement[bool]:
+-        return sa.and_(column >= first, column <= last)
++def _loans_created(month: _Month, branch_id: int | None) -> sa.Select[Any]:
++    stmt = sa.select(Loan.id).where(month.on(Loan.loan_date))
++    if branch_id is not None:
++        stmt = stmt.where(Loan.branch_id == branch_id)
++    return stmt
+ 
+-    def at_in_month(column: sa.ColumnElement[Any]) -> sa.ColumnElement[bool]:
+-        return sa.and_(column >= start, column < end)
+ 
+-    # Members
+-    members = sa.select(Member.id).where(in_month(Member.membership_start))
++def _loans_returned(month: _Month, branch_id: int | None) -> sa.Select[Any]:
++    stmt = sa.select(Loan.id).where(Loan.status == "returned", month.on(Loan.returned_on))
+     if branch_id is not None:
+-        members = members.where(Member.home_branch_id == branch_id)
++        stmt = stmt.where(Loan.return_branch_id == branch_id)
++    return stmt
+ 
+-    # Loans
+-    created = sa.select(Loan.id).where(in_month(Loan.loan_date))
+-    returned = sa.select(Loan.id).where(Loan.status == "returned", in_month(Loan.returned_on))
+-    lost = (
++
++def _loans_lost(month: _Month, branch_id: int | None) -> sa.Select[Any]:
++    stmt = (
+         sa.select(Loan.id)
+         .join(AuditEntry, sa.and_(AuditEntry.entity_type == "loan", AuditEntry.entity_id == Loan.id))
+-        .where(Loan.status == "lost", AuditEntry.event == "loan_lost", at_in_month(AuditEntry.at))
++        .where(Loan.status == "lost", AuditEntry.event == "loan_lost", month.at(AuditEntry.at))
+     )
+     if branch_id is not None:
+-        created = created.where(Loan.branch_id == branch_id)
+-        returned = returned.where(Loan.return_branch_id == branch_id)
+-        lost = lost.where(Loan.branch_id == branch_id)
+-
+-    # Reservations
+-    res_created = sa.select(Reservation.id).where(at_in_month(Reservation.created_at))
+-    res_fulfilled = sa.select(Reservation.id).where(
+-        Reservation.status == "fulfilled", at_in_month(Reservation.closed_at)
+-    )
+-    res_expired = sa.select(Reservation.id).where(Reservation.status == "expired", at_in_month(Reservation.closed_at))
++        stmt = stmt.where(Loan.branch_id == branch_id)
++    return stmt
++
++
++def _reservations(month: _Month, branch_id: int | None, status: str | None) -> sa.Select[Any]:
++    """Reservations created in the month (``status`` is ``None``) or closed in it with the given status."""
++    if status is None:
++        stmt = sa.select(Reservation.id).where(month.at(Reservation.created_at))
++    else:
++        stmt = sa.select(Reservation.id).where(Reservation.status == status, month.at(Reservation.closed_at))
++    if branch_id is not None:
++        stmt = stmt.where(Reservation.pickup_branch_id == branch_id)
++    return stmt
++
++
++# Amounts. With a branch, the branch of the related loan counts and fees without a loan are excluded.
++
++
++def _fees_created(month: _Month, branch_id: int | None) -> sa.Select[Any]:
++    stmt = sa.select(Fee.amount).where(month.on(Fee.created_on))
++    if branch_id is not None:
++        stmt = stmt.join(Loan, Loan.id == Fee.loan_id).where(Loan.branch_id == branch_id)
++    return stmt
++
++
++def _fees_waived(month: _Month, branch_id: int | None) -> sa.Select[Any]:
++    stmt = sa.select(Fee.amount, Fee.paid_amount).where(Fee.status == "waived", month.at(Fee.waived_at))
+     if branch_id is not None:
+-        res_created = res_created.where(Reservation.pickup_branch_id == branch_id)
+-        res_fulfilled = res_fulfilled.where(Reservation.pickup_branch_id == branch_id)
+-        res_expired = res_expired.where(Reservation.pickup_branch_id == branch_id)
++        stmt = stmt.join(Loan, Loan.id == Fee.loan_id).where(Loan.branch_id == branch_id)
++    return stmt
++
+ 
+-    # Amounts. With a branch, the branch of the related loan counts and fees without a loan are excluded.
+-    fees = sa.select(Fee.amount).where(in_month(Fee.created_on))
+-    waived = sa.select(Fee.amount, Fee.paid_amount).where(Fee.status == "waived", at_in_month(Fee.waived_at))
++def _payments_received(month: _Month, branch_id: int | None) -> sa.Select[Any]:
+     if branch_id is None:
+-        payments = sa.select(Payment.amount).where(at_in_month(Payment.paid_at))
+-    else:
+-        fees = fees.join(Loan, Loan.id == Fee.loan_id).where(Loan.branch_id == branch_id)
+-        waived = waived.join(Loan, Loan.id == Fee.loan_id).where(Loan.branch_id == branch_id)
+-        payments = (
+-            sa.select(PaymentAllocation.amount)
+-            .join(Payment, Payment.id == PaymentAllocation.payment_id)
+-            .join(Fee, Fee.id == PaymentAllocation.fee_id)
+-            .join(Loan, Loan.id == Fee.loan_id)
+-            .where(Loan.branch_id == branch_id, at_in_month(Payment.paid_at))
+-        )
++        return sa.select(Payment.amount).where(month.at(Payment.paid_at))
++    return (
++        sa.select(PaymentAllocation.amount)
++        .join(Payment, Payment.id == PaymentAllocation.payment_id)
++        .join(Fee, Fee.id == PaymentAllocation.fee_id)
++        .join(Loan, Loan.id == Fee.loan_id)
++        .where(Loan.branch_id == branch_id, month.at(Payment.paid_at))
++    )
+ 
++
++def monthly_summary(db: Session, year: int, month: int, branch_id: int | None) -> MonthlySummaryOut:
++    period = _Month(year, month)
+     return MonthlySummaryOut(
+         year=year,
+         month=month,
+         branch_id=branch_id,
+-        new_members=_count(db, members),
+-        loans_created=_count(db, created),
+-        loans_returned=_count(db, returned),
+-        loans_lost=_count(db, lost),
+-        reservations_created=_count(db, res_created),
+-        reservations_fulfilled=_count(db, res_fulfilled),
+-        reservations_expired=_count(db, res_expired),
+-        fees_created=format_amount(_sum(db.scalars(fees))),
+-        payments_received=format_amount(_sum(db.scalars(payments))),
+-        fees_waived=format_amount(_sum(amount - paid for amount, paid in db.execute(waived))),
++        new_members=_count(db, _new_members(period, branch_id)),
++        loans_created=_count(db, _loans_created(period, branch_id)),
++        loans_returned=_count(db, _loans_returned(period, branch_id)),
++        loans_lost=_count(db, _loans_lost(period, branch_id)),
++        reservations_created=_count(db, _reservations(period, branch_id, None)),
++        reservations_fulfilled=_count(db, _reservations(period, branch_id, "fulfilled")),
++        reservations_expired=_count(db, _reservations(period, branch_id, "expired")),
++        fees_created=format_amount(_sum(db.scalars(_fees_created(period, branch_id)))),
++        payments_received=format_amount(_sum(db.scalars(_payments_received(period, branch_id)))),
++        fees_waived=format_amount(
++            _sum(amount - paid for amount, paid in db.execute(_fees_waived(period, branch_id)))
++        ),
+     )
+ 
+ 
+@@ -227,32 +262,14 @@ def monthly_summary(db: Session, year: int, month: int, branch_id: int | None) -
+ 
+ 
+ def inventory(db: Session, branch_id: int | None) -> list[InventoryItemOut]:
++    """Copy counts per branch and status: branches by id (no branch last), statuses in section 8.2 order."""
+     stmt = sa.select(Copy.current_branch_id, Copy.status, sa.func.count(Copy.id)).group_by(
+         Copy.current_branch_id, Copy.status
+     )
+     if branch_id is not None:
+         stmt = stmt.where(Copy.current_branch_id == branch_id)
+-    rows = [(b, s, n) for b, s, n in db.execute(stmt) if n > 0]
+-    rows.sort(key=lambda r: (r[0] is None, r[0] or 0, STATUS_ORDER.index(r[1])))
+-    return [InventoryItemOut(branch_id=b, status=s, copies=n) for b, s, n in rows]
+-
+-
+-# --- LIB-REP-05 -----------------------------------------------------------------
+-
+-
+-def to_csv(columns: Sequence[str], rows: Iterable[dict[str, Any]]) -> str:
+-    """LIB-IO-13, LIB-IO-14: header row, ``\\r\\n`` line ends, RFC 4180 quoting, null as an empty field."""
+-    out = io.StringIO(newline="")
+-    writer = csv.writer(out)
+-    writer.writerow(columns)
+-    for row in rows:
+-        writer.writerow([_csv_value(row[c]) for c in columns])
+-    return out.getvalue()
+-
+-
+-def _csv_value(value: Any) -> Any:
+-    if value is None:
+-        return ""
+-    if isinstance(value, bool):
+-        return "true" if value else "false"
+-    return value
++    rows = sorted(
++        db.execute(stmt),
++        key=lambda row: (row[0] is None, row[0] or 0, _STATUS_RANK[row[1]]),
++    )
++    return [InventoryItemOut(branch_id=b, status=s, copies=n) for b, s, n in rows]
+\ No newline at end of file
