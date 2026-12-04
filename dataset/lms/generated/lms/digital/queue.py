@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime
 
-import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.core.timeutil import format_datetime
@@ -33,8 +32,7 @@ def cancel_hold(
         reason=reason,
     )
     if reason != "member_request":
-        resource = db.get(DigitalResource, hold.resource_id)
-        assert resource is not None
+        resource = state.get_resource_or_404(db, hold.resource_id)
         notify_digital(
             db,
             now,
@@ -46,6 +44,36 @@ def cancel_hold(
     return hold
 
 
+def _make_ready(
+    db: Session, now: datetime.datetime, actor_id: int | None, resource: DigitalResource, hold: DigitalHold
+) -> None:
+    """Keep a copy of the resource for a ``waiting`` hold and tell the member."""
+    hold.status = "ready"
+    hold.ready_at = now
+    hold.ready_until = now + HOLD_KEEP
+    db.flush()
+    ready_until = format_datetime(hold.ready_until)
+    state.audit(
+        db,
+        now,
+        actor_id,
+        "digital_hold_ready",
+        "digital_hold",
+        hold.id,
+        resource_id=resource.id,
+        member_id=hold.member_id,
+        ready_until=ready_until,
+    )
+    notify_digital(
+        db,
+        now,
+        hold.member_id,
+        "digital_hold_ready",
+        f'Your hold on "{resource.title}" is ready. Borrow it by {ready_until}.',
+        digital_hold_id=hold.id,
+    )
+
+
 def move_queue(db: Session, now: datetime.datetime, actor_id: int | None, resource: DigitalResource) -> int:
     """LIB-DIG-26: returns the number of holds that became ``ready``."""
     if not resource.is_active or resource.kind != "ebook":
@@ -53,39 +81,10 @@ def move_queue(db: Session, now: datetime.datetime, actor_id: int | None, resour
     capacity = state.capacity_at(db, resource.id, now)
     active = state.active_loan_count(db, resource.id, now)
     moved = 0
-    while True:
-        kept = state.kept_copy_count(db, resource.id, now)
-        if capacity - active - kept <= 0:
-            break
-        hold = db.scalars(
-            sa.select(DigitalHold)
-            .where(DigitalHold.resource_id == resource.id, DigitalHold.status == "waiting")
-            .order_by(DigitalHold.created_at, DigitalHold.id)
-        ).first()
+    while capacity - active - state.kept_copy_count(db, resource.id, now) > 0:
+        hold = db.scalars(state.resource_hold_stmt(resource.id, "waiting")).first()
         if hold is None:
             break
-        hold.status = "ready"
-        hold.ready_at = now
-        hold.ready_until = now + HOLD_KEEP
-        db.flush()
-        state.audit(
-            db,
-            now,
-            actor_id,
-            "digital_hold_ready",
-            "digital_hold",
-            hold.id,
-            resource_id=resource.id,
-            member_id=hold.member_id,
-            ready_until=format_datetime(hold.ready_until),
-        )
-        notify_digital(
-            db,
-            now,
-            hold.member_id,
-            "digital_hold_ready",
-            f'Your hold on "{resource.title}" is ready. Borrow it by {format_datetime(hold.ready_until)}.',
-            digital_hold_id=hold.id,
-        )
+        _make_ready(db, now, actor_id, resource, hold)
         moved += 1
     return moved
