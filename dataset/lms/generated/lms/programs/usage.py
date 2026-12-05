@@ -14,7 +14,7 @@ from lms.audit.service import record
 from lms.catalog.models import Book
 from lms.core.clock import LOCAL_TZ
 from lms.core.money import ZERO, format_amount
-from lms.programs.models import BOOK_SOURCES, Entry, Participation, Program
+from lms.programs.models import BOOK_SOURCES, COUNTED_STATUSES, Entry, Participation, Program
 from lms.programs.schemas import ProgramReportOut, ProgramSummaryOut, TopBookOut
 
 TOP_BOOKS = 3
@@ -96,7 +96,7 @@ def report_stmt(first: datetime.date, last: datetime.date) -> sa.Select[tuple[Pr
 
 def report_out(db: Session, program: Program) -> ProgramReportOut:
     participations = db.scalars(sa.select(Participation).where(Participation.program_id == program.id)).all()
-    counted = [p for p in participations if p.status in ("active", "completed")]
+    counted = [p for p in participations if p.status in COUNTED_STATUSES]
     completed = sum(1 for p in counted if p.status == "completed")
     rate = "0.0"
     if counted:
@@ -108,7 +108,10 @@ def report_out(db: Session, program: Program) -> ProgramReportOut:
         .group_by(Entry.book_id)
     ).all()
     top = sorted(per_book, key=lambda row: (-row[1], row[0]))[:TOP_BOOKS]
-    titles = {book_id: title for book_id, title in db.execute(sa.select(Book.id, Book.title).where(Book.id.in_([b for b, _ in top]))).all()} if top else {}
+    titles: dict[int, str] = {}
+    if top:
+        rows = db.execute(sa.select(Book.id, Book.title).where(Book.id.in_([book_id for book_id, _ in top]))).all()
+        titles = {book_id: title for book_id, title in rows}
     waived = sum((p.reward_waived for p in participations), ZERO)
     return ProgramReportOut(
         program_id=program.id,
