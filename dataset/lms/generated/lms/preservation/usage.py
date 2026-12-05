@@ -53,6 +53,12 @@ def budget_totals(db: Session, branch_id: int, year: int) -> tuple[Decimal, Deci
     return committed_and_spent(jobs_of_budget_year(db, branch_id, year))
 
 
+def budget_position(db: Session, budget: Budget) -> tuple[Decimal, Decimal, Decimal]:
+    """``(committed, spent, available)`` of a budget (LIB-PRE-02)."""
+    committed, spent = budget_totals(db, budget.branch_id, budget.year)
+    return committed, spent, budget.amount - committed - spent
+
+
 # --- effects on other modules ---------------------------------------------------------------
 
 

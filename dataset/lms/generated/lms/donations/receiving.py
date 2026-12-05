@@ -10,21 +10,19 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.auth.models import User
-from lms.branches.models import Branch
 from lms.catalog.models import Book, Copy
 from lms.catalog.service import add_copy
 from lms.core.errors import Conflict, NotFound
 from lms.core.money import ZERO, format_amount
 from lms.donations import offers, usage
-from lms.donations.models import Donation, Donor, Receiving
-from lms.donations.rules import LEVEL_RANK, level_of
+from lms.donations.models import Donation, DonationItem, Donor, Receiving
+from lms.donations.rules import LEVEL_RANK, Level, level_of
 from lms.donations.schemas import (
     ReceiptDonorOut,
     ReceiptLineOut,
     ReceiptOut,
     ReceiveItemIn,
 )
-from lms.notifications.service import notify_donation
 
 
 def _next_receipt_no(db: Session, year: int) -> str:
@@ -33,31 +31,18 @@ def _next_receipt_no(db: Session, year: int) -> str:
     return f"{prefix}{(count or 0) + 1:04d}"
 
 
-def receive(
-    db: Session,
-    now: datetime.datetime,
-    actor: User,
-    holidays: Container[datetime.date],
-    donation: Donation,
-    entries: list[ReceiveItemIn],
-) -> Donation:
-    """LIB-DON-19 to LIB-DON-22, LIB-DON-28, LIB-DON-33."""
-    items = {i.id: i for i in offers.items_of(db, donation.id)}
+def _check_entries(
+    db: Session, donation: Donation, items: dict[int, DonationItem], entries: list[ReceiveItemIn]
+) -> None:
+    """Validates the entries against the donation, its items and the stored copies (LIB-DON-19 to LIB-DON-22)."""
     for index, entry in enumerate(entries):
         if entry.item_id not in items:
             raise NotFound(
                 f"item_id {entry.item_id} is not an item of this donation",
                 details={"field": f"items.{index}.item_id", "id": entry.item_id},
             )
-    branch = db.get(Branch, donation.branch_id)
-    assert branch is not None
-    if not branch.is_active:  # LIB-BR-04
-        raise Conflict(
-            f"Branch {branch.code} is inactive",
-            code="BRANCH_INACTIVE",
-            details={"field": "branch_id", "id": branch.id},
-        )
-    if donation.status not in ("accepted", "partially_received"):
+    offers.require_active_branch(db, donation)
+    if donation.status not in usage.PENDING_RECEIVE_STATUSES:
         raise offers.invalid_status(donation, "receive")
     for entry in entries:
         item = items[entry.item_id]
@@ -83,6 +68,51 @@ def receive(
     stored = db.scalars(sa.select(Copy.barcode).where(Copy.barcode.in_(barcodes))).first()
     if stored is not None:
         raise Conflict("A copy with this barcode already exists", details={"field": "barcodes", "value": stored})
+
+
+def _notify_received(
+    db: Session,
+    now: datetime.datetime,
+    donor: Donor,
+    donation: Donation,
+    copies_total: int,
+    level_before: Level,
+) -> None:
+    """LIB-DON-33: the receiving notice and, when the year's level rose, the level notice."""
+    offers.notify_donor(
+        db,
+        now,
+        donor,
+        donation,
+        "donation_received",
+        f"Your donation {donation.id}: {copies_total} copy(ies) received. Thank you!",
+    )
+    if donor.member_id is None:
+        return
+    year = now.date().year
+    level_after = level_of(usage.donor_year_value(db, donor.id, year))
+    if LEVEL_RANK[level_after] > LEVEL_RANK[level_before]:
+        offers.notify_donor(
+            db,
+            now,
+            donor,
+            donation,
+            "donor_level_reached",
+            f"Thank you! You reached the {level_after} donor level for {year}.",
+        )
+
+
+def receive(
+    db: Session,
+    now: datetime.datetime,
+    actor: User,
+    holidays: Container[datetime.date],
+    donation: Donation,
+    entries: list[ReceiveItemIn],
+) -> Donation:
+    """LIB-DON-19 to LIB-DON-22, LIB-DON-28, LIB-DON-33."""
+    items = {i.id: i for i in offers.items_of(db, donation.id)}
+    _check_entries(db, donation, items, entries)
 
     donor = db.get(Donor, donation.donor_id)
     assert donor is not None
@@ -140,25 +170,7 @@ def receive(
             "receipt_no": donation.receipt_no,
         },
     )
-    if donor.member_id is not None:
-        notify_donation(
-            db,
-            now,
-            donor.member_id,
-            "donation_received",
-            f"Your donation {donation.id}: {copies_total} copy(ies) received. Thank you!",
-            donation_id=donation.id,
-        )
-        level_after = level_of(usage.donor_year_value(db, donor.id, today.year))
-        if LEVEL_RANK[level_after] > LEVEL_RANK[level_before]:
-            notify_donation(
-                db,
-                now,
-                donor.member_id,
-                "donor_level_reached",
-                f"Thank you! You reached the {level_after} donor level for {today.year}.",
-                donation_id=donation.id,
-            )
+    _notify_received(db, now, donor, donation, copies_total, level_before)
     return donation
 
 
@@ -210,17 +222,15 @@ def process(db: Session, now: datetime.datetime, actor: User) -> int:
     ).all()
     for donation in late:
         donation.status = "expired"
-        donor = db.get(Donor, donation.donor_id)
-        if donor is not None and donor.member_id is not None:
-            notify_donation(
-                db,
-                now,
-                donor.member_id,
-                "donation_expired",
-                f"Your donation {donation.id} expired because it was not received by "
-                f"{donation.expected_by.isoformat() if donation.expected_by is not None else 'the expected date'}.",
-                donation_id=donation.id,
-            )
+        offers.notify_donor(
+            db,
+            now,
+            db.get(Donor, donation.donor_id),
+            donation,
+            "donation_expired",
+            f"Your donation {donation.id} expired because it was not received by "
+            f"{offers.optional_iso(donation.expected_by) or 'the expected date'}.",
+        )
     record(
         db,
         at=now,

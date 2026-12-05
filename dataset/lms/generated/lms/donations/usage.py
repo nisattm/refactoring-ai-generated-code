@@ -14,28 +14,40 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.core.money import ZERO, format_amount
-from lms.donations.models import OPEN_STATUSES, Donation, DonationItem, Donor, Receiving
-from lms.donations.rules import level_of
+from lms.donations.models import OPEN_STATUSES, PENDING_RECEIVE_STATUSES, Donation, DonationItem, Donor, Receiving
+from lms.donations.rules import level_of, year_bounds
 from lms.donations.summary import DonationSummaryOut
-
-PENDING_RECEIVE_STATUSES = ("accepted", "partially_received")
 
 
 # --- values and levels ----------------------------------------------------------------------
 
 
+def _year_receivings(year: int, *columns: sa.ColumnElement) -> sa.Select:
+    """The ``columns`` of the receivings with ``received_on`` in ``year``, with the donor id first."""
+    first, last = year_bounds(year)
+    return (
+        sa.select(Donation.donor_id, *columns)
+        .join(Donation, Donation.id == Receiving.donation_id)
+        .where(Receiving.received_on >= first, Receiving.received_on <= last)
+    )
+
+
 def year_values(db: Session, year: int, donor_ids: list[int] | None = None) -> dict[int, Decimal]:
     """LIB-DON-30: the value per donor of the receivings with ``received_on`` in ``year``."""
-    stmt = (
-        sa.select(Donation.donor_id, Receiving.value)
-        .join(Donation, Donation.id == Receiving.donation_id)
-        .where(Receiving.received_on >= datetime.date(year, 1, 1), Receiving.received_on <= datetime.date(year, 12, 31))
-    )
+    stmt = _year_receivings(year, Receiving.value)
     if donor_ids is not None:
         stmt = stmt.where(Donation.donor_id.in_(donor_ids))
     totals: dict[int, Decimal] = defaultdict(lambda: ZERO)
     for donor_id, value in db.execute(stmt):
         totals[donor_id] += value
+    return dict(totals)
+
+
+def year_copies(db: Session, year: int) -> dict[int, int]:
+    """The number of copies per donor of the receivings with ``received_on`` in ``year``."""
+    totals: dict[int, int] = defaultdict(int)
+    for donor_id, copies in db.execute(_year_receivings(year, Receiving.copies)):
+        totals[donor_id] += copies
     return dict(totals)
 
 
