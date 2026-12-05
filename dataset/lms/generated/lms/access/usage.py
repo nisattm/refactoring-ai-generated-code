@@ -17,6 +17,10 @@ from lms.core.clock import LOCAL_TZ
 _CARD_NO = re.compile(r"LC([0-9]{8})")
 
 
+def _local_midnight(day: datetime.date) -> datetime.datetime:
+    return datetime.datetime.combine(day, datetime.time.min, LOCAL_TZ)
+
+
 def find_card(db: Session, card_no: str) -> Card | None:
     """The card with this number, or ``None`` for an unknown or malformed number."""
     match = _CARD_NO.fullmatch(card_no)
@@ -40,6 +44,14 @@ def open_visit_of_member(db: Session, member_id: int) -> Visit | None:
     return db.scalar(stmt.limit(1))
 
 
+def close_open_visit_of_member(db: Session, now: datetime.datetime, member_id: int) -> None:
+    """End the open visit of the member, if any, as closed by staff."""
+    visit = open_visit_of_member(db, member_id)
+    if visit is not None:
+        visit.left_at = now
+        visit.closed_by = "staff"
+
+
 def on_membership_renewed(db: Session, member_id: int, valid_until: datetime.date) -> None:
     """LIB-ACC-07: the active card follows the renewal."""
     card = active_card(db, member_id)
@@ -53,10 +65,7 @@ def on_member_deactivated(db: Session, now: datetime.datetime, member_id: int) -
     if card is not None:
         card.status = "revoked"
         card.ended_on = now.date()
-    visit = open_visit_of_member(db, member_id)
-    if visit is not None:
-        visit.left_at = now
-        visit.closed_by = "staff"
+    close_open_visit_of_member(db, now, member_id)
     db.flush()
 
 
@@ -76,8 +85,8 @@ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> Acces
     visit = open_visit_of_member(db, member_id)
     first = now.date().replace(day=1)
     following = (first + datetime.timedelta(days=32)).replace(day=1)
-    start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
-    end = datetime.datetime.combine(following, datetime.time.min, LOCAL_TZ)
+    start = _local_midnight(first)
+    end = _local_midnight(following)
     visits = db.scalar(
         sa.select(sa.func.count())
         .select_from(Visit)

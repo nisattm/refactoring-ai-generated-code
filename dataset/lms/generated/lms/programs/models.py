@@ -14,6 +14,8 @@ from lms.core.timeutil import TZDateTime
 
 LEVELS = ("none", "bronze", "silver", "gold")
 BOOK_SOURCES = ("loan", "manual")
+# Participations that count for the figures and the ranking of a program.
+COUNTED_STATUSES = ("active", "completed")
 
 
 class Program(Base):

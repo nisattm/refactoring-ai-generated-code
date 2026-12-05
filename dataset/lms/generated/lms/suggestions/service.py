@@ -5,7 +5,8 @@ from __future__ import annotations
 import dataclasses
 import datetime
 from collections import defaultdict
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -24,6 +25,9 @@ from lms.members.models import Member
 from lms.suggestions import rules
 from lms.suggestions.models import OPEN_STATUSES, Suggestion, Support
 from lms.suggestions.schemas import SuggestionOut, SupporterOut
+from lms.suggestions.usage import open_count, supported_count
+
+_T = TypeVar("_T")
 
 # --- reading --------------------------------------------------------------------------------
 
@@ -122,14 +126,14 @@ def to_outs(db: Session, suggestions: list[Suggestion], viewer: Viewer) -> list[
             review_note=s.review_note,
             book_id=s.book_id,
             quantity=s.quantity,
-            estimated_price=format_amount(s.estimated_price) if s.estimated_price is not None else None,
+            estimated_price=_optional(format_amount, s.estimated_price),
             purchase_order_id=s.purchase_order_id,
             merged_into_id=s.merged_into_id,
             withdraw_reason=s.withdraw_reason,
             submitted_at=format_datetime(s.submitted_at),
-            reviewed_at=format_datetime(s.reviewed_at) if s.reviewed_at is not None else None,
-            ordered_at=format_datetime(s.ordered_at) if s.ordered_at is not None else None,
-            available_at=format_datetime(s.available_at) if s.available_at is not None else None,
+            reviewed_at=_optional(format_datetime, s.reviewed_at),
+            ordered_at=_optional(format_datetime, s.ordered_at),
+            available_at=_optional(format_datetime, s.available_at),
             score=score,
             supporters=supporters,
         )
@@ -143,6 +147,10 @@ def to_outs(db: Session, suggestions: list[Suggestion], viewer: Viewer) -> list[
             fields["supported_by_me"] = s.id in supported
         outs.append(SuggestionOut(**fields))
     return outs
+
+
+def _optional(fmt: Callable[[_T], str], value: _T | None) -> str | None:
+    return None if value is None else fmt(value)
 
 
 def to_out(db: Session, suggestion: Suggestion, viewer: Viewer) -> SuggestionOut:
@@ -265,7 +273,8 @@ def check_year(year: int | None, today: datetime.date) -> None:
         raise ValidationFailed.single("publication_year", f"publication_year must be between {rules.MIN_YEAR} and {today.year}")
 
 
-def _check_branch_active(branch: Branch) -> None:
+def check_branch_active(branch: Branch) -> None:
+    """LIB-BR-04."""
     if not branch.is_active:
         raise Conflict(
             f"Branch {branch.code} is inactive",
@@ -327,14 +336,9 @@ def suggest(
 ) -> Suggestion:
     """LIB-SUG-01, LIB-SUG-03."""
     check_may_take_part(member)
-    _check_branch_active(branch)
+    check_branch_active(branch)
     limit = rules.OPEN_LIMITS[member.membership_type]
-    open_count = db.scalar(
-        sa.select(sa.func.count())
-        .select_from(Suggestion)
-        .where(Suggestion.member_id == member.id, Suggestion.status.in_(OPEN_STATUSES))
-    )
-    if (open_count or 0) >= limit:
+    if open_count(db, member.id) >= limit:
         raise Conflict(
             "The member has reached the limit of open suggestions",
             code="SUGGESTION_LIMIT_REACHED",
@@ -384,7 +388,7 @@ def update(
     if suggestion.status != "submitted":
         raise invalid_status(suggestion, "change")
     if "branch_id" in fields and fields["branch_id"] != suggestion.branch_id:
-        _check_branch_active(db.get(Branch, fields["branch_id"]))  # type: ignore[arg-type]
+        check_branch_active(db.get(Branch, fields["branch_id"]))  # type: ignore[arg-type]
     isbn = fields.get("isbn")
     if isbn is not None and isbn != suggestion.isbn:
         _check_isbn_free(db, isbn, suggestion.id)
@@ -451,13 +455,7 @@ def support(
     )
     if existing is not None:
         raise Conflict("The member already supports this suggestion", code="ALREADY_SUPPORTED")
-    supported = db.scalar(
-        sa.select(sa.func.count())
-        .select_from(Support)
-        .join(Suggestion, Suggestion.id == Support.suggestion_id)
-        .where(Support.member_id == member.id, Suggestion.status.in_(OPEN_STATUSES))
-    )
-    if (supported or 0) >= rules.SUPPORT_LIMIT:
+    if supported_count(db, member.id) >= rules.SUPPORT_LIMIT:
         raise Conflict(
             "The member has reached the limit of supported suggestions",
             code="SUPPORT_LIMIT_REACHED",
