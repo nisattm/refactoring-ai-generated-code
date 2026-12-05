@@ -146,6 +146,29 @@ def notify_audience(db: Session, now: datetime.datetime, announcement: Announcem
         notify_announcement(db, now, member.id, announcement.title, announcement_id=announcement.id)
 
 
+def _pinned_count(db: Session, now: datetime.datetime, announcement: Announcement) -> int:
+    """The other published, unexpired pinned announcements of the same branch (or of no branch)."""
+    same_branch = (
+        Announcement.branch_id.is_(None)
+        if announcement.branch_id is None
+        else Announcement.branch_id == announcement.branch_id
+    )
+    return (
+        db.scalar(
+            sa.select(sa.func.count())
+            .select_from(Announcement)
+            .where(
+                Announcement.id != announcement.id,
+                Announcement.status == "published",
+                Announcement.pinned.is_(True),
+                sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
+                same_branch,
+            )
+        )
+        or 0
+    )
+
+
 def publish(db: Session, now: datetime.datetime, actor: User, announcement: Announcement) -> Announcement:
     """LIB-MSG-03 and LIB-MSG-04."""
     if announcement.status != "draft":
@@ -156,26 +179,12 @@ def publish(db: Session, now: datetime.datetime, actor: User, announcement: Anno
             code="ANNOUNCEMENT_EXPIRED",
             details={"expires_at": format_datetime(announcement.expires_at)},
         )
-    if announcement.pinned:
-        pinned = db.scalar(
-            sa.select(sa.func.count())
-            .select_from(Announcement)
-            .where(
-                Announcement.id != announcement.id,
-                Announcement.status == "published",
-                Announcement.pinned.is_(True),
-                sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
-                Announcement.branch_id.is_(None)
-                if announcement.branch_id is None
-                else Announcement.branch_id == announcement.branch_id,
-            )
+    if announcement.pinned and _pinned_count(db, now, announcement) >= PIN_LIMIT:
+        raise Conflict(
+            "Too many pinned announcements",
+            code="PIN_LIMIT_REACHED",
+            details={"limit": PIN_LIMIT},
         )
-        if (pinned or 0) >= PIN_LIMIT:
-            raise Conflict(
-                "Too many pinned announcements",
-                code="PIN_LIMIT_REACHED",
-                details={"limit": PIN_LIMIT},
-            )
     announcement.status = "published"
     released = announcement.publish_at <= now
     if released:
@@ -249,15 +258,11 @@ def list_stmt(
         stmt = stmt.where(Announcement.status == status)
     if branch_id is not None:
         stmt = stmt.where(Announcement.branch_id == branch_id)
-    is_live = sa.and_(
-        Announcement.status == "published",
-        Announcement.publish_at <= now,
-        sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
-    )
     if live is not None:
+        is_live = Announcement.live_condition(now)
         stmt = stmt.where(is_live if live else sa.not_(is_live))
     if scheduled is not None:
-        is_scheduled = sa.and_(Announcement.status == "published", Announcement.publish_at > now)
+        is_scheduled = Announcement.scheduled_condition(now)
         stmt = stmt.where(is_scheduled if scheduled else sa.not_(is_scheduled))
     return stmt
 
