@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Container
+from decimal import Decimal
 from typing import Any
 
 import sqlalchemy as sa
@@ -21,7 +22,7 @@ from lms.catalog.schemas import (
     BookOut,
     PublisherOut,
 )
-from lms.catalog.status import GONE_STATUSES, invalid_status, set_status
+from lms.catalog.status import GONE_STATUSES, WITHDRAWABLE_STATUSES, invalid_status, set_status
 from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_found
 from lms.core.text import normalize
 from lms.core.timeutil import format_datetime
@@ -36,6 +37,19 @@ from lms.suggestions import usage as suggestion_usage
 
 def _not_found(resource: str, resource_id: int) -> NotFound:
     return NotFound(f"{resource.capitalize()} {resource_id} does not exist", details={"resource": resource, "id": resource_id})
+
+
+def _in_use(message: str, resource_id: int, code: str = "IN_USE") -> Conflict:
+    return Conflict(message, code=code, details={"id": resource_id})
+
+
+def _exists(db: Session, column: sa.ColumnElement[Any], *conditions: sa.ColumnElement[bool]) -> bool:
+    """Whether at least one row matches ``conditions``; ``column`` is any column of the queried table."""
+    return db.scalar(sa.select(column).where(*conditions).limit(1)) is not None
+
+
+def _amount_text(amount: Decimal) -> str:
+    return format(amount, ".2f")
 
 
 # --- authors and publishers ---------------------------------------------------
@@ -70,8 +84,8 @@ def update_author(author: Author, name: str | None) -> Author:
 
 
 def delete_author(db: Session, author: Author) -> None:
-    if db.scalar(sa.select(BookAuthor.book_id).where(BookAuthor.author_id == author.id).limit(1)) is not None:
-        raise Conflict("The author is used by a book", code="IN_USE", details={"id": author.id})
+    if _exists(db, BookAuthor.book_id, BookAuthor.author_id == author.id):
+        raise _in_use("The author is used by a book", author.id)
     db.delete(author)
 
 
@@ -100,8 +114,8 @@ def update_publisher(db: Session, publisher: Publisher, name: str | None) -> Pub
 
 
 def delete_publisher(db: Session, publisher: Publisher) -> None:
-    if db.scalar(sa.select(Book.id).where(Book.publisher_id == publisher.id).limit(1)) is not None:
-        raise Conflict("The publisher is used by a book", code="IN_USE", details={"id": publisher.id})
+    if _exists(db, Book.id, Book.publisher_id == publisher.id):
+        raise _in_use("The publisher is used by a book", publisher.id)
     db.delete(publisher)
 
 
@@ -218,11 +232,10 @@ def update_book(db: Session, now: datetime.datetime, actor: User, book: Book, fi
 
     old = {name: book_author_ids(db, book.id) if name == "author_ids" else getattr(book, name) for name in fields}
     diff = changes(old, fields)
+    if "author_ids" in diff:
+        _set_authors(db, book, fields["author_ids"])
     for name, value in fields.items():
-        if name == "author_ids":
-            if "author_ids" in diff:
-                _set_authors(db, book, value)
-        else:
+        if name != "author_ids":
             setattr(book, name, value)
     if "title" in fields:
         book.title_key = normalize(book.title)
@@ -233,18 +246,23 @@ def update_book(db: Session, now: datetime.datetime, actor: User, book: Book, fi
     return book
 
 
+def _require_book_unused(db: Session, book: Book) -> None:
+    """The checks of LIB-CAT-06, in order: nothing may refer to the book."""
+    if _exists(db, Copy.id, Copy.book_id == book.id):
+        raise _in_use("The book has copies", book.id, code="BOOK_HAS_COPIES")
+    if _exists(db, IllOutgoing.id, IllOutgoing.book_id == book.id):  # LIB-ILL-40
+        raise _in_use("The book has interlibrary requests", book.id)
+    if book_has_items(db, book.id):  # a book on a reading list (module 21)
+        raise _in_use("The book is on a reading list", book.id)
+    if book_has_donation_items(db, book.id):  # LIB-DON-39
+        raise _in_use("The book is part of a donation", book.id)
+    if suggestion_usage.book_in_use(db, book.id):  # LIB-SUG-39
+        raise _in_use("The book is used by a purchase suggestion", book.id)
+
+
 def delete_book(db: Session, now: datetime.datetime, actor: User, book: Book) -> None:
     """LIB-CAT-06."""
-    if db.scalar(sa.select(Copy.id).where(Copy.book_id == book.id).limit(1)) is not None:
-        raise Conflict("The book has copies", code="BOOK_HAS_COPIES", details={"id": book.id})
-    if db.scalar(sa.select(IllOutgoing.id).where(IllOutgoing.book_id == book.id).limit(1)) is not None:  # LIB-ILL-40
-        raise Conflict("The book has interlibrary requests", code="IN_USE", details={"id": book.id})
-    if book_has_items(db, book.id):  # a book on a reading list (module 21)
-        raise Conflict("The book is on a reading list", code="IN_USE", details={"id": book.id})
-    if book_has_donation_items(db, book.id):  # LIB-DON-39
-        raise Conflict("The book is part of a donation", code="IN_USE", details={"id": book.id})
-    if suggestion_usage.book_in_use(db, book.id):  # LIB-SUG-39
-        raise Conflict("The book is used by a purchase suggestion", code="IN_USE", details={"id": book.id})
+    _require_book_unused(db, book)
     details = {"isbn": book.isbn, "title": book.title}
     db.execute(sa.delete(BookAuthor).where(BookAuthor.book_id == book.id))
     db.delete(book)
@@ -254,8 +272,7 @@ def delete_book(db: Session, now: datetime.datetime, actor: User, book: Book) ->
 
 def is_lendable(db: Session, book_id: int) -> bool:
     """LIB-CAT-12."""
-    stmt = sa.select(Copy.id).where(Copy.book_id == book_id, Copy.status.not_in(GONE_STATUSES)).limit(1)
-    return db.scalar(stmt) is not None
+    return _exists(db, Copy.id, Copy.book_id == book_id, Copy.status.not_in(GONE_STATUSES))
 
 
 def availability(db: Session, book_id: int) -> list[AvailabilityOut]:
@@ -340,7 +357,7 @@ def add_copy(
     *,
     barcode: str,
     home_branch_id: int,
-    price: Any,
+    price: Decimal,
     acquired_on: datetime.date,
     shelf_location: str | None,
     holidays: Container[datetime.date],
@@ -350,7 +367,7 @@ def add_copy(
     """LIB-CAT-07. Also used for received purchase-order lines (LIB-PUR-06) and donations (LIB-DON-19).
     ``release=False``: the caller releases the copy itself (LIB-SUG-30)."""
     require_active_branch(db, "home_branch_id", home_branch_id)
-    if db.scalar(sa.select(Copy.id).where(Copy.barcode == barcode)) is not None:
+    if _exists(db, Copy.id, Copy.barcode == barcode):
         raise Conflict("A copy with this barcode already exists", details={"field": "barcode"})
     copy = Copy(
         book_id=book.id,
@@ -376,7 +393,7 @@ def add_copy(
             "book_id": book.id,
             "barcode": barcode,
             "home_branch_id": home_branch_id,
-            "price": format(price, ".2f"),
+            "price": _amount_text(price),
             "acquired_on": acquired_on.isoformat(),
             "shelf_location": shelf_location,
         },
@@ -401,27 +418,33 @@ def update_copy(db: Session, now: datetime.datetime, actor: User, copy: Copy, fi
     if "home_branch_id" in diff:
         copy.current_branch_id = copy.home_branch_id
     if diff:
-        shown = {k: {f: (format(v, ".2f") if k == "price" else v) for f, v in d.items()} for k, d in diff.items()}
+        shown = {k: {f: (_amount_text(v) if k == "price" else v) for f, v in d.items()} for k, d in diff.items()}
         record(
             db, at=now, event="copy_updated", actor_user_id=actor.id, entity_type="copy", entity_id=copy.id, details=shown
         )
     return copy
 
 
+def _check_keep_period(copy: Copy, today: datetime.date) -> None:
+    """LIB-DON-25: a donated copy that is not lost stays for its keep period."""
+    if copy.donation_id is None or copy.status == "lost":
+        return
+    until = keep_until(copy.acquired_on)
+    if today < until:
+        raise Conflict(
+            "A donated copy cannot be withdrawn during its keep period",
+            code="DONATION_KEEP_PERIOD",
+            details={"id": copy.id, "keep_until": until.isoformat()},
+        )
+
+
 def withdraw_copy(db: Session, now: datetime.datetime, actor: User, copy: Copy, reason: str) -> Copy:
     """LIB-CAT-10."""
     require_no_open_job(db, copy.id)  # LIB-PRE-28: before the status check
     require_not_in_count(db, copy.id)  # LIB-INV-13
-    if copy.status not in ("available", "damaged", "lost", "missing"):
+    if copy.status not in WITHDRAWABLE_STATUSES:
         raise invalid_status(copy, "withdrawal")
-    if copy.donation_id is not None and copy.status != "lost":  # LIB-DON-25
-        until = keep_until(copy.acquired_on)
-        if now.date() < until:
-            raise Conflict(
-                "A donated copy cannot be withdrawn during its keep period",
-                code="DONATION_KEEP_PERIOD",
-                details={"id": copy.id, "keep_until": until.isoformat()},
-            )
+    _check_keep_period(copy, now.date())
     set_status(copy, "withdrawn")
     copy.withdrawn_reason = reason
     copy.missing_since = None

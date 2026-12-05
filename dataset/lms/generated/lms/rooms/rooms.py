@@ -19,7 +19,7 @@ from lms.core.errors import Conflict, NotFound, ValidationFailed
 from lms.events.queries import events_using_room
 from lms.rooms.lifecycle import cancel_booking
 from lms.rooms.models import Room, RoomBooking
-from lms.rooms.queries import bookings_on, is_active, is_person
+from lms.rooms.queries import BOOKING_ORDER, bookings_on, is_active, is_person, overlaps
 from lms.rooms.rules import ACTIVE_STATUSES
 from lms.rooms.schemas import (
     AvailabilityOut,
@@ -169,7 +169,7 @@ def update_room(db: Session, now: datetime.datetime, actor: User, room: Room, fi
         stmt = (
             sa.select(RoomBooking)
             .where(RoomBooking.room_id == room.id, RoomBooking.status == "booked", RoomBooking.date >= now.date())
-            .order_by(RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
+            .order_by(*BOOKING_ORDER)
         )
         for booking in list(db.scalars(stmt)):
             if booking.start_at > now:
@@ -217,7 +217,7 @@ def availability(
     slots: list[SlotOut] = []
     for start, end in _slots(room):
         booking = next((b for b in active if b.start_time <= start and end <= b.end_time), None)
-        in_event = any(e.start_time < end and start < e.end_time for e in events)
+        in_event = any(overlaps(start, end, e.start_time, e.end_time) for e in events)
         shown = booking is not None and (staff or (member_id is not None and is_person(booking, member_id)))
         slots.append(
             SlotOut(
@@ -275,9 +275,9 @@ def free_rooms(
             continue
         if start < room.opens_at or end > room.closes_at:
             continue
-        if any(b.start_time < end and start < b.end_time for b in busy[room.id]):
+        if any(overlaps(start, end, b.start_time, b.end_time) for b in busy[room.id]):
             continue
-        if any(e.start_time < end and start < e.end_time for e in events_using_room(db, room.id, day)):
+        if any(overlaps(start, end, e.start_time, e.end_time) for e in events_using_room(db, room.id, day)):
             continue
         result.append(room)
     return result
