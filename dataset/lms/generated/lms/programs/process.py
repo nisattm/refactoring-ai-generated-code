@@ -11,19 +11,9 @@ from lms.audit.service import record
 from lms.auth.models import User
 from lms.notifications.service import notify_program
 from lms.programs.models import Participation, Program
+from lms.programs.programs import status_counts
 from lms.programs.rules import REMINDER_DAYS
 from lms.programs.schemas import ProcessOut
-
-
-def _count(db: Session, program_id: int, status: str) -> int:
-    return (
-        db.scalar(
-            sa.select(sa.func.count())
-            .select_from(Participation)
-            .where(Participation.program_id == program_id, Participation.status == status)
-        )
-        or 0
-    )
 
 
 def process(db: Session, now: datetime.datetime, actor: User) -> ProcessOut:
@@ -35,8 +25,9 @@ def process(db: Session, now: datetime.datetime, actor: User) -> ProcessOut:
     for program in ended:
         program.status = "closed"
         program.closed_at = now
-        completed += _count(db, program.id, "completed")
-        not_completed += _count(db, program.id, "active")
+        by_status = status_counts(db, program.id)
+        completed += by_status.get("completed", 0)
+        not_completed += by_status.get("active", 0)
 
     reminders = 0
     ending = db.scalars(

@@ -24,6 +24,13 @@ def get_pass_or_404(db: Session, pass_id: int) -> DayPass:
     return day_pass
 
 
+def get_pass_by_code_or_404(db: Session, code: str) -> DayPass:
+    day_pass = db.scalar(sa.select(DayPass).where(DayPass.code == code))
+    if day_pass is None:
+        raise NotFound(f"Day pass {code} does not exist", details={"resource": "day_pass", "code": code})
+    return day_pass
+
+
 def sell_pass(db: Session, now: datetime.datetime, actor: User, branch: Branch, visitor_name: str) -> DayPass:
     """LIB-ACC-25, LIB-ACC-26."""
     today = now.date()

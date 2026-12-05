@@ -16,18 +16,14 @@ from lms.digital.schemas import DigitalSummaryOut, DigitalUsageOut
 
 
 def member_summary(db: Session, now: datetime.datetime, member_id: int) -> DigitalSummaryOut:
-    waiting = db.scalar(
-        sa.select(sa.func.count()).select_from(DigitalHold).where(
-            DigitalHold.member_id == member_id, DigitalHold.status == "waiting"
-        )
-    )
-    ready = db.scalar(
-        sa.select(sa.func.count()).select_from(DigitalHold).where(
-            DigitalHold.member_id == member_id, DigitalHold.status == "ready", DigitalHold.ready_until >= now
-        )
-    )
+    def count_holds(condition: sa.ColumnElement[bool]) -> int:
+        stmt = sa.select(sa.func.count()).select_from(DigitalHold).where(DigitalHold.member_id == member_id, condition)
+        return db.scalar(stmt) or 0
+
     return DigitalSummaryOut(
-        open_loans=state.member_active_loans(db, member_id, now), waiting_holds=waiting or 0, ready_holds=ready or 0
+        open_loans=state.member_active_loans(db, member_id, now),
+        waiting_holds=count_holds(DigitalHold.status == "waiting"),
+        ready_holds=count_holds(state.hold_is_kept(now)),
     )
 
 
