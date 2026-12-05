@@ -41,6 +41,24 @@ class Announcement(Base):
             and (self.expires_at is None or now < self.expires_at)
         )
 
+    def is_scheduled(self, now: datetime.datetime) -> bool:
+        """``published`` but ``publish_at`` is still in the future."""
+        return self.status == "published" and self.publish_at > now
+
+    @classmethod
+    def live_condition(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
+        """The SQL form of :meth:`is_live`."""
+        return sa.and_(
+            cls.status == "published",
+            cls.publish_at <= now,
+            sa.or_(cls.expires_at.is_(None), cls.expires_at > now),
+        )
+
+    @classmethod
+    def scheduled_condition(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
+        """The SQL form of :meth:`is_scheduled`."""
+        return sa.and_(cls.status == "published", cls.publish_at > now)
+
 
 class ReadMark(Base):
     __tablename__ = "announcement_reads"
@@ -71,6 +89,15 @@ class Thread(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
     closed_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
     first_reply_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
+
+    def is_overdue(self, now: datetime.datetime) -> bool:
+        """``open`` and past its answer deadline."""
+        return self.status == "open" and self.due_at is not None and now > self.due_at
+
+    @classmethod
+    def overdue_condition(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
+        """The SQL form of :meth:`is_overdue`."""
+        return sa.and_(cls.status == "open", cls.due_at.is_not(None), cls.due_at < now)
 
 
 class Message(Base):

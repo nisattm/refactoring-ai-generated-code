@@ -72,6 +72,16 @@ def _upper_code(value: str) -> str:
     return value.upper()
 
 
+def _format_optional(moment: datetime.datetime | None) -> str | None:
+    return format_datetime(moment) if moment is not None else None
+
+
+def _check_item_value(value: Decimal) -> Decimal:
+    if not MIN_VALUE <= value <= MAX_VALUE:
+        raise ValueError("value must be between 1.00 and 100000.00")
+    return value
+
+
 def type_range_problems(
     period_unit: str | None, period: int | None, hourly_late_fee: Decimal | None, max_open: int | None
 ) -> list[dict[str, str]]:
@@ -167,9 +177,7 @@ class ItemCreateIn(RequestModel):
     @field_validator("value")
     @classmethod
     def _value(cls, value: Decimal) -> Decimal:
-        if not MIN_VALUE <= value <= MAX_VALUE:
-            raise ValueError("value must be between 1.00 and 100000.00")
-        return value
+        return _check_item_value(value)
 
 
 class ItemPatchIn(RequestModel):
@@ -180,9 +188,7 @@ class ItemPatchIn(RequestModel):
     @field_validator("value")
     @classmethod
     def _value(cls, value: Decimal) -> Decimal:
-        if not MIN_VALUE <= value <= MAX_VALUE:
-            raise ValueError("value must be between 1.00 and 100000.00")
-        return value
+        return _check_item_value(value)
 
 
 class ItemOut(BaseModel):
@@ -284,7 +290,7 @@ def loan_out(
         due_at=format_datetime(loan.due_at),
         extended=loan.extended,
         status=loan.status,
-        returned_at=format_datetime(loan.returned_at) if loan.returned_at is not None else None,
+        returned_at=_format_optional(loan.returned_at),
         return_condition=loan.return_condition,
         late_hours=loan.late_hours,
         lent_by=loan.lent_by,
@@ -329,7 +335,7 @@ def reservation_out(r: EquipmentReservation) -> ReservationOut:
         status=r.status,
         loan_id=r.loan_id,
         created_at=format_datetime(r.created_at),
-        closed_at=format_datetime(r.closed_at) if r.closed_at is not None else None,
+        closed_at=_format_optional(r.closed_at),
         cancel_reason=r.cancel_reason,
     )
 

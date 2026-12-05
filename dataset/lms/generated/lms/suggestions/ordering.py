@@ -20,7 +20,7 @@ from lms.purchasing.schemas import LineIn
 from lms.suggestions import rules
 from lms.suggestions.models import Suggestion
 from lms.suggestions.schemas import ProcessOut
-from lms.suggestions.service import invalid_status
+from lms.suggestions.service import check_branch_active, invalid_status
 
 MAX_LINE_QUANTITY = 100
 
@@ -47,10 +47,7 @@ def order(
             raise reference_not_found("suggestion_ids", suggestion_id)
     suggestions = [found[i] for i in suggestion_ids]
 
-    if not branch.is_active:  # LIB-BR-04: before all other 409 checks
-        raise Conflict(
-            f"Branch {branch.code} is inactive", code="BRANCH_INACTIVE", details={"field": "branch_id", "id": branch.id}
-        )
+    check_branch_active(branch)  # LIB-BR-04: before all other 409 checks
     if not supplier.is_active:
         raise Conflict("The supplier is inactive", code="SUPPLIER_INACTIVE", details={"id": supplier.id})
     for suggestion in suggestions:
@@ -72,7 +69,9 @@ def order(
         assert suggestion.book_id is not None and suggestion.quantity is not None
         assert suggestion.estimated_price is not None
         quantities[suggestion.book_id] += suggestion.quantity
-        prices[suggestion.book_id] = max(prices.get(suggestion.book_id, suggestion.estimated_price), suggestion.estimated_price)
+        prices[suggestion.book_id] = max(
+            prices.get(suggestion.book_id, suggestion.estimated_price), suggestion.estimated_price
+        )
     for book_id, quantity in quantities.items():
         if quantity > MAX_LINE_QUANTITY:
             raise BusinessRuleViolation(
@@ -83,7 +82,8 @@ def order(
     purchase_order = purchasing.create_order(
         db, now, actor, supplier_id=supplier_id, branch_id=branch_id, lines=lines
     )
-    for suggestion in sorted(suggestions, key=lambda s: s.id):
+    by_id = sorted(suggestions, key=lambda s: s.id)
+    for suggestion in by_id:
         suggestion.status = "ordered"
         suggestion.ordered_at = now
         suggestion.purchase_order_id = purchase_order.id
@@ -97,7 +97,7 @@ def order(
         entity_id=purchase_order.id,
         details={"supplier_id": supplier_id, "branch_id": branch_id, "suggestion_ids": sorted(suggestion_ids)},
     )
-    for suggestion in sorted(suggestions, key=lambda s: s.id):
+    for suggestion in by_id:
         notify_suggestion(
             db,
             now,

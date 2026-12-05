@@ -61,18 +61,21 @@ def _back_to_approved(suggestion: Suggestion) -> None:
     suggestion.ordered_at = None
 
 
+def _ordered_of(db: Session, order_id: int) -> sa.ScalarResult[Suggestion]:
+    stmt = sa.select(Suggestion).where(Suggestion.purchase_order_id == order_id, Suggestion.status == "ordered")
+    return db.scalars(stmt.order_by(Suggestion.id))
+
+
 def on_order_lines_replaced(db: Session, order_id: int, book_ids: set[int]) -> None:
     """LIB-SUG-29: suggestions of the draft order whose book is no longer in its lines go back to ``approved``."""
-    stmt = sa.select(Suggestion).where(Suggestion.purchase_order_id == order_id, Suggestion.status == "ordered")
-    for suggestion in db.scalars(stmt.order_by(Suggestion.id)):
+    for suggestion in _ordered_of(db, order_id):
         if suggestion.book_id not in book_ids:
             _back_to_approved(suggestion)
 
 
 def on_order_cancelled(db: Session, order_id: int) -> None:
     """LIB-SUG-29: the ``ordered`` suggestions of a cancelled order go back to ``approved``."""
-    stmt = sa.select(Suggestion).where(Suggestion.purchase_order_id == order_id, Suggestion.status == "ordered")
-    for suggestion in db.scalars(stmt.order_by(Suggestion.id)):
+    for suggestion in _ordered_of(db, order_id):
         _back_to_approved(suggestion)
 
 
