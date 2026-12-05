@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Container
-from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.auth.models import User
-from lms.core.errors import Conflict, NotFound
 from lms.core.money import format_amount
 from lms.events import queries
+from lms.events.errors import missing, rule_violation
 from lms.events.lifecycle import issue_fee, mark_cancelled, promote_waiting, waive_fee
 from lms.events.models import Event, EventRegistration
 from lms.events.rules import (
@@ -30,17 +29,10 @@ from lms.fines import service as fines
 from lms.members.models import Member
 
 
-def _error(code: str, message: str, **details: Any) -> Conflict:
-    return Conflict(message, code=code, details=details)
-
-
 def get_registration_or_404(db: Session, registration_id: int) -> EventRegistration:
     reg = db.get(EventRegistration, registration_id)
     if reg is None:
-        raise NotFound(
-            f"Event registration {registration_id} does not exist",
-            details={"resource": "event_registration", "id": registration_id},
-        )
+        raise missing("event_registration", "Event registration", registration_id)
     return reg
 
 
@@ -63,22 +55,46 @@ def _check_member(
 ) -> None:
     """Steps (3) to (7) of LIB-EVT-20."""
     if member.status == "passive":
-        raise _error("MEMBER_PASSIVE", "The member is passive")
+        raise rule_violation("MEMBER_PASSIVE", "The member is passive")
     if event.date > member.valid_until:
-        raise _error("MEMBERSHIP_EXPIRED", "The membership is not valid on the event date")
+        raise rule_violation("MEMBERSHIP_EXPIRED", "The membership is not valid on the event date")
     rules = EVENT_RULES[member.membership_type]
     if event.audience not in rules.audiences:
-        raise _error("EVENT_NOT_FOR_TYPE", "The event is not open to this membership type", audience=event.audience)
+        raise rule_violation(
+            "EVENT_NOT_FOR_TYPE", "The event is not open to this membership type", audience=event.audience
+        )
     bans = queries.bans_in_force(db, member.id, now.date(), event.date)
     if bans:
-        raise _error(
+        raise rule_violation(
             "MEMBER_BANNED_FROM_EVENTS",
             "The member is banned from events",
             ends_on=max(b.ends_on for b in bans).isoformat(),
         )
     debt = fines.outstanding_fees(db, member.id) + fines.accrued_late_fees(db, member.id, now, holidays)
     if debt >= DEBT_BLOCK:
-        raise _error("MEMBER_BLOCKED_BY_DEBT", "The member's debt blocks registrations", total_debt=format_amount(debt))
+        raise rule_violation(
+            "MEMBER_BLOCKED_BY_DEBT", "The member's debt blocks registrations", total_debt=format_amount(debt)
+        )
+
+
+def _check_member_load(db: Session, now: datetime.datetime, event: Event, member: Member) -> None:
+    """The remaining checks of LIB-EVT-20: duplicates, overlapping events and the registration limit."""
+    if queries.has_active_registration(db, event.id, member.id):
+        raise rule_violation("ALREADY_REGISTERED", "The member is already registered for this event")
+    upcoming = queries.active_upcoming_registrations(db, member.id, now)
+    clashing = sorted(
+        e.id
+        for r, e in upcoming
+        if r.status == "registered"
+        and e.id != event.id
+        and e.date == event.date
+        and queries.overlaps(event.start_time, event.end_time, e.start_time, e.end_time)
+    )
+    if clashing:
+        raise rule_violation("EVENT_TIME_CONFLICT", "The member has an overlapping registration", event_id=clashing[0])
+    limit = EVENT_RULES[member.membership_type].limit
+    if len(upcoming) >= limit:
+        raise rule_violation("EVENT_REGISTRATION_LIMIT_REACHED", "The registration limit is reached", limit=limit)
 
 
 def register(
@@ -91,38 +107,16 @@ def register(
 ) -> EventRegistration:
     """LIB-EVT-19 to LIB-EVT-21."""
     if event.status != "published":
-        raise _error("EVENT_NOT_OPEN", "The event is not open for registration", status=event.status)
+        raise rule_violation("EVENT_NOT_OPEN", "The event is not open for registration", status=event.status)
     if now >= event.start_at - REGISTRATION_CLOSES_BEFORE:
-        raise _error("REGISTRATION_CLOSED", "Registration closes 1 hour before the start")
+        raise rule_violation("REGISTRATION_CLOSED", "Registration closes 1 hour before the start")
     _check_member(db, now, holidays, event, member)
-
-    if db.scalar(
-        sa.select(EventRegistration.id).where(
-            EventRegistration.event_id == event.id,
-            EventRegistration.member_id == member.id,
-            EventRegistration.status.in_(("registered", "waitlisted")),
-        )
-    ):
-        raise _error("ALREADY_REGISTERED", "The member is already registered for this event")
-    upcoming = queries.active_upcoming_registrations(db, member.id, now)
-    clashing = sorted(
-        e.id
-        for r, e in upcoming
-        if r.status == "registered"
-        and e.id != event.id
-        and e.date == event.date
-        and queries.overlaps(event.start_time, event.end_time, e.start_time, e.end_time)
-    )
-    if clashing:
-        raise _error("EVENT_TIME_CONFLICT", "The member has an overlapping registration", event_id=clashing[0])
-    limit = EVENT_RULES[member.membership_type].limit
-    if len(upcoming) >= limit:
-        raise _error("EVENT_REGISTRATION_LIMIT_REACHED", "The registration limit is reached", limit=limit)
+    _check_member_load(db, now, event, member)
     registered = queries.count_with_status(db, event.id, "registered")
     waitlisted = queries.count_with_status(db, event.id, "waitlisted")
     full = registered >= event.capacity
     if full and waitlisted >= event.capacity:
-        raise _error("WAITLIST_FULL", "The waiting list is full")
+        raise rule_violation("WAITLIST_FULL", "The waiting list is full")
 
     reg = EventRegistration(
         event_id=event.id,
@@ -155,11 +149,11 @@ def cancel(
 ) -> EventRegistration:
     """LIB-EVT-27 to LIB-EVT-29, LIB-EVT-31."""
     if not reg.is_active:
-        raise _error("REGISTRATION_NOT_ACTIVE", "The registration is not active", status=reg.status)
+        raise rule_violation("REGISTRATION_NOT_ACTIVE", "The registration is not active", status=reg.status)
     event = db.get(Event, reg.event_id)
     assert event is not None
     if now >= event.start_at:
-        raise _error("EVENT_STARTED", "The event has already started")
+        raise rule_violation("EVENT_STARTED", "The event has already started")
     was_registered = reg.status == "registered"
     timely = now <= event.start_at - TIMELY_CANCELLATION
     late = was_registered and not timely
@@ -178,13 +172,13 @@ def cancel(
 def check_in(db: Session, now: datetime.datetime, actor: User, reg: EventRegistration) -> EventRegistration:
     """LIB-EVT-32."""
     if reg.status != "registered":
-        raise _error("REGISTRATION_NOT_ACTIVE", "The registration is not registered", status=reg.status)
+        raise rule_violation("REGISTRATION_NOT_ACTIVE", "The registration is not registered", status=reg.status)
     event = db.get(Event, reg.event_id)
     assert event is not None
     if now < event.start_at - CHECK_IN_EARLY:
-        raise _error("CHECK_IN_NOT_OPEN", "Check-in is not open yet")
+        raise rule_violation("CHECK_IN_NOT_OPEN", "Check-in is not open yet")
     if now >= event.end_at:
-        raise _error("EVENT_OVER", "The event is over")
+        raise rule_violation("EVENT_OVER", "The event is over")
     reg.status = "attended"
     reg.attended_at = now
     record(

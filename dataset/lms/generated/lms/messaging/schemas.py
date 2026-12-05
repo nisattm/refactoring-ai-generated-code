@@ -8,7 +8,6 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, BeforeValidator, Field, StrictBool, StrictInt, field_validator
 
 from lms.core.clock import LOCAL_TZ
-from lms.core.money import format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime, parse_datetime
 from lms.messaging.models import MEMBERSHIP_TYPES, Announcement, Message, Thread
@@ -161,7 +160,7 @@ def announcement_out(a: Announcement, now: datetime.datetime) -> AnnouncementOut
         published_at=_dt(a.published_at),
         withdrawn_at=_dt(a.withdrawn_at),
         live=a.is_live(now),
-        scheduled=a.status == "published" and a.publish_at > now,
+        scheduled=a.is_scheduled(now),
     )
 
 
@@ -256,7 +255,7 @@ class ThreadOut(BaseModel):
 def thread_out(
     t: Thread, *, last_message_at: datetime.datetime | None, unread: int, now: datetime.datetime
 ) -> ThreadOut:
-    overdue = t.status == "open" and t.due_at is not None and now > t.due_at
+    overdue = t.is_overdue(now)
     hours = int((now - t.due_at).total_seconds() // 3600) if overdue and t.due_at is not None else None
     return ThreadOut(
         id=t.id,

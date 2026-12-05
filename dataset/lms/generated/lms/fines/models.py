@@ -9,8 +9,13 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Mapped, mapped_column
 
 from lms.core.db import Base
-from lms.core.money import MoneyType
+from lms.core.money import ZERO, MoneyType
 from lms.core.timeutil import TZDateTime
+
+
+STATUS_OPEN = "open"
+STATUS_PAID = "paid"
+STATUS_WAIVED = "waived"
 
 
 class Fee(Base):
@@ -37,8 +42,8 @@ class Fee(Base):
         sa.ForeignKey("print_jobs.id", use_alter=True), index=True, default=None
     )
     amount: Mapped[Decimal] = mapped_column(MoneyType)
-    paid_amount: Mapped[Decimal] = mapped_column(MoneyType, default=Decimal("0.00"))
-    status: Mapped[str] = mapped_column(sa.String(10), default="open", index=True)
+    paid_amount: Mapped[Decimal] = mapped_column(MoneyType, default=ZERO)
+    status: Mapped[str] = mapped_column(sa.String(10), default=STATUS_OPEN, index=True)
     created_on: Mapped[datetime.date] = mapped_column(sa.Date)
     waived_by: Mapped[int | None] = mapped_column(sa.ForeignKey("users.id"), default=None)
     waived_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
@@ -47,7 +52,7 @@ class Fee(Base):
     @property
     def outstanding(self) -> Decimal:
         """``amount`` − ``paid_amount`` for open fees, zero otherwise (``FeeOut``)."""
-        return self.amount - self.paid_amount if self.status == "open" else Decimal("0.00")
+        return self.amount - self.paid_amount if self.status == STATUS_OPEN else ZERO
 
 
 class Payment(Base):

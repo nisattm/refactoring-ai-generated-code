@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+from collections import Counter
 from decimal import ROUND_HALF_UP, Decimal
 
 import sqlalchemy as sa
@@ -29,14 +30,9 @@ def suggestion_report(
     def count(*statuses: str) -> int:
         return sum(1 for s in suggestions if s.status in statuses)
 
-    rejected = RejectedCountsOut(
-        **{reason: sum(1 for s in suggestions if s.status == "rejected" and s.reject_reason == reason) for reason in REJECT_REASONS}
-    )
-    days = [
-        (s.available_at.date() - s.submitted_at.date()).days
-        for s in suggestions
-        if s.available_at is not None
-    ]
+    reasons = Counter(s.reject_reason for s in suggestions if s.status == "rejected")
+    rejected = RejectedCountsOut(**{reason: reasons[reason] for reason in REJECT_REASONS})
+    days = [(s.available_at.date() - s.submitted_at.date()).days for s in suggestions if s.available_at is not None]
     average = None
     if days:
         mean = (Decimal(sum(days)) / Decimal(len(days))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
