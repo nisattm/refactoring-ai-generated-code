@@ -13,25 +13,20 @@ from lms.auth.models import User
 from lms.branches.models import Branch
 from lms.core.clock import LOCAL_TZ
 from lms.core.errors import NotFound, reference_not_found
-from lms.core.money import format_amount
 from lms.core.timeutil import format_datetime
 from lms.equipment import capacity
-from lms.equipment.inventory import (
-    cancel_reservation,
-    get_type_or_404,
-    has_valid_training,
-)
-from lms.equipment.lending import error, total_debt
+from lms.equipment.accrual import overdue_condition
+from lms.equipment.inventory import cancel_reservation, get_type_or_404
+from lms.equipment.lending import error, require_debt_below_block, require_training
 from lms.equipment.models import (
     EquipmentItem,
     EquipmentLoan,
     EquipmentReservation,
     EquipmentType,
 )
+from lms.equipment.queries import count_booked_reservations
 from lms.equipment.rules import (
-    DEBT_BLOCK,
     EQUIPMENT_RULES,
-    GRACE,
     HALF_HOUR,
     MAX_AHEAD_DAYS,
     MIN_LEAD,
@@ -54,13 +49,6 @@ def get_reservation_or_404(db: Session, reservation_id: int) -> EquipmentReserva
             details={"resource": "equipment_reservation", "id": reservation_id},
         )
     return reservation
-
-
-def booked_count(db: Session, member_id: int) -> int:
-    stmt = sa.select(sa.func.count()).select_from(EquipmentReservation).where(
-        EquipmentReservation.member_id == member_id, EquipmentReservation.status == "booked"
-    )
-    return db.scalar(stmt) or 0
 
 
 def _booked_overlapping(
@@ -132,15 +120,8 @@ def create_reservation(
         raise error("MEMBERSHIP_EXPIRED", "The membership is not valid at the end of the reservation")
     if member.membership_type == "guest":
         raise error("EQUIPMENT_NOT_ALLOWED_FOR_TYPE", "Guests cannot reserve equipment")
-    debt = total_debt(db, member.id, now, holidays)
-    if debt >= DEBT_BLOCK:
-        raise error("MEMBER_BLOCKED_BY_DEBT", "The member's debt blocks reservations", total_debt=format_amount(debt))
-    if (
-        equipment_type.requires_training
-        and rules.training_needed
-        and not has_valid_training(db, member.id, equipment_type.id, starts_at.date())
-    ):
-        raise error("TRAINING_REQUIRED", "The member needs a valid training for this equipment type")
+    require_debt_below_block(db, now, holidays, member, "The member's debt blocks reservations")
+    require_training(db, member, equipment_type, starts_at.date())
     schedule = load_schedule(db, branch_id)
     if not desk_open(starts_at, holidays, schedule):
         raise error(
@@ -153,7 +134,7 @@ def create_reservation(
     latest = today + datetime.timedelta(days=MAX_AHEAD_DAYS)
     if starts_at.date() > latest:
         raise error("RESERVATION_TOO_FAR_AHEAD", "The reservation is too far ahead", latest_date=latest.isoformat())
-    if booked_count(db, member.id) >= rules.reservations:
+    if count_booked_reservations(db, member.id) >= rules.reservations:
         raise error(
             "EQUIPMENT_RESERVATION_LIMIT_REACHED", "The member has reached the reservation limit", limit=rules.reservations
         )
@@ -224,6 +205,22 @@ def cancel_for_deactivation(db: Session, now: datetime.datetime, actor_id: int |
 
 def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]:
     """LIB-EQ-31, LIB-EQ-32."""
+    expired = _expire_reservations(db, now, actor)
+    notices = _send_overdue_notices(db, now)
+    record(
+        db,
+        at=now,
+        event="equipment_processed",
+        actor_user_id=actor.id,
+        entity_type="equipment",
+        entity_id=None,
+        details={"expired_reservations": expired, "overdue_notices": notices},
+    )
+    return expired, notices
+
+
+def _expire_reservations(db: Session, now: datetime.datetime, actor: User) -> int:
+    """LIB-EQ-31: expire the ``booked`` reservations that were not collected in time."""
     stmt = (
         sa.select(EquipmentReservation)
         .where(EquipmentReservation.status == "booked")
@@ -255,14 +252,14 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]
             equipment_reservation_id=reservation.id,
         )
         expired += 1
+    return expired
 
+
+def _send_overdue_notices(db: Session, now: datetime.datetime) -> int:
+    """LIB-EQ-32: one notice per day for every overdue open loan."""
     notices = 0
     today = now.date()
-    overdue = db.scalars(
-        sa.select(EquipmentLoan)
-        .where(EquipmentLoan.status == "open", EquipmentLoan.due_at < now - GRACE)
-        .order_by(EquipmentLoan.id)
-    )
+    overdue = db.scalars(sa.select(EquipmentLoan).where(overdue_condition(now)).order_by(EquipmentLoan.id))
     for loan in list(overdue):
         if equipment_overdue_notice_sent(db, loan.id, today):
             continue
@@ -280,17 +277,7 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]
             reminder_date=today,
         )
         notices += 1
-
-    record(
-        db,
-        at=now,
-        event="equipment_processed",
-        actor_user_id=actor.id,
-        entity_type="equipment",
-        entity_id=None,
-        details={"expired_reservations": expired, "overdue_notices": notices},
-    )
-    return expired, notices
+    return notices
 
 
 # --- availability --------------------------------------------------------------------------
