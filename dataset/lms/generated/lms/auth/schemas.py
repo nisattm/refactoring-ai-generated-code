@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StrictBool, StringConstraints, field_validator
+from pydantic import AfterValidator, BaseModel, Field, StrictBool, StringConstraints, field_validator
 
 from lms.auth.models import User
 from lms.auth.passwords import password_problem
@@ -27,6 +27,10 @@ def _check_policy(value: str) -> str:
     return value
 
 
+# A raw password that must also satisfy the password policy (LIB-AUTH-02).
+PolicyPassword = Annotated[RawPassword, AfterValidator(_check_policy)]
+
+
 def _check_email(value: str) -> str:
     value = value.lower()
     if len(value) > 254:
@@ -44,38 +48,23 @@ class LoginIn(RequestModel):
 
 class ChangePasswordIn(RequestModel):
     current_password: Annotated[RawPassword, Field(min_length=1)]
-    new_password: RawPassword
-
-    @field_validator("new_password")
-    @classmethod
-    def _policy(cls, value: str) -> str:
-        return _check_policy(value)
+    new_password: PolicyPassword
 
 
 class ResetPasswordIn(RequestModel):
-    new_password: RawPassword
-
-    @field_validator("new_password")
-    @classmethod
-    def _policy(cls, value: str) -> str:
-        return _check_policy(value)
+    new_password: PolicyPassword
 
 
 class UserCreateIn(RequestModel):
     email: str
     full_name: FullName
     role: StaffRole
-    password: RawPassword
+    password: PolicyPassword
 
     @field_validator("email")
     @classmethod
     def _email(cls, value: str) -> str:
         return _check_email(value)
-
-    @field_validator("password")
-    @classmethod
-    def _policy(cls, value: str) -> str:
-        return _check_policy(value)
 
 
 class UserPatchIn(RequestModel):

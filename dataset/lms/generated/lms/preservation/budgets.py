@@ -22,14 +22,14 @@ from lms.preservation.schemas import BudgetOut, InspectionOut
 
 def budget_out(db: Session, budget: Budget) -> BudgetOut:
     """LIB-PRE-02."""
-    committed, spent = usage.budget_totals(db, budget.branch_id, budget.year)
+    committed, spent, available = usage.budget_position(db, budget)
     return BudgetOut(
         branch_id=budget.branch_id,
         year=budget.year,
         amount=format_amount(budget.amount),
         committed=format_amount(committed),
         spent=format_amount(spent),
-        available=format_amount(budget.amount - committed - spent),
+        available=format_amount(available),
     )
 
 
@@ -112,5 +112,3 @@ def inspections_stmt(copy_id: int) -> sa.Select[tuple[Inspection]]:
         .where(Inspection.copy_id == copy_id)
         .order_by(Inspection.inspected_at.desc(), Inspection.id.desc())
     )
-
-
