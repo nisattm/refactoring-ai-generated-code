@@ -8,9 +8,9 @@ import sqlalchemy as sa
 from fastapi import APIRouter, Path, Query, Request
 from sqlalchemy.orm import Session
 
-from lms.auth.deps import CurrentPrincipal, Principal, StaffOnly
+from lms.api.common import now_of, own_or_staff_guard
+from lms.auth.deps import CurrentPrincipal, StaffOnly
 from lms.catalog.models import Book
-from lms.core.clock import local_now
 from lms.core.db import SessionDep
 from lms.core.errors import Forbidden, NotFound, ValidationFailed
 from lms.core.pagination import Page, PageDep, paginate
@@ -32,10 +32,7 @@ MemberId = Annotated[int, Path(ge=1)]
 BookId = Annotated[int, Path(ge=1)]
 
 
-def _own_or_staff(principal: Principal, member_id: int) -> None:
-    """LIB-AUTH-25: a member may only address their own reservations."""
-    if principal.user.role == "member" and principal.user.member_id != member_id:
-        raise Forbidden("Only your own reservations can be accessed")
+_own_or_staff = own_or_staff_guard("Only your own reservations can be accessed")  # LIB-AUTH-25
 
 
 def _page_out(db: Session, stmt: sa.Select[tuple[Reservation]], page) -> Page[ReservationOut]:  # noqa: ANN001
@@ -58,7 +55,7 @@ def create_reservation(
             raise ValidationFailed.single("member_id", "member_id is required")
         member_id = body.member_id
     settings = request.app.state.settings
-    now = local_now(settings.clock)
+    now = now_of(request)
     reservation = service.create_reservation(
         db,
         now,
@@ -96,7 +93,7 @@ def list_reservations(
 @router.post("/reservations/process-expired", response_model=ExpiredOut)
 def process_expired(request: Request, db: SessionDep, staff: StaffOnly) -> ExpiredOut:
     settings = request.app.state.settings
-    now = local_now(settings.clock)
+    now = now_of(request)
     return ExpiredOut(expired=service.process_expired(db, now, staff.user, settings.holidays))
 
 
@@ -147,7 +144,7 @@ def cancel_reservation(
     reservation_id: ReservationId, request: Request, db: SessionDep, principal: CurrentPrincipal
 ) -> ReservationOut:
     settings = request.app.state.settings
-    now = local_now(settings.clock)
+    now = now_of(request)
     reservation = service.get_reservation_or_404(db, reservation_id)
     _own_or_staff(principal, reservation.member_id)
     reason = "member_request" if principal.user.role == "member" else "staff_request"

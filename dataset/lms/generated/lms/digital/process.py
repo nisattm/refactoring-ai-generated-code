@@ -76,7 +76,7 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
     due_soon = 0
     soon = db.scalars(
         sa.select(DigitalLoan)
-        .where(DigitalLoan.status == "open", DigitalLoan.due_at > now, DigitalLoan.due_at <= now + DUE_SOON_WINDOW)
+        .where(state.loan_is_active(now), DigitalLoan.due_at <= now + DUE_SOON_WINDOW)
         .order_by(DigitalLoan.due_at, DigitalLoan.id)
     )
     for loan in list(soon):
@@ -104,7 +104,7 @@ def on_member_deactivated(db: Session, now: datetime.datetime, actor_id: int | N
     affected: set[int] = set()
     loans = db.scalars(
         sa.select(DigitalLoan)
-        .where(DigitalLoan.member_id == member_id, DigitalLoan.status == "open", DigitalLoan.due_at > now)
+        .where(DigitalLoan.member_id == member_id, state.loan_is_active(now))
         .order_by(DigitalLoan.id)
     )
     for loan in list(loans):
@@ -119,9 +119,7 @@ def on_member_deactivated(db: Session, now: datetime.datetime, actor_id: int | N
         cancel_hold(db, now, actor_id, hold, "member_deactivated")
         affected.add(hold.resource_id)
     for session in db.scalars(
-        sa.select(DigitalSession).where(
-            DigitalSession.member_id == member_id, DigitalSession.closed_at.is_(None), DigitalSession.expires_at > now
-        )
+        sa.select(DigitalSession).where(DigitalSession.member_id == member_id, state.session_is_open(now))
     ):
         session.closed_at = now
     for resource_id in sorted(affected):
