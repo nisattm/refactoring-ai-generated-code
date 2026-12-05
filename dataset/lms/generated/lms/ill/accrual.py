@@ -12,11 +12,25 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.core.money import ZERO, quantize
-from lms.ill.models import IllRequest
+from lms.ill.models import IllOutgoing, IllRequest
 
 
 def is_overdue(request: IllRequest, today: datetime.date) -> bool:
     return request.status == "on_loan" and request.due_on is not None and today > request.due_on
+
+
+def outgoing_overdue(outgoing: IllOutgoing, today: datetime.date) -> bool:
+    return outgoing.status == "shipped" and outgoing.due_on is not None and today > outgoing.due_on
+
+
+def request_overdue_clause(today: datetime.date) -> sa.ColumnElement[bool]:
+    """SQL form of :func:`is_overdue`."""
+    return sa.and_(IllRequest.status == "on_loan", IllRequest.due_on < today)
+
+
+def outgoing_overdue_clause(today: datetime.date) -> sa.ColumnElement[bool]:
+    """SQL form of :func:`outgoing_overdue`."""
+    return sa.and_(IllOutgoing.status == "shipped", IllOutgoing.due_on < today)
 
 
 def late_fee_on(request: IllRequest, returned_on: datetime.date) -> Decimal:
@@ -33,7 +47,7 @@ def late_fee_on(request: IllRequest, returned_on: datetime.date) -> Decimal:
 def overdue_requests(db: Session, member_id: int, today: datetime.date) -> list[IllRequest]:
     stmt = (
         sa.select(IllRequest)
-        .where(IllRequest.member_id == member_id, IllRequest.status == "on_loan", IllRequest.due_on < today)
+        .where(IllRequest.member_id == member_id, request_overdue_clause(today))
         .order_by(IllRequest.id)
     )
     return list(db.scalars(stmt))
@@ -46,6 +60,6 @@ def accrued_ill_late_fees(db: Session, member_id: int, today: datetime.date) -> 
 
 def count_overdue(db: Session, member_id: int, today: datetime.date) -> int:
     stmt = sa.select(sa.func.count()).select_from(IllRequest).where(
-        IllRequest.member_id == member_id, IllRequest.status == "on_loan", IllRequest.due_on < today
+        IllRequest.member_id == member_id, request_overdue_clause(today)
     )
     return db.scalar(stmt) or 0

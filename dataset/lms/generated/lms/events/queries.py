@@ -34,7 +34,7 @@ def upcoming_or_draft(db: Session, *conditions: sa.ColumnElement[bool], now: dat
         .where(Event.status.in_(OPEN_STATUSES), Event.date >= now.date(), *conditions)
         .order_by(Event.date, Event.start_time, Event.id)
     )
-    return [e for e in db.scalars(stmt) if e.status == "draft" or e.start_at > now]
+    return [e for e in db.scalars(stmt) if e.is_open(now)]
 
 
 def branch_has_open_events(db: Session, branch_id: int, now: datetime.datetime) -> bool:
@@ -44,13 +44,13 @@ def branch_has_open_events(db: Session, branch_id: int, now: datetime.datetime) 
     published = db.scalars(
         sa.select(Event).where(Event.branch_id == branch_id, Event.status == "published", Event.date >= now.date())
     )
-    return any(e.start_at > now for e in published)
+    return any(e.is_upcoming(now) for e in published)
 
 
 def open_event_ids_of_staff(db: Session, staff_id: int, now: datetime.datetime) -> list[int]:
     """LIB-EVT-43: ids of the ``draft`` and upcoming ``published`` events a staff profile is responsible for."""
     stmt = sa.select(Event).where(Event.staff_id == staff_id, Event.status.in_(OPEN_STATUSES))
-    return sorted(e.id for e in db.scalars(stmt) if e.status == "draft" or e.start_at > now)
+    return sorted(e.id for e in db.scalars(stmt) if e.is_open(now))
 
 
 def events_using_room(
@@ -109,6 +109,35 @@ def has_registration(db: Session, event_id: int) -> bool:
     return db.scalar(sa.select(EventRegistration.id).where(EventRegistration.event_id == event_id).limit(1)) is not None
 
 
+def has_active_registration(db: Session, event_id: int, member_id: int) -> bool:
+    stmt = sa.select(EventRegistration.id).where(
+        EventRegistration.event_id == event_id,
+        EventRegistration.member_id == member_id,
+        EventRegistration.status.in_(ACTIVE_REGISTRATION_STATUSES),
+    )
+    return bool(db.scalar(stmt))
+
+
+def active_registrations(db: Session, event_id: int) -> list[EventRegistration]:
+    """``registered`` and ``waitlisted`` registrations of the event, by id."""
+    stmt = (
+        sa.select(EventRegistration)
+        .where(EventRegistration.event_id == event_id, EventRegistration.status.in_(ACTIVE_REGISTRATION_STATUSES))
+        .order_by(EventRegistration.id)
+    )
+    return list(db.scalars(stmt))
+
+
+def registered_for_event(db: Session, event_id: int) -> list[EventRegistration]:
+    """``registered`` registrations of the event, by id."""
+    stmt = (
+        sa.select(EventRegistration)
+        .where(EventRegistration.event_id == event_id, EventRegistration.status == "registered")
+        .order_by(EventRegistration.id)
+    )
+    return list(db.scalars(stmt))
+
+
 def waiting_list(db: Session, event_id: int) -> list[EventRegistration]:
     """Waitlisted registrations in order of position."""
     stmt = (
@@ -162,6 +191,26 @@ def bans_in_force(db: Session, member_id: int, *days: datetime.date) -> list[Eve
     """Bans of the member in force on at least one of ``days``."""
     bans = db.scalars(sa.select(EventBan).where(EventBan.member_id == member_id).order_by(EventBan.id))
     return [ban for ban in bans if any(ban.in_force_on(d) for d in days)]
+
+
+def count_no_shows(
+    db: Session, member_id: int, first: datetime.date, last: datetime.date, *, after: datetime.date | None = None
+) -> int:
+    """No-show registrations of the member for events dated ``first``..``last`` (and after ``after`` if given)."""
+    stmt = (
+        sa.select(sa.func.count())
+        .select_from(EventRegistration)
+        .join(Event, Event.id == EventRegistration.event_id)
+        .where(
+            EventRegistration.member_id == member_id,
+            EventRegistration.status == "no_show",
+            Event.date >= first,
+            Event.date <= last,
+        )
+    )
+    if after is not None:
+        stmt = stmt.where(Event.date > after)
+    return db.scalar(stmt) or 0
 
 
 def latest_ban(db: Session, member_id: int) -> EventBan | None:

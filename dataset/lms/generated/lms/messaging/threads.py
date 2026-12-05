@@ -34,7 +34,7 @@ from lms.messaging.schemas import (
     message_out,
     thread_out,
 )
-from lms.messaging.usage import close_thread
+from lms.messaging.usage import close_thread, open_thread_count
 from lms.notifications.service import notify_message_reply
 
 
@@ -81,30 +81,14 @@ def _message_audit(db: Session, now: datetime.datetime, actor_user_id: int | Non
 # --- write --------------------------------------------------------------------------------------
 
 
-def open_thread_count(db: Session, member_id: int) -> int:
-    return (
-        db.scalar(
-            sa.select(sa.func.count()).select_from(Thread).where(Thread.member_id == member_id, Thread.status != "closed")
-        )
-        or 0
-    )
-
-
 def _limit_error() -> Conflict:
     return Conflict(
         "The member has too many threads that are not closed", code="THREAD_LIMIT_REACHED", details={"limit": THREAD_LIMIT}
     )
 
 
-def create_thread(
-    db: Session,
-    now: datetime.datetime,
-    holidays: Container[datetime.date],
-    user: User,
-    member: Member,
-    data: dict[str, Any],
-) -> Thread:
-    """LIB-MSG-14, LIB-MSG-15 and LIB-MSG-20."""
+def _load_references(db: Session, data: dict[str, Any]) -> tuple[Branch, Loan | None, Fee | None]:
+    """Check the request itself (422), then load the branch, loan and fee it names (404)."""
     if data["loan_id"] is not None and data["category"] != "loan":
         raise ValidationFailed.single("loan_id", "loan_id needs the category loan")
     if data["fee_id"] is not None and data["category"] != "fee":
@@ -118,6 +102,19 @@ def create_thread(
     fee = db.get(Fee, data["fee_id"]) if data["fee_id"] is not None else None
     if data["fee_id"] is not None and fee is None:
         raise reference_not_found("fee_id", data["fee_id"])
+    return branch, loan, fee
+
+
+def create_thread(
+    db: Session,
+    now: datetime.datetime,
+    holidays: Container[datetime.date],
+    user: User,
+    member: Member,
+    data: dict[str, Any],
+) -> Thread:
+    """LIB-MSG-14, LIB-MSG-15 and LIB-MSG-20."""
+    branch, loan, fee = _load_references(db, data)
 
     if member.status == "passive":
         raise Conflict("The member is passive", code="MEMBER_PASSIVE")
@@ -354,7 +351,7 @@ def list_stmt(
     if category is not None:
         stmt = stmt.where(Thread.category == category)
     if overdue is not None:
-        is_overdue = sa.and_(Thread.status == "open", Thread.due_at.is_not(None), Thread.due_at < now)
+        is_overdue = Thread.overdue_condition(now)
         stmt = stmt.where(is_overdue if overdue else sa.not_(is_overdue))
     return stmt
 
@@ -365,30 +362,43 @@ def _last_message_at(db: Session, thread_id: int, staff: bool) -> datetime.datet
     )
 
 
-def _unread(db: Session, thread_id: int, staff: bool) -> int:
+def _unread_where(thread_id: int, staff: bool) -> list[Any]:
     """Messages of the other side without ``read_at``; internal notes never count."""
-    stmt = sa.select(sa.func.count()).select_from(Message).where(
+    return [
         Message.thread_id == thread_id,
         Message.author == ("member" if staff else "staff"),
         Message.internal.is_(False),
         Message.read_at.is_(None),
-    )
+    ]
+
+
+def _unread(db: Session, thread_id: int, staff: bool) -> int:
+    stmt = sa.select(sa.func.count()).select_from(Message).where(*_unread_where(thread_id, staff))
     return db.scalar(stmt) or 0
 
 
 def mark_read(db: Session, now: datetime.datetime, thread: Thread, staff: bool) -> None:
     """LIB-MSG-17: the other side's messages are read."""
-    db.execute(
-        sa.update(Message)
-        .where(
-            Message.thread_id == thread.id,
-            Message.author == ("member" if staff else "staff"),
-            Message.internal.is_(False),
-            Message.read_at.is_(None),
-        )
-        .values(read_at=now)
-    )
+    db.execute(sa.update(Message).where(*_unread_where(thread.id, staff)).values(read_at=now))
     db.flush()
+
+
+def _add_staff_details(db: Session, thread: Thread, result: ThreadOut) -> None:
+    """LIB-MSG-21: the member, loan and fee a thread refers to."""
+    member = db.get(Member, thread.member_id)
+    if member is not None:
+        result.member = ThreadMemberOut(
+            id=member.id,
+            member_no=member.member_no,
+            full_name=member.full_name,
+            membership_type=member.membership_type,
+        )
+    loan = db.get(Loan, thread.loan_id) if thread.loan_id is not None else None
+    if loan is not None:
+        result.loan = ThreadLoanOut(id=loan.id, status=loan.status, due_date=loan.due_date)
+    fee = db.get(Fee, thread.fee_id) if thread.fee_id is not None else None
+    if fee is not None:
+        result.fee = ThreadFeeOut(id=fee.id, kind=fee.kind, amount=format_amount(fee.amount), status=fee.status)
 
 
 def to_out(db: Session, now: datetime.datetime, thread: Thread, *, staff: bool, with_messages: bool = False) -> ThreadOut:
@@ -400,20 +410,7 @@ def to_out(db: Session, now: datetime.datetime, thread: Thread, *, staff: bool, 
         now=now,
     )
     if staff:
-        member = db.get(Member, thread.member_id)
-        if member is not None:
-            result.member = ThreadMemberOut(
-                id=member.id,
-                member_no=member.member_no,
-                full_name=member.full_name,
-                membership_type=member.membership_type,
-            )
-        loan = db.get(Loan, thread.loan_id) if thread.loan_id is not None else None
-        if loan is not None:
-            result.loan = ThreadLoanOut(id=loan.id, status=loan.status, due_date=loan.due_date)
-        fee = db.get(Fee, thread.fee_id) if thread.fee_id is not None else None
-        if fee is not None:
-            result.fee = ThreadFeeOut(id=fee.id, kind=fee.kind, amount=format_amount(fee.amount), status=fee.status)
+        _add_staff_details(db, thread, result)
     if with_messages:
         messages = db.scalars(
             sa.select(Message).where(Message.thread_id == thread.id, *_visible(staff)).order_by(Message.created_at, Message.id)

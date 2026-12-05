@@ -17,7 +17,8 @@ from lms.events.rules import EVENT_RULES
 from lms.fines import service as fines
 from lms.members.models import Member
 from lms.programs import ranking
-from lms.programs.models import Participation, Program
+from lms.programs.errors import participation_not_active, program_status_error
+from lms.programs.models import COUNTED_STATUSES, Participation, Program
 from lms.programs.programs import counts
 from lms.programs.rules import DEBT_BLOCK, PROGRAM_LIMIT
 from lms.programs.schemas import (
@@ -53,45 +54,8 @@ def join(
     public: bool | None,
 ) -> Participation:
     """LIB-RDP-10 to LIB-RDP-12."""
-    today = now.date()
-    if program.status != "published":
-        raise Conflict("The program is not open", code="PROGRAM_NOT_OPEN", details={"status": program.status})
-    if program.ends_on < today:
-        raise Conflict("The program has ended", code="PROGRAM_ENDED", details={"ends_on": program.ends_on.isoformat()})
-    if member.status == "passive":
-        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
-    if today > member.valid_until:
-        raise Conflict("The membership has expired", code="MEMBERSHIP_EXPIRED")
-    if program.audience not in EVENT_RULES[member.membership_type].audiences:
-        raise Conflict(
-            "The program is not open to this membership type",
-            code="PROGRAM_NOT_FOR_TYPE",
-            details={"audience": program.audience},
-        )
     existing = find(db, program.id, member.id)
-    if existing is not None and existing.status in ("active", "completed"):
-        raise Conflict("The member already joined", code="ALREADY_JOINED", details={"participation_id": existing.id})
-    participants, _ = counts(db, program.id)
-    if program.max_participants is not None and participants >= program.max_participants:
-        raise Conflict("The program is full", code="PROGRAM_FULL", details={"max_participants": program.max_participants})
-    debt = fines.outstanding_fees(db, member.id) + fines.accrued_late_fees(db, member.id, now, holidays)
-    if debt >= DEBT_BLOCK:
-        raise Conflict(
-            "The member's debt blocks joining", code="MEMBER_BLOCKED_BY_DEBT", details={"total_debt": format_amount(debt)}
-        )
-    active_elsewhere = db.scalar(
-        sa.select(sa.func.count())
-        .select_from(Participation)
-        .where(
-            Participation.member_id == member.id,
-            Participation.status == "active",
-            Participation.program_id != program.id,
-        )
-    )
-    if (active_elsewhere or 0) >= PROGRAM_LIMIT:
-        raise Conflict(
-            "The member takes part in too many programs", code="PROGRAM_LIMIT_REACHED", details={"limit": PROGRAM_LIMIT}
-        )
+    _check_can_join(db, now, holidays, program, member, existing)
 
     if existing is not None:  # LIB-RDP-13: the old participation, with its entries, becomes active again
         existing.status = "active"
@@ -125,6 +89,55 @@ def join(
     return participation
 
 
+def _check_can_join(
+    db: Session,
+    now: datetime.datetime,
+    holidays: Container[datetime.date],
+    program: Program,
+    member: Member,
+    existing: Participation | None,
+) -> None:
+    """The conflicts of LIB-RDP-10 to LIB-RDP-12, in the order of the specification."""
+    today = now.date()
+    if program.status != "published":
+        raise Conflict("The program is not open", code="PROGRAM_NOT_OPEN", details={"status": program.status})
+    if program.ends_on < today:
+        raise Conflict("The program has ended", code="PROGRAM_ENDED", details={"ends_on": program.ends_on.isoformat()})
+    if member.status == "passive":
+        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
+    if today > member.valid_until:
+        raise Conflict("The membership has expired", code="MEMBERSHIP_EXPIRED")
+    if program.audience not in EVENT_RULES[member.membership_type].audiences:
+        raise Conflict(
+            "The program is not open to this membership type",
+            code="PROGRAM_NOT_FOR_TYPE",
+            details={"audience": program.audience},
+        )
+    if existing is not None and existing.status in COUNTED_STATUSES:
+        raise Conflict("The member already joined", code="ALREADY_JOINED", details={"participation_id": existing.id})
+    participants, _ = counts(db, program.id)
+    if program.max_participants is not None and participants >= program.max_participants:
+        raise Conflict("The program is full", code="PROGRAM_FULL", details={"max_participants": program.max_participants})
+    debt = fines.outstanding_fees(db, member.id) + fines.accrued_late_fees(db, member.id, now, holidays)
+    if debt >= DEBT_BLOCK:
+        raise Conflict(
+            "The member's debt blocks joining", code="MEMBER_BLOCKED_BY_DEBT", details={"total_debt": format_amount(debt)}
+        )
+    active_elsewhere = db.scalar(
+        sa.select(sa.func.count())
+        .select_from(Participation)
+        .where(
+            Participation.member_id == member.id,
+            Participation.status == "active",
+            Participation.program_id != program.id,
+        )
+    )
+    if (active_elsewhere or 0) >= PROGRAM_LIMIT:
+        raise Conflict(
+            "The member takes part in too many programs", code="PROGRAM_LIMIT_REACHED", details={"limit": PROGRAM_LIMIT}
+        )
+
+
 def leave(db: Session, now: datetime.datetime, actor: User, program: Program, member: Member) -> Participation:
     """LIB-RDP-13, LIB-RDP-37."""
     participation = find(db, program.id, member.id)
@@ -134,15 +147,9 @@ def leave(db: Session, now: datetime.datetime, actor: User, program: Program, me
             details={"resource": "participation", "program_id": program.id, "member_id": member.id},
         )
     if participation.status != "active":
-        raise Conflict(
-            "The participation is not active",
-            code="PARTICIPATION_NOT_ACTIVE",
-            details={"status": participation.status},
-        )
+        raise participation_not_active(participation)
     if program.status == "closed":
-        raise Conflict(
-            "The program status does not allow this", code="INVALID_PROGRAM_STATUS", details={"status": program.status}
-        )
+        raise program_status_error(program)
     participation.status = "left"
     participation.left_at = now
     participation.leave_reason = "member_request"

@@ -9,11 +9,13 @@ from typing import Any, NoReturn
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.access.cards import expire_cards
-from lms.access.models import AccessAlert, AccessBan, Card, DayPass, DeniedScan, Visit
+from lms.access.bans import ban_in_force
+from lms.access.cards import expire_cards, get_card_or_404
+from lms.access.models import AccessAlert, Card, DayPass, DeniedScan, Visit
 from lms.access.occupancy import occupancy, settings_of
+from lms.access.passes import expire_passes
 from lms.access.schemas import ProcessOut, ScanOut
-from lms.access.usage import find_card, open_visit_of_member
+from lms.access.usage import open_visit_of_member
 from lms.audit.service import record
 from lms.auth.models import User
 from lms.branches.models import Branch
@@ -120,30 +122,39 @@ def scan(
 ) -> ScanOut:
     """LIB-ACC-14 to LIB-ACC-19."""
     if card_no is not None:
-        card = find_card(db, card_no)
-        if card is None:
-            raise NotFound(f"Card {card_no} does not exist", details={"resource": "card", "card_no": card_no})
+        card = get_card_or_404(db, card_no)
         if direction == "out":
             visit = _leave(db, now, branch, open_visit_of_member(db, card.member_id))
-            return _scanned(db, now, actor, direction, "left", visit)
-        visit = _enter_member(db, now, holidays, branch, card)
-        return _scanned(db, now, actor, direction, "entered", visit)
+        else:
+            visit = _enter_member(db, now, holidays, branch, card)
+    else:
+        assert pass_code is not None
+        day_pass = _get_pass_by_code(db, pass_code)
+        if direction == "out":
+            visit = _leave(db, now, branch, _open_visit_of_pass(db, day_pass.id))
+        else:
+            visit = _enter_pass(db, now, holidays, branch, day_pass)
+    return _scanned(db, now, actor, direction, "left" if direction == "out" else "entered", visit)
 
-    assert pass_code is not None
+
+def _get_pass_by_code(db: Session, pass_code: str) -> DayPass:
     day_pass = db.scalar(sa.select(DayPass).where(DayPass.code == pass_code))
     if day_pass is None:
         raise NotFound(f"Day pass {pass_code} does not exist", details={"resource": "day_pass", "code": pass_code})
-    if direction == "out":
-        visit = _leave(db, now, branch, _open_visit_of_pass(db, day_pass.id))
-        return _scanned(db, now, actor, direction, "left", visit)
-    visit = _enter_pass(db, now, holidays, branch, day_pass)
-    return _scanned(db, now, actor, direction, "entered", visit)
+    return day_pass
 
 
-def _check_capacity(db: Session, now: datetime.datetime, branch: Branch, **who: Any) -> None:
+def _check_capacity(
+    db: Session,
+    now: datetime.datetime,
+    branch: Branch,
+    *,
+    card: Card | None = None,
+    day_pass: DayPass | None = None,
+) -> None:
     capacity = settings_of(db, branch.id)["capacity"]
     if capacity is not None and occupancy(db, branch.id) >= capacity:
-        _deny(db, now, branch.id, "BRANCH_FULL", "The branch is full", {"capacity": capacity}, **who)
+        _deny(db, now, branch.id, "BRANCH_FULL", "The branch is full", {"capacity": capacity}, card=card, day_pass=day_pass)
 
 
 def _enter_member(
@@ -151,60 +162,30 @@ def _enter_member(
 ) -> Visit:
     """LIB-ACC-15, LIB-ACC-16."""
     today = now.date()
+
+    def deny(code: str, message: str, details: dict[str, Any] | None = None) -> NoReturn:
+        _deny(db, now, branch.id, code, message, details, card=card)
+
     if card.status != "active":
-        _deny(db, now, branch.id, "CARD_NOT_ACTIVE", "The card is not active", {"status": card.status}, card=card)
+        deny("CARD_NOT_ACTIVE", "The card is not active", {"status": card.status})
     member = db.get(Member, card.member_id)
     assert member is not None
     if member.status == "passive":
-        _deny(db, now, branch.id, "MEMBER_PASSIVE", "The member is passive", card=card)
+        deny("MEMBER_PASSIVE", "The member is passive")
     if today > member.valid_until:
-        _deny(db, now, branch.id, "MEMBERSHIP_EXPIRED", "The membership has expired", card=card)
+        deny("MEMBERSHIP_EXPIRED", "The membership has expired")
     if not branch.is_active:
-        _deny(
-            db,
-            now,
-            branch.id,
-            "BRANCH_INACTIVE",
-            f"Branch {branch.code} is inactive",
-            {"field": "branch_id", "id": branch.id},
-            card=card,
-        )
+        deny("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", {"field": "branch_id", "id": branch.id})
     if not branch_open_now(db, now, holidays, branch.id):
-        _deny(db, now, branch.id, "BRANCH_NOT_OPEN", "The branch is not open now", {"branch_id": branch.id}, card=card)
-    ban = db.scalar(
-        sa.select(AccessBan)
-        .where(
-            AccessBan.member_id == member.id,
-            AccessBan.lifted_at.is_(None),
-            AccessBan.starts_on <= today,
-            AccessBan.ends_on >= today,
-        )
-        .order_by(AccessBan.ends_on.desc(), AccessBan.id.desc())
-        .limit(1)
-    )
+        deny("BRANCH_NOT_OPEN", "The branch is not open now", {"branch_id": branch.id})
+    ban = ban_in_force(db, member.id, today)
     if ban is not None:
-        _deny(
-            db,
-            now,
-            branch.id,
-            "ACCESS_BANNED",
-            "The member is banned from entering",
-            {"ends_on": ban.ends_on.isoformat()},
-            card=card,
-        )
+        deny("ACCESS_BANNED", "The member is banned from entering", {"ends_on": ban.ends_on.isoformat()})
     if member.membership_type == "guest" and not settings_of(db, branch.id)["guest_entry"]:
-        _deny(db, now, branch.id, "GUEST_ENTRY_NOT_ALLOWED", "Guests may not enter this branch", card=card)
+        deny("GUEST_ENTRY_NOT_ALLOWED", "Guests may not enter this branch")
     inside = open_visit_of_member(db, member.id)
     if inside is not None:
-        _deny(
-            db,
-            now,
-            branch.id,
-            "ALREADY_INSIDE",
-            "The member is already inside",
-            {"branch_id": inside.branch_id},
-            card=card,
-        )
+        deny("ALREADY_INSIDE", "The member is already inside", {"branch_id": inside.branch_id})
     _check_capacity(db, now, branch, card=card)
     visit = Visit(branch_id=branch.id, member_id=member.id, card_id=card.id, entered_at=now)
     db.add(visit)
@@ -216,46 +197,18 @@ def _enter_pass(
     db: Session, now: datetime.datetime, holidays: Container[datetime.date], branch: Branch, day_pass: DayPass
 ) -> Visit:
     """LIB-ACC-19."""
+
+    def deny(code: str, message: str, details: dict[str, Any] | None = None) -> NoReturn:
+        _deny(db, now, branch.id, code, message, details, day_pass=day_pass)
+
     if day_pass.branch_id != branch.id:
-        _deny(
-            db,
-            now,
-            branch.id,
-            "WRONG_BRANCH",
-            "The day pass belongs to another branch",
-            {"branch_id": day_pass.branch_id},
-            day_pass=day_pass,
-        )
+        deny("WRONG_BRANCH", "The day pass belongs to another branch", {"branch_id": day_pass.branch_id})
     if day_pass.valid_on != now.date():
-        _deny(
-            db,
-            now,
-            branch.id,
-            "PASS_NOT_VALID_TODAY",
-            "The day pass is not valid today",
-            {"valid_on": day_pass.valid_on.isoformat()},
-            day_pass=day_pass,
-        )
+        deny("PASS_NOT_VALID_TODAY", "The day pass is not valid today", {"valid_on": day_pass.valid_on.isoformat()})
     if day_pass.status != "unused":
-        _deny(
-            db,
-            now,
-            branch.id,
-            "PASS_NOT_USABLE",
-            "The day pass cannot be used",
-            {"status": day_pass.status},
-            day_pass=day_pass,
-        )
+        deny("PASS_NOT_USABLE", "The day pass cannot be used", {"status": day_pass.status})
     if not branch_open_now(db, now, holidays, branch.id):
-        _deny(
-            db,
-            now,
-            branch.id,
-            "BRANCH_NOT_OPEN",
-            "The branch is not open now",
-            {"branch_id": branch.id},
-            day_pass=day_pass,
-        )
+        deny("BRANCH_NOT_OPEN", "The branch is not open now", {"branch_id": branch.id})
     _check_capacity(db, now, branch, day_pass=day_pass)
     day_pass.status = "used"
     visit = Visit(branch_id=branch.id, day_pass_id=day_pass.id, entered_at=now)
@@ -309,15 +262,6 @@ def close_after_hours(db: Session, now: datetime.datetime, holidays: Container[d
         closed += 1
     db.flush()
     return closed
-
-
-def expire_passes(db: Session, today: datetime.date) -> int:
-    """LIB-ACC-24: ``unused`` passes with ``valid_on`` before today become ``cancelled``."""
-    passes = db.scalars(sa.select(DayPass).where(DayPass.status == "unused", DayPass.valid_on < today)).all()
-    for day_pass in passes:
-        day_pass.status = "cancelled"
-    db.flush()
-    return len(passes)
 
 
 def process(db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date]) -> ProcessOut:
