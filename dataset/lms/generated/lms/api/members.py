@@ -7,27 +7,22 @@ from typing import Annotated
 import sqlalchemy as sa
 from fastapi import APIRouter, Path, Query, Request
 
-from lms.auth.deps import CurrentPrincipal, Principal, StaffOnly
-from lms.core.clock import local_now, today
+from lms.access import usage as access_usage
+from lms.api.common import now_of, own_or_staff_guard, today_of
+from lms.auth.deps import CurrentPrincipal, StaffOnly
 from lms.core.db import SessionDep
-from lms.core.errors import Forbidden, NotFound
+from lms.core.errors import NotFound
 from lms.core.pagination import Page, PageDep, paginate, paginate_sequence
 from lms.core.text import normalize
+from lms.courses.usage import member_summary as course_summary
+from lms.digital.usage import member_summary as digital_summary
+from lms.donations.usage import member_summary as donation_summary
+from lms.equipment.usage import member_summary as equipment_summary
+from lms.events.usage import member_summary as event_summary
 from lms.fines.schemas import balance_out
+from lms.ill.usage import member_summary as ill_summary
 from lms.members import service
 from lms.members.models import Member
-from lms.digital.usage import member_summary as digital_summary
-from lms.equipment.usage import member_summary as equipment_summary
-from lms.courses.usage import member_summary as course_summary
-from lms.donations.usage import member_summary as donation_summary
-from lms.events.usage import member_summary as event_summary
-from lms.ill.usage import member_summary as ill_summary
-from lms.messaging.usage import member_summary as message_summary
-from lms.programs.usage import member_summary as program_summary
-from lms.rooms.usage import member_summary as room_summary
-from lms.suggestions.usage import member_summary as suggestion_summary
-from lms.access import usage as access_usage
-from lms.printing import usage as printing_usage
 from lms.members.schemas import (
     BorrowingOut,
     MemberCreateIn,
@@ -39,25 +34,22 @@ from lms.members.schemas import (
     MemberSummaryOut,
     member_out,
 )
+from lms.messaging.usage import member_summary as message_summary
+from lms.printing import usage as printing_usage
+from lms.programs.usage import member_summary as program_summary
+from lms.rooms.usage import member_summary as room_summary
+from lms.suggestions.usage import member_summary as suggestion_summary
 
 router = APIRouter(prefix="/members", tags=["members"])
 
 MemberId = Annotated[int, Path(ge=1)]
 
-
-def _today(request: Request):  # noqa: ANN202
-    return today(request.app.state.settings.clock)
-
-
-def _own_or_staff(principal: Principal, member: Member) -> None:
-    """LIB-AUTH-25: a member may only address their own record."""
-    if principal.user.role == "member" and principal.user.member_id != member.id:
-        raise Forbidden("Only your own member record can be accessed")
+_own_or_staff = own_or_staff_guard("Only your own member record can be accessed")  # LIB-AUTH-25
 
 
 @router.post("", response_model=MemberOut, status_code=201)
 def register_member(body: MemberCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> MemberOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     member = service.register_member(db, now, staff.user, **body.model_dump())
     return member_out(member, now.date())
 
@@ -74,7 +66,7 @@ def list_members(
     home_branch_id: Annotated[int | None, Query()] = None,
     membership_valid: Annotated[bool | None, Query()] = None,
 ) -> Page[MemberOut]:
-    day = _today(request)
+    day = today_of(request)
     stmt = sa.select(Member).order_by(Member.id)
     if membership_type is not None:
         stmt = stmt.where(Member.membership_type == membership_type)
@@ -108,8 +100,8 @@ def get_own_member(request: Request, db: SessionDep, principal: CurrentPrincipal
     if member is None:
         raise NotFound("The authenticated user has no member record", details={"resource": "member"})
     card = access_usage.active_card(db, member.id)  # LIB-ACC-48
-    base = member_out(member, _today(request))
-    free_pages_left = printing_usage.current_free_pages_left(db, local_now(request.app.state.settings.clock), member)
+    base = member_out(member, today_of(request))
+    free_pages_left = printing_usage.current_free_pages_left(db, now_of(request), member)
     return MemberMeOut(
         **base.model_dump(),
         card_no=card.card_no if card is not None else None,  # LIB-ACC-48
@@ -120,15 +112,15 @@ def get_own_member(request: Request, db: SessionDep, principal: CurrentPrincipal
 @router.get("/{member_id}", response_model=MemberOut)
 def get_member(member_id: MemberId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> MemberOut:
     member = service.get_member_or_404(db, member_id)
-    _own_or_staff(principal, member)
-    return member_out(member, _today(request))
+    _own_or_staff(principal, member.id)
+    return member_out(member, today_of(request))
 
 
 @router.patch("/{member_id}", response_model=MemberOut)
 def update_member(
     member_id: MemberId, body: MemberPatchIn, request: Request, db: SessionDep, staff: StaffOnly
 ) -> MemberOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     member = service.get_member_or_404(db, member_id)
     fields = {name: getattr(body, name) for name in body.model_fields_set}
     return member_out(service.update_member(db, now, staff.user, member, fields), now.date())
@@ -136,7 +128,7 @@ def update_member(
 
 @router.post("/{member_id}/renew-membership", response_model=MemberOut)
 def renew_membership(member_id: MemberId, request: Request, db: SessionDep, staff: StaffOnly) -> MemberOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     member = service.get_member_or_404(db, member_id)
     return member_out(service.renew_membership(db, now, staff.user, member), now.date())
 
@@ -144,24 +136,24 @@ def renew_membership(member_id: MemberId, request: Request, db: SessionDep, staf
 @router.post("/{member_id}/deactivate", response_model=MemberOut)
 def deactivate_member(member_id: MemberId, request: Request, db: SessionDep, staff: StaffOnly) -> MemberOut:
     settings = request.app.state.settings
-    now = local_now(settings.clock)
+    now = now_of(request)
     member = service.get_member_or_404(db, member_id)
     return member_out(service.deactivate_member(db, now, staff.user, settings.holidays, member), now.date())
 
 
 @router.post("/{member_id}/activate", response_model=MemberOut)
 def activate_member(member_id: MemberId, request: Request, db: SessionDep, staff: StaffOnly) -> MemberOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     member = service.get_member_or_404(db, member_id)
     return member_out(service.activate_member(db, now, staff.user, member), now.date())
 
 
 @router.get("/{member_id}/summary", response_model=MemberSummaryOut)
 def member_summary(member_id: MemberId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> MemberSummaryOut:
-    day = _today(request)
+    day = today_of(request)
     member = service.get_member_or_404(db, member_id)
-    _own_or_staff(principal, member)
-    now = local_now(request.app.state.settings.clock)
+    _own_or_staff(principal, member.id)
+    now = now_of(request)
     activity = service.member_activity(db, member, now, request.app.state.settings.holidays)
     reasons = service.borrowing_blockers(member, activity, day)
     return MemberSummaryOut(
