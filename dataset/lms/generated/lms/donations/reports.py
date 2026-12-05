@@ -10,9 +10,9 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.branches.models import Branch
-from lms.core.clock import LOCAL_TZ
 from lms.core.money import ZERO, format_amount
 from lms.donations import usage
+from lms.donations.dates import day_start
 from lms.donations.models import Donation, DonationItem, Donor, Receiving
 from lms.donations.rules import level_of
 from lms.donations.schemas import (
@@ -25,12 +25,13 @@ from lms.donations.schemas import (
 
 def donation_report(db: Session, first: datetime.date, last: datetime.date) -> list[DonationReportOut]:
     """LIB-DON-43: one row per branch with a donation offered in the range, ordered by branch code."""
-    start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
-    end = datetime.datetime.combine(last + datetime.timedelta(days=1), datetime.time.min, LOCAL_TZ)
     rows = db.execute(
         sa.select(Donation.id, Donation.branch_id, Branch.code)
         .join(Branch, Branch.id == Donation.branch_id)
-        .where(Donation.offered_at >= start, Donation.offered_at < end)
+        .where(
+            Donation.offered_at >= day_start(first),
+            Donation.offered_at < day_start(last + datetime.timedelta(days=1)),
+        )
     ).all()
     codes = {branch_id: code for _, branch_id, code in rows}
     branch_of = {donation_id: branch_id for donation_id, branch_id, _ in rows}
@@ -40,7 +41,7 @@ def donation_report(db: Session, first: datetime.date, last: datetime.date) -> l
     received: dict[int, int] = defaultdict(int)
     value: dict[int, Decimal] = defaultdict(lambda: ZERO)
     declined: dict[int, dict[str, int]] = defaultdict(lambda: dict.fromkeys(DECLINE_REASONS, 0))
-    for donation_id, branch_id in branch_of.items():
+    for branch_id in branch_of.values():
         donations[branch_id] += 1
     ids = list(branch_of)
     for item in db.scalars(sa.select(DonationItem).where(DonationItem.donation_id.in_(ids))):

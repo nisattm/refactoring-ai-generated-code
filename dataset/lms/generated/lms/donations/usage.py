@@ -14,11 +14,9 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.core.money import ZERO, format_amount
-from lms.donations.models import OPEN_STATUSES, Donation, DonationItem, Donor, Receiving
+from lms.donations.models import OPEN_STATUSES, PENDING_RECEIVE_STATUSES, Donation, DonationItem, Donor, Receiving
 from lms.donations.rules import level_of
 from lms.donations.summary import DonationSummaryOut
-
-PENDING_RECEIVE_STATUSES = ("accepted", "partially_received")
 
 
 # --- values and levels ----------------------------------------------------------------------

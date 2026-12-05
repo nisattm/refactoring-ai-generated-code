@@ -16,7 +16,7 @@ from lms.core.errors import Conflict, NotFound, ValidationFailed
 from lms.core.money import format_amount
 from lms.core.text import normalize
 from lms.notifications.service import notify_program
-from lms.programs.models import Participation, Program, ProgramBook
+from lms.programs.models import COUNTED_STATUSES, Participation, Program, ProgramBook
 from lms.programs.rules import MAX_DAYS, MIN_DAYS
 from lms.programs.schemas import ProgramOut, program_out
 
@@ -39,14 +39,19 @@ def _status_error(program: Program) -> Conflict:
 # --- figures ------------------------------------------------------------------------------------
 
 
-def counts(db: Session, program_id: int) -> tuple[int, int]:
-    """``(participants, completed)``: ``active`` and ``completed`` participations, and the completed ones."""
+def status_counts(db: Session, program_id: int) -> dict[str, int]:
+    """Number of ``active`` and ``completed`` participations of a program, by status."""
     rows = db.execute(
         sa.select(Participation.status, sa.func.count())
-        .where(Participation.program_id == program_id, Participation.status.in_(("active", "completed")))
+        .where(Participation.program_id == program_id, Participation.status.in_(COUNTED_STATUSES))
         .group_by(Participation.status)
     ).all()
-    by_status = {status: n for status, n in rows}
+    return {status: n for status, n in rows}
+
+
+def counts(db: Session, program_id: int) -> tuple[int, int]:
+    """``(participants, completed)``: ``active`` and ``completed`` participations, and the completed ones."""
+    by_status = status_counts(db, program_id)
     completed = by_status.get("completed", 0)
     return by_status.get("active", 0) + completed, completed
 
@@ -80,11 +85,16 @@ def check_branch(db: Session, branch_id: int | None) -> Branch | None:
     return branch
 
 
-def check_name_free(db: Session, name: str, *, except_id: int | None = None) -> None:
+def _name_taken(db: Session, name: str, *, except_id: int | None = None) -> bool:
+    """LIB-COM-30: the normalized name is unique among programs that are not ``cancelled``."""
     stmt = sa.select(Program.id).where(Program.name_key == normalize(name), Program.status != "cancelled")
     if except_id is not None:
         stmt = stmt.where(Program.id != except_id)
-    if db.scalar(stmt.limit(1)) is not None:
+    return db.scalar(stmt.limit(1)) is not None
+
+
+def check_name_free(db: Session, name: str, *, except_id: int | None = None) -> None:
+    if _name_taken(db, name, except_id=except_id):
         raise Conflict("A program with this name exists", code="CONFLICT", details={"field": "name"})
 
 
@@ -292,9 +302,7 @@ def set_books(
 def _copy_name(db: Session, name: str) -> str:
     candidate = f"{name} (copy)"
     n = 1
-    while db.scalar(
-        sa.select(Program.id).where(Program.name_key == normalize(candidate), Program.status != "cancelled").limit(1)
-    ):
+    while _name_taken(db, candidate):
         n += 1
         candidate = f"{name} (copy {n})"
     return candidate
