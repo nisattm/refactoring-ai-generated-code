@@ -1,0 +1,26 @@
+{
+  "label": "sm02-modules-m27-a1",
+  "code_sha": "2e7dff26c37bf7a8e56f46b2eed5e90e1a10af73",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 33.9
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 98.8
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 21.0
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}
