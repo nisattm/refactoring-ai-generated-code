@@ -100,7 +100,7 @@ def _require_supplier(db: Session, supplier_id: int | None) -> Supplier | None:
     return supplier
 
 
-def _check_supplier_active(supplier: Supplier | None) -> None:
+def check_supplier_active(supplier: Supplier | None) -> None:
     if supplier is not None and not supplier.is_active:
         raise Conflict(
             f"Supplier {supplier.id} is inactive",
@@ -172,12 +172,8 @@ def create_job(
 
     if copy.status not in SENDABLE_COPY_STATUSES:
         raise invalid_status(copy, "a repair job")
-    job_id = usage.open_job_id(db, copy.id)
-    if job_id is not None:
-        raise Conflict(
-            f"Copy {copy.id} has an open repair job", code="COPY_HAS_REPAIR_JOB", details={"job_id": job_id}
-        )
-    _check_supplier_active(supplier)
+    usage.require_no_open_job(db, copy.id)
+    check_supplier_active(supplier)
     assert copy.current_branch_id is not None
     branch = db.get(Branch, copy.current_branch_id)
     assert branch is not None
@@ -218,7 +214,7 @@ def update_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob,
     supplier = _require_supplier(db, supplier_id)
     if job.status != "requested":
         raise invalid_job_status(job, "change")
-    _check_supplier_active(supplier)
+    check_supplier_active(supplier)
 
     values = dict(fields)
     old = {k: getattr(job, k) for k in values}
@@ -246,8 +242,7 @@ def approve_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob
             code="NO_PRESERVATION_BUDGET",
             details={"branch_id": job.branch_id, "year": year},
         )
-    committed, spent = usage.budget_totals(db, job.branch_id, year)
-    available = budget.amount - committed - spent
+    _, _, available = usage.budget_position(db, budget)
     limit = available + (budget.amount * rules.URGENT_MARGIN if job.priority == "urgent" else 0)
     if job.estimated_cost > limit:
         raise Conflict(
@@ -423,5 +418,4 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
         },
     )
     return len(overdue), len(newly), len(stale)
-
 

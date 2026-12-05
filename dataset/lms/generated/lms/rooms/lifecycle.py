@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from lms.audit.service import record
 from lms.notifications.service import notify_room
 from lms.rooms.models import Room, RoomBooking
-from lms.rooms.queries import involving, is_due_no_show, room_of
+from lms.rooms.queries import BOOKING_ORDER, involving, is_due_no_show, room_of
 from lms.rooms.rules import SYSTEM_CANCEL_REASONS
 from lms.rooms.schemas import format_time
 
@@ -80,7 +80,7 @@ def _booked_bookings(db: Session, *conditions: sa.ColumnElement[bool]) -> list[R
     stmt = (
         sa.select(RoomBooking)
         .where(RoomBooking.status == "booked", *conditions)
-        .order_by(RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
+        .order_by(*BOOKING_ORDER)
     )
     return list(db.scalars(stmt))
 

@@ -11,7 +11,6 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.audit.service import record
-from lms.catalog.models import Copy
 from lms.core.clock import LOCAL_TZ
 from lms.core.money import ZERO, format_amount
 from lms.courses import accrual
@@ -22,6 +21,7 @@ from lms.courses.models import (
     ReadingListItem,
     ReserveLoan,
 )
+from lms.courses.queries import count_enrolled, count_reserved
 from lms.courses.rules import LATE_GRACE_MINUTES
 from lms.courses.schemas import CourseReportOut, CourseReservesSummaryOut
 from lms.fines.models import Fee
@@ -122,23 +122,10 @@ def report_courses(
 
 
 def report_out(db: Session, course: Course, first: datetime.date, last: datetime.date) -> CourseReportOut:
-    enrolled = db.scalar(
-        sa.select(sa.func.count()).select_from(Enrollment).where(
-            Enrollment.course_id == course.id, Enrollment.status == "enrolled"
-        )
-    )
     items = db.scalars(
         sa.select(ReadingListItem).where(ReadingListItem.course_id == course.id, ReadingListItem.status != "removed")
     ).all()
-    unfilled = 0
-    for item in items:
-        reserved = db.scalar(
-            sa.select(sa.func.count()).select_from(Copy).where(
-                Copy.reserve_item_id == item.id, Copy.status == "on_reserve"
-            )
-        )
-        if (reserved or 0) < item.copies_wanted:
-            unfilled += 1
+    unfilled = sum(1 for item in items if count_reserved(db, item.id) < item.copies_wanted)
     start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
     end = datetime.datetime.combine(last + datetime.timedelta(days=1), datetime.time.min, LOCAL_TZ)
     loans = db.scalars(
@@ -161,7 +148,7 @@ def report_out(db: Session, course: Course, first: datetime.date, last: datetime
         title=course.title,
         term=course.term,
         status=course.status,
-        enrolled=enrolled or 0,
+        enrolled=count_enrolled(db, course.id),
         items=len(items),
         items_unfilled=unfilled,
         loans=len(loans),
