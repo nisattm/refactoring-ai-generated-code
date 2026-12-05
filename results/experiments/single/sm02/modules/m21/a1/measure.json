@@ -1,0 +1,26 @@
+{
+  "label": "sm02-modules-m21-a1",
+  "code_sha": "c59dac92aecb915c6447dd0b7a990049b314dd11",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 33.4
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 176.0
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 22.1
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}
