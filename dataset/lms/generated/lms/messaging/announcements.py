@@ -70,6 +70,25 @@ def _iso(value: Any) -> Any:
     return format_datetime(value) if isinstance(value, datetime.datetime) else value
 
 
+def _audit(
+    db: Session,
+    now: datetime.datetime,
+    actor: User,
+    event: str,
+    announcement: Announcement,
+    details: dict[str, Any],
+) -> None:
+    record(
+        db,
+        at=now,
+        event=event,
+        actor_user_id=actor.id,
+        entity_type="announcement",
+        entity_id=announcement.id,
+        details=details,
+    )
+
+
 # --- create and change --------------------------------------------------------------------------
 
 
@@ -81,14 +100,13 @@ def create_announcement(db: Session, now: datetime.datetime, actor: User, data: 
     announcement = Announcement(**{**data, "publish_at": publish_at}, status="draft", created_at=now)
     db.add(announcement)
     db.flush()
-    record(
+    _audit(
         db,
-        at=now,
-        event="announcement_created",
-        actor_user_id=actor.id,
-        entity_type="announcement",
-        entity_id=announcement.id,
-        details={
+        now,
+        actor,
+        "announcement_created",
+        announcement,
+        {
             "title": announcement.title,
             "branch_id": announcement.branch_id,
             "audience": list(announcement.audience),
@@ -125,14 +143,13 @@ def update_announcement(
     if announcement.status == "published" and ("title" in diff or "body" in diff):
         db.execute(sa.delete(ReadMark).where(ReadMark.announcement_id == announcement.id))
     if diff:
-        record(
+        _audit(
             db,
-            at=now,
-            event="announcement_updated",
-            actor_user_id=actor.id,
-            entity_type="announcement",
-            entity_id=announcement.id,
-            details={name: {"old": _iso(c["old"]), "new": _iso(c["new"])} for name, c in diff.items()},
+            now,
+            actor,
+            "announcement_updated",
+            announcement,
+            {name: {"old": _iso(c["old"]), "new": _iso(c["new"])} for name, c in diff.items()},
         )
     return announcement
 
@@ -146,6 +163,25 @@ def notify_audience(db: Session, now: datetime.datetime, announcement: Announcem
         notify_announcement(db, now, member.id, announcement.title, announcement_id=announcement.id)
 
 
+def _check_pin_limit(db: Session, now: datetime.datetime, announcement: Announcement) -> None:
+    """LIB-MSG-04: at most ``PIN_LIMIT`` pinned announcements per branch (or for all branches)."""
+    pinned = db.scalar(
+        sa.select(sa.func.count())
+        .select_from(Announcement)
+        .where(
+            Announcement.id != announcement.id,
+            Announcement.status == "published",
+            Announcement.pinned.is_(True),
+            usage.not_expired(now),
+            Announcement.branch_id.is_(None)
+            if announcement.branch_id is None
+            else Announcement.branch_id == announcement.branch_id,
+        )
+    )
+    if (pinned or 0) >= PIN_LIMIT:
+        raise Conflict("Too many pinned announcements", code="PIN_LIMIT_REACHED", details={"limit": PIN_LIMIT})
+
+
 def publish(db: Session, now: datetime.datetime, actor: User, announcement: Announcement) -> Announcement:
     """LIB-MSG-03 and LIB-MSG-04."""
     if announcement.status != "draft":
@@ -157,37 +193,18 @@ def publish(db: Session, now: datetime.datetime, actor: User, announcement: Anno
             details={"expires_at": format_datetime(announcement.expires_at)},
         )
     if announcement.pinned:
-        pinned = db.scalar(
-            sa.select(sa.func.count())
-            .select_from(Announcement)
-            .where(
-                Announcement.id != announcement.id,
-                Announcement.status == "published",
-                Announcement.pinned.is_(True),
-                sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
-                Announcement.branch_id.is_(None)
-                if announcement.branch_id is None
-                else Announcement.branch_id == announcement.branch_id,
-            )
-        )
-        if (pinned or 0) >= PIN_LIMIT:
-            raise Conflict(
-                "Too many pinned announcements",
-                code="PIN_LIMIT_REACHED",
-                details={"limit": PIN_LIMIT},
-            )
+        _check_pin_limit(db, now, announcement)
     announcement.status = "published"
     released = announcement.publish_at <= now
     if released:
         announcement.published_at = now
-    record(
+    _audit(
         db,
-        at=now,
-        event="announcement_published",
-        actor_user_id=actor.id,
-        entity_type="announcement",
-        entity_id=announcement.id,
-        details={"publish_at": format_datetime(announcement.publish_at), "scheduled": not released},
+        now,
+        actor,
+        "announcement_published",
+        announcement,
+        {"publish_at": format_datetime(announcement.publish_at), "scheduled": not released},
     )
     if released and announcement.priority == "important":
         notify_audience(db, now, announcement)
@@ -200,15 +217,7 @@ def withdraw(db: Session, now: datetime.datetime, actor: User, announcement: Ann
         raise _status_error(announcement)
     announcement.status = "withdrawn"
     announcement.withdrawn_at = now
-    record(
-        db,
-        at=now,
-        event="announcement_withdrawn",
-        actor_user_id=actor.id,
-        entity_type="announcement",
-        entity_id=announcement.id,
-        details={},
-    )
+    _audit(db, now, actor, "announcement_withdrawn", announcement, {})
     return announcement
 
 
@@ -249,11 +258,7 @@ def list_stmt(
         stmt = stmt.where(Announcement.status == status)
     if branch_id is not None:
         stmt = stmt.where(Announcement.branch_id == branch_id)
-    is_live = sa.and_(
-        Announcement.status == "published",
-        Announcement.publish_at <= now,
-        sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
-    )
+    is_live = usage.live_condition(now)
     if live is not None:
         stmt = stmt.where(is_live if live else sa.not_(is_live))
     if scheduled is not None:

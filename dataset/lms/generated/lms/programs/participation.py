@@ -17,7 +17,7 @@ from lms.events.rules import EVENT_RULES
 from lms.fines import service as fines
 from lms.members.models import Member
 from lms.programs import ranking
-from lms.programs.models import Participation, Program
+from lms.programs.models import COUNTED_STATUSES, Participation, Program
 from lms.programs.programs import counts
 from lms.programs.rules import DEBT_BLOCK, PROGRAM_LIMIT
 from lms.programs.schemas import (
@@ -69,7 +69,7 @@ def join(
             details={"audience": program.audience},
         )
     existing = find(db, program.id, member.id)
-    if existing is not None and existing.status in ("active", "completed"):
+    if existing is not None and existing.status in COUNTED_STATUSES:
         raise Conflict("The member already joined", code="ALREADY_JOINED", details={"participation_id": existing.id})
     participants, _ = counts(db, program.id)
     if program.max_participants is not None and participants >= program.max_participants:

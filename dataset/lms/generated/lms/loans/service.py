@@ -9,6 +9,7 @@ from decimal import Decimal
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
+from lms.access.models import Card
 from lms.access.usage import find_card
 from lms.audit.service import record
 from lms.auth.models import User
@@ -47,6 +48,32 @@ def due_date_after(start: datetime.date, loan_period_days: int, holidays: Contai
     return next_working_day(start + datetime.timedelta(days=loan_period_days), holidays)
 
 
+def _require_open(loan: Loan) -> None:
+    if loan.status != "open":
+        raise Conflict("The loan is not open", code="LOAN_NOT_OPEN", details={"status": loan.status})
+
+
+def _copy_of(db: Session, loan: Loan) -> Copy:
+    copy = db.get(Copy, loan.copy_id)
+    assert copy is not None
+    return copy
+
+
+def _charge_late_fee(db: Session, now: datetime.datetime, actor: User, loan: Loan) -> None:
+    """Create the late fee for ``loan.late_days``, if there are any."""
+    assert loan.late_days is not None
+    if loan.late_days > 0:
+        create_fee(
+            db,
+            now,
+            actor,
+            member_id=loan.member_id,
+            loan_id=loan.id,
+            kind="late_fee",
+            amount=late_fee_amount(loan.late_days, loan.daily_fee),
+        )
+
+
 # --- lending -------------------------------------------------------------------
 
 
@@ -63,6 +90,41 @@ def _find_copy(db: Session, copy_id: int | None, barcode: str | None) -> Copy:
     return copy
 
 
+def _find_card_by_number(db: Session, card_no: str) -> Card:
+    card = find_card(db, card_no)
+    if card is None:
+        raise NotFound(f"No card has number {card_no}", details={"field": "card_no", "value": card_no})
+    return card
+
+
+def _check_member_may_borrow(
+    db: Session, now: datetime.datetime, holidays: Container[datetime.date], member: Member
+) -> None:
+    activity = members.member_activity(db, member, now, holidays)
+    reasons = members.borrowing_blockers(member, activity, now.date())
+    if not reasons:
+        return
+    details: dict[str, object] = {}
+    if reasons[0] == "MEMBER_BLOCKED_BY_DEBT":
+        details["total_debt"] = format_amount(activity.outstanding_fees + activity.accrued_late_fees)
+    raise Conflict(f"The member cannot borrow: {reasons[0]}", code=reasons[0], details=details)
+
+
+def _check_copy_lendable(
+    db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date], copy: Copy, member: Member
+) -> None:
+    reservations.expire_stale_hold(db, now, copy, holidays, actor.id)  # LIB-RES-11
+    if copy.status == "on_hold":
+        if not reservations.hold_belongs_to_member(db, now, copy, member):
+            raise Conflict("The copy is held for a reservation", code="COPY_ON_HOLD", details={"status": copy.status})
+    elif copy.status != "available":
+        raise Conflict(
+            f"The copy has status {copy.status}", code="COPY_NOT_AVAILABLE", details={"status": copy.status}
+        )
+    if copy.condition == "fragile":  # LIB-PRE-06
+        raise Conflict("The copy is fragile", code="COPY_FRAGILE", details={"condition": copy.condition})
+
+
 def lend(
     db: Session,
     now: datetime.datetime,
@@ -77,9 +139,7 @@ def lend(
     """LIB-LOAN-01, LIB-LOAN-03 to LIB-LOAN-06, LIB-ACC-35."""
     card = None
     if card_no is not None:
-        card = find_card(db, card_no)
-        if card is None:
-            raise NotFound(f"No card has number {card_no}", details={"field": "card_no", "value": card_no})
+        card = _find_card_by_number(db, card_no)
         member_id = card.member_id
     assert member_id is not None
     member = db.get(Member, member_id)
@@ -90,24 +150,8 @@ def lend(
         raise Conflict("The card is not active", code="CARD_NOT_ACTIVE", details={"status": card.status})
 
     today = now.date()
-    activity = members.member_activity(db, member, now, holidays)
-    reasons = members.borrowing_blockers(member, activity, today)
-    if reasons:
-        details: dict[str, object] = {}
-        if reasons[0] == "MEMBER_BLOCKED_BY_DEBT":
-            details["total_debt"] = format_amount(activity.outstanding_fees + activity.accrued_late_fees)
-        raise Conflict(f"The member cannot borrow: {reasons[0]}", code=reasons[0], details=details)
-
-    reservations.expire_stale_hold(db, now, copy, holidays, actor.id)  # LIB-RES-11
-    if copy.status == "on_hold":
-        if not reservations.hold_belongs_to_member(db, now, copy, member):
-            raise Conflict("The copy is held for a reservation", code="COPY_ON_HOLD", details={"status": copy.status})
-    elif copy.status != "available":
-        raise Conflict(
-            f"The copy has status {copy.status}", code="COPY_NOT_AVAILABLE", details={"status": copy.status}
-        )
-    if copy.condition == "fragile":  # LIB-PRE-06
-        raise Conflict("The copy is fragile", code="COPY_FRAGILE", details={"condition": copy.condition})
+    _check_member_may_borrow(db, now, holidays, member)
+    _check_copy_lendable(db, now, actor, holidays, copy, member)
     assert copy.current_branch_id is not None
 
     terms = MEMBERSHIP_TYPES[member.membership_type]
@@ -156,10 +200,9 @@ def renew(
     """LIB-LOAN-07, LIB-LOAN-08."""
     today = now.date()
     member = db.get(Member, loan.member_id)
-    copy = db.get(Copy, loan.copy_id)
-    assert member is not None and copy is not None
-    if loan.status != "open":
-        raise Conflict("The loan is not open", code="LOAN_NOT_OPEN", details={"status": loan.status})
+    copy = _copy_of(db, loan)
+    assert member is not None
+    _require_open(loan)
     if member.status == "passive":
         raise Conflict("The member is passive", code="MEMBER_PASSIVE")
     if today > member.valid_until:
@@ -212,8 +255,7 @@ def return_loan(
     branch = db.get(Branch, branch_id)
     if branch is None:
         raise reference_not_found("branch_id", branch_id)
-    if loan.status != "open":
-        raise Conflict("The loan is not open", code="LOAN_NOT_OPEN", details={"status": loan.status})
+    _require_open(loan)
     if not branch.is_active:
         raise Conflict(
             f"Branch {branch.code} is inactive", code="BRANCH_INACTIVE", details={"field": "branch_id", "id": branch_id}
@@ -224,8 +266,7 @@ def return_loan(
             code="BRANCH_CLOSED_TODAY",
             details={"field": "branch_id", "id": branch_id},
         )
-    copy = db.get(Copy, loan.copy_id)
-    assert copy is not None
+    copy = _copy_of(db, loan)
     if damage_fee is not None and damage_fee > copy.price:
         raise Conflict(
             "The damage fee exceeds the price of the copy",
@@ -256,11 +297,7 @@ def return_loan(
         },
     )
     notify_loan(db, now, "loan_returned", loan)
-    if loan.late_days > 0:
-        create_fee(
-            db, now, actor, member_id=loan.member_id, loan_id=loan.id, kind="late_fee",
-            amount=late_fee_amount(loan.late_days, loan.daily_fee),
-        )
+    _charge_late_fee(db, now, actor, loan)
     copy.current_branch_id = branch_id
     program_entries.on_loan_returned(db, now, actor, loan)  # LIB-RDP-16
     if condition == "damaged":
@@ -276,13 +313,10 @@ def report_lost(
     db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date], loan: Loan
 ) -> Loan:
     """LIB-LOAN-13, LIB-FEE-04."""
-    if loan.status != "open":
-        raise Conflict("The loan is not open", code="LOAN_NOT_OPEN", details={"status": loan.status})
-    copy = db.get(Copy, loan.copy_id)
-    assert copy is not None
-    today = now.date()
+    _require_open(loan)
+    copy = _copy_of(db, loan)
     loan.status = "lost"
-    loan.late_days = late_days_between(loan.due_date, today, holidays)
+    loan.late_days = late_days_between(loan.due_date, now.date(), holidays)
     set_status(copy, "lost")
     copy.current_branch_id = None
     record(
@@ -295,11 +329,7 @@ def report_lost(
         details={"member_id": loan.member_id, "copy_id": loan.copy_id, "late_days": loan.late_days},
     )
     notify_loan(db, now, "loan_lost", loan)
-    if loan.late_days > 0:
-        create_fee(
-            db, now, actor, member_id=loan.member_id, loan_id=loan.id, kind="late_fee",
-            amount=late_fee_amount(loan.late_days, loan.daily_fee),
-        )
+    _charge_late_fee(db, now, actor, loan)
     create_fee(db, now, actor, member_id=loan.member_id, loan_id=loan.id, kind="lost_book", amount=copy.price)
     create_fee(
         db, now, actor, member_id=loan.member_id, loan_id=loan.id, kind="lost_processing", amount=LOST_PROCESSING_FEE
