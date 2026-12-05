@@ -12,7 +12,7 @@ from lms.core.money import ZERO, Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime
 from lms.programs.models import Entry, Participation, Program
-from lms.programs.rules import MAX_REWARD
+from lms.programs.rules import MAX_FEATURED, MAX_REWARD
 from lms.rooms.schemas import DateValue
 
 Audience = Literal["all", "students", "academics"]
@@ -80,7 +80,7 @@ class ProgramPatchIn(RequestModel):
 
 
 class BooksIn(RequestModel):
-    book_ids: list[StrictInt] = Field(max_length=30)
+    book_ids: list[StrictInt] = Field(max_length=MAX_FEATURED)
 
 
 class CopyIn(RequestModel):

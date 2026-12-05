@@ -22,7 +22,8 @@ from lms.rooms.lifecycle import cancel_booking
 from lms.rooms.models import Room, RoomBooking
 from lms.rooms.schemas import format_time
 from lms.staff import shifts
-from lms.staff.models import BranchHours, Closure, Shift
+from lms.staff.common import branch_inactive_error, minutes_of
+from lms.staff.models import COUNTING_STATUSES, BranchHours, Closure, Shift
 from lms.staff.schedule import (
     DEFAULT_CLOSES,
     DEFAULT_MIN_STAFF,
@@ -53,7 +54,7 @@ def hours_problems(opens_at: datetime.time, closes_at: datetime.time, min_staff:
     problems: list[dict[str, str]] = []
     if opens_at >= closes_at:
         problems.append({"field": "closes_at", "problem": "closes_at must be after opens_at"})
-    elif (closes_at.hour * 60 + closes_at.minute) - (opens_at.hour * 60 + opens_at.minute) < 240:
+    elif minutes_of(closes_at) - minutes_of(opens_at) < 240:
         problems.append({"field": "closes_at", "problem": "the branch must be open at least 4 hours"})
     if not 1 <= min_staff <= 10:
         problems.append({"field": "min_staff", "problem": "min_staff must be between 1 and 10"})
@@ -77,7 +78,7 @@ def set_hours(
         s.id
         for s in db.scalars(
             sa.select(Shift)
-            .where(Shift.branch_id == branch.id, Shift.status.in_(("planned", "completed")), Shift.date > now.date())
+            .where(Shift.branch_id == branch.id, Shift.status.in_(COUNTING_STATUSES),Shift.date > now.date())
             .order_by(Shift.id)
         )
         if s.start_time < opens_at or s.end_time > closes_at
@@ -138,9 +139,7 @@ def add_closure(
 ) -> ClosureCreatedOut:
     """LIB-STF-10, LIB-STF-11."""
     if not branch.is_active:
-        raise Conflict(
-            f"Branch {branch.code} is inactive", code="BRANCH_INACTIVE", details={"field": "branch_id", "id": branch.id}
-        )
+        raise branch_inactive_error(branch, "branch_id")
     if day <= now.date():
         raise ValidationFailed.single("date", "date must be after today")
     if not is_working_day(day, holidays):
