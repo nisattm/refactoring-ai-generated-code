@@ -13,7 +13,7 @@ from lms.auth.models import User
 from lms.core.errors import Conflict, NotFound, reference_not_found
 from lms.core.money import format_amount
 from lms.core.text import normalize
-from lms.ill.models import IllOutgoing, IllPartner, IllRequest
+from lms.ill.models import OPEN_OUTGOING_STATUSES, PARTNER_OPEN_STATUSES, IllOutgoing, IllPartner, IllRequest
 from lms.ill.schemas import PartnerOut, partner_out
 
 
@@ -40,8 +40,16 @@ def require_active(partner: IllPartner) -> None:
         )
 
 
+_MONEY_FIELDS = ("request_fee", "daily_late_fee")
+
+
+def _shown_value(name: str, value: Any) -> Any:
+    """A field value as written to the audit log: amounts as strings with two decimal places."""
+    return format_amount(value) if name in _MONEY_FIELDS else value
+
+
 def _shown(fields: dict[str, Any]) -> dict[str, Any]:
-    return {k: (format_amount(v) if k in ("request_fee", "daily_late_fee") else v) for k, v in fields.items()}
+    return {name: _shown_value(name, value) for name, value in fields.items()}
 
 
 def create_partner(
@@ -99,7 +107,6 @@ def update_partner(
     for name, value in fields.items():
         setattr(partner, name, value)
     if diff:
-        shown = {k: {f: (format_amount(v) if k in ("request_fee", "daily_late_fee") else v) for f, v in d.items()} for k, d in diff.items()}
         record(
             db,
             at=now,
@@ -107,7 +114,10 @@ def update_partner(
             actor_user_id=actor.id,
             entity_type="ill_partner",
             entity_id=partner.id,
-            details=shown,
+            details={
+                name: {side: _shown_value(name, value) for side, value in change.items()}
+                for name, change in diff.items()
+            },
         )
     return partner
 
@@ -116,12 +126,12 @@ def counts(db: Session, partner_id: int) -> tuple[int, int]:
     """``open_incoming`` and ``open_outgoing`` (LIB-ILL-04)."""
     incoming = db.scalar(
         sa.select(sa.func.count()).select_from(IllRequest).where(
-            IllRequest.partner_id == partner_id, IllRequest.status.in_(("sent", "received", "on_loan"))
+            IllRequest.partner_id == partner_id, IllRequest.status.in_(PARTNER_OPEN_STATUSES)
         )
     )
     outgoing = db.scalar(
         sa.select(sa.func.count()).select_from(IllOutgoing).where(
-            IllOutgoing.partner_id == partner_id, IllOutgoing.status.in_(("requested", "shipped"))
+            IllOutgoing.partner_id == partner_id, IllOutgoing.status.in_(OPEN_OUTGOING_STATUSES)
         )
     )
     return incoming or 0, outgoing or 0

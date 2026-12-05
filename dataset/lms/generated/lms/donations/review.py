@@ -13,7 +13,8 @@ from lms.branches.models import Branch
 from lms.catalog.models import Book, Copy
 from lms.core.errors import Conflict, ValidationFailed
 from lms.donations import offers
-from lms.donations.models import Donation, Donor
+from lms.donations.dates import optional_date
+from lms.donations.models import Donation, DonationItem, Donor
 from lms.donations.rules import DUPLICATE_COPIES, EXPECTED_DAYS, TOO_OLD_YEARS
 from lms.donations.schemas import ReviewItemIn, SuggestionOut, SuggestionsOut
 from lms.notifications.service import notify_donation
@@ -56,11 +57,7 @@ def suggestions(db: Session, now: datetime.datetime, donation: Donation) -> Sugg
     return SuggestionsOut(items=result)
 
 
-def review(
-    db: Session, now: datetime.datetime, actor: User, donation: Donation, entries: list[ReviewItemIn]
-) -> Donation:
-    """LIB-DON-16 to LIB-DON-18."""
-    items = {i.id: i for i in offers.items_of(db, donation.id)}
+def _validate_entries(db: Session, items: dict[int, DonationItem], entries: list[ReviewItemIn]) -> None:
     problems: list[dict[str, str]] = []
     seen: set[int] = set()
     for index, entry in enumerate(entries):
@@ -85,8 +82,8 @@ def review(
     if problems:
         raise ValidationFailed(problems)
 
-    if donation.status != "offered":
-        raise offers.invalid_status(donation, "review")
+
+def _check_isbns(db: Session, items: dict[int, DonationItem], entries: list[ReviewItemIn]) -> None:
     for entry in entries:
         item = items[entry.item_id]
         if entry.decision != "accepted" or item.isbn is None:
@@ -99,15 +96,9 @@ def review(
                 code="ISBN_MISMATCH",
                 details={"item_id": item.id},
             )
-    branch = db.get(Branch, donation.branch_id)
-    assert branch is not None
-    if not branch.is_active:
-        raise Conflict(
-            f"Branch {branch.code} is inactive",
-            code="BRANCH_INACTIVE",
-            details={"field": "branch_id", "id": branch.id},
-        )
 
+
+def _apply_decisions(items: dict[int, DonationItem], entries: list[ReviewItemIn]) -> None:
     for entry in entries:
         item = items[entry.item_id]
         item.decision = entry.decision
@@ -118,6 +109,22 @@ def review(
             item.decline_reason = None
         else:
             item.decline_reason = entry.decline_reason
+
+
+def review(
+    db: Session, now: datetime.datetime, actor: User, donation: Donation, entries: list[ReviewItemIn]
+) -> Donation:
+    """LIB-DON-16 to LIB-DON-18."""
+    items = {i.id: i for i in offers.items_of(db, donation.id)}
+    _validate_entries(db, items, entries)
+    if donation.status != "offered":
+        raise offers.invalid_status(donation, "review")
+    _check_isbns(db, items, entries)
+    branch = db.get(Branch, donation.branch_id)
+    assert branch is not None
+    offers.require_active_branch(branch)
+
+    _apply_decisions(items, entries)
     accepted = sum(1 for i in items.values() if i.decision == "accepted")
     declined = len(items) - accepted
     donation.reviewed_at = now
@@ -137,7 +144,7 @@ def review(
             "status": donation.status,
             "accepted": accepted,
             "declined": declined,
-            "expected_by": donation.expected_by.isoformat() if donation.expected_by is not None else None,
+            "expected_by": optional_date(donation.expected_by),
         },
     )
     donor = db.get(Donor, donation.donor_id)
