@@ -24,6 +24,21 @@ def get_ban_or_404(db: Session, ban_id: int) -> AccessBan:
     return ban
 
 
+def ban_in_force(db: Session, member_id: int, day: datetime.date) -> AccessBan | None:
+    """The unlifted ban of the member that covers ``day`` and ends last."""
+    return db.scalar(
+        sa.select(AccessBan)
+        .where(
+            AccessBan.member_id == member_id,
+            AccessBan.lifted_at.is_(None),
+            AccessBan.starts_on <= day,
+            AccessBan.ends_on >= day,
+        )
+        .order_by(AccessBan.ends_on.desc(), AccessBan.id.desc())
+        .limit(1)
+    )
+
+
 def create_ban(
     db: Session,
     now: datetime.datetime,
@@ -81,8 +96,7 @@ def create_ban(
     if start == today:
         visit = open_visit_of_member(db, member.id)
         if visit is not None:
-            visit.left_at = now
-            visit.closed_by = "staff"
+            visit.close(now, "staff")
     return ban
 
 

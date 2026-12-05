@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from fastapi import APIRouter, Path, Query, Request, Response
 
-from lms.auth.deps import AnyUser, CurrentPrincipal, Principal, StaffOnly, require_roles
-from lms.core.clock import local_now
+from lms.api.common import MemberOnly, is_member, now_of, own_member, own_or_staff_guard
+from lms.auth.deps import AnyUser, CurrentPrincipal, Principal, StaffOnly
+from lms.catalog.models import Book
 from lms.core.db import SessionDep
 from lms.core.errors import Forbidden, NotFound, ValidationFailed
 from lms.core.pagination import Page, PageDep, paginate
-from lms.catalog.models import Book
-from lms.members.models import Member
 from lms.members.service import get_member_or_404
 from lms.purchasing.schemas import OrderOut
 from lms.purchasing.service import order_response
@@ -40,34 +38,18 @@ router = APIRouter(tags=["suggestions"])
 SuggestionId = Annotated[int, Path(ge=1)]
 MemberId = Annotated[int, Path(ge=1)]
 
-MemberOnly = Annotated[Principal, Depends(require_roles("member"))]
-
-
-def _now(request: Request) -> datetime.datetime:
-    return local_now(request.app.state.settings.clock)
-
-
-def _is_member(principal: Principal) -> bool:
-    return principal.user.role == "member"
-
-
-def _own_member(db: SessionDep, principal: Principal) -> Member:
-    """The member behind a ``member`` user."""
-    member = db.get(Member, principal.user.member_id) if principal.user.member_id is not None else None
-    if member is None:
-        raise Forbidden("The authenticated user has no member record")
-    return member
+_own_or_staff = own_or_staff_guard("Only your own suggestions can be accessed")  # LIB-AUTH-25
 
 
 def _viewer(principal: Principal, *, hide_member_id: bool = False) -> service.Viewer:
-    if _is_member(principal):
+    if is_member(principal):
         return service.Viewer(member_id=principal.user.member_id, hide_member_id=hide_member_id)
     return service.STAFF
 
 
 def _require_own(principal: Principal, suggestion: Suggestion) -> None:
     """LIB-AUTH-25."""
-    if _is_member(principal) and suggestion.member_id != principal.user.member_id:
+    if is_member(principal) and suggestion.member_id != principal.user.member_id:
         raise Forbidden("Only your own suggestions can be changed")
 
 
@@ -80,15 +62,15 @@ def _not_found(suggestion_id: int) -> NotFound:
 
 @router.post("/suggestions", response_model=SuggestionOut, status_code=201, response_model_exclude_unset=True)
 def suggest(body: SuggestIn, request: Request, db: SessionDep, principal: CurrentPrincipal) -> SuggestionOut:
-    now = _now(request)
-    if _is_member(principal):
+    now = now_of(request)
+    if is_member(principal):
         if body.member_id is not None:
             raise ValidationFailed.single("member_id", "members suggest for themselves and must not send member_id")
     elif body.member_id is None:
         raise ValidationFailed.single("member_id", "member_id is required for librarians and admins")
     service.check_year(body.publication_year, now.date())
     branch = service.require_known_branch(db, body.branch_id)
-    member = _own_member(db, principal) if _is_member(principal) else service.get_member_or_reference_404(db, body.member_id)
+    member = own_member(db, principal) if is_member(principal) else service.get_member_or_reference_404(db, body.member_id)
     suggestion = service.suggest(
         db,
         now,
@@ -126,7 +108,7 @@ def list_suggestions(
 @router.get("/suggestions/{suggestion_id}", response_model=SuggestionOut, response_model_exclude_unset=True)
 def get_suggestion(suggestion_id: SuggestionId, db: SessionDep, principal: AnyUser) -> SuggestionOut:
     suggestion = service.get_suggestion_or_404(db, suggestion_id)
-    if _is_member(principal) and not suggestion.is_open and suggestion.member_id != principal.user.member_id:
+    if is_member(principal) and not suggestion.is_open and suggestion.member_id != principal.user.member_id:
         raise _not_found(suggestion_id)  # LIB-SUG-12
     return service.to_out(db, suggestion, _viewer(principal))
 
@@ -135,7 +117,7 @@ def get_suggestion(suggestion_id: SuggestionId, db: SessionDep, principal: AnyUs
 def update_suggestion(
     suggestion_id: SuggestionId, body: SuggestPatchIn, request: Request, db: SessionDep, principal: MemberOnly
 ) -> SuggestionOut:
-    now = _now(request)
+    now = now_of(request)
     fields = {name: getattr(body, name) for name in body.model_fields_set}
     nulls = [name for name in ("title", "author_text", "reason", "branch_id") if name in fields and fields[name] is None]
     if nulls:
@@ -155,7 +137,7 @@ def withdraw_suggestion(
 ) -> SuggestionOut:
     suggestion = service.get_suggestion_or_404(db, suggestion_id)
     _require_own(principal, suggestion)
-    withdrawn = service.withdraw(db, _now(request), principal.user, suggestion, by_member=_is_member(principal))
+    withdrawn = service.withdraw(db, now_of(request), principal.user, suggestion, by_member=is_member(principal))
     return service.to_out(db, withdrawn, _viewer(principal))
 
 
@@ -173,16 +155,16 @@ def support_suggestion(
     body: SupportIn | None = None,
 ) -> SuggestionOut:
     suggestion = service.get_suggestion_or_404(db, suggestion_id)
-    member = _own_member(db, principal)
+    member = own_member(db, principal)
     reserve = body.reserve_on_arrival if body is not None else True
-    service.support(db, _now(request), principal.user, member, suggestion, reserve)
+    service.support(db, now_of(request), principal.user, member, suggestion, reserve)
     return service.to_out(db, suggestion, _viewer(principal))
 
 
 @router.delete("/suggestions/{suggestion_id}/support", status_code=204)
 def stop_supporting(suggestion_id: SuggestionId, request: Request, db: SessionDep, principal: MemberOnly) -> Response:
     suggestion = service.get_suggestion_or_404(db, suggestion_id)
-    service.remove_support(db, _now(request), principal.user, _own_member(db, principal), suggestion)
+    service.remove_support(db, now_of(request), principal.user, own_member(db, principal), suggestion)
     return Response(status_code=204)
 
 
@@ -202,8 +184,7 @@ def list_supporters(suggestion_id: SuggestionId, db: SessionDep, _: StaffOnly, p
 )
 def member_suggestions(member_id: MemberId, db: SessionDep, principal: CurrentPrincipal) -> MemberSuggestionsOut:
     member = get_member_or_404(db, member_id)
-    if _is_member(principal) and principal.user.member_id != member.id:
-        raise Forbidden("Only your own suggestions can be accessed")
+    _own_or_staff(principal, member.id)
     own, supported = service.member_suggestions(db, member.id, _viewer(principal))
     return MemberSuggestionsOut(own=own, supported=supported)
 
@@ -222,7 +203,7 @@ def approve_suggestion(
     suggestion = service.get_suggestion_or_404(db, suggestion_id)
     approved = review.approve(
         db,
-        _now(request),
+        now_of(request),
         staff.user,
         suggestion,
         book=book,
@@ -242,7 +223,7 @@ def change_approval(
     if nulls:
         raise ValidationFailed([{"field": name, "problem": "value must not be null"} for name in nulls])
     suggestion = service.get_suggestion_or_404(db, suggestion_id)
-    changed = review.change_approval(db, _now(request), staff.user, suggestion, fields)
+    changed = review.change_approval(db, now_of(request), staff.user, suggestion, fields)
     return service.to_out(db, changed, service.STAFF)
 
 
@@ -250,13 +231,12 @@ def change_approval(
 def reject_suggestion(
     suggestion_id: SuggestionId, body: RejectIn, request: Request, db: SessionDep, staff: StaffOnly
 ) -> SuggestionOut:
-    settings = request.app.state.settings
     suggestion = service.get_suggestion_or_404(db, suggestion_id)
     rejected = review.reject(
         db,
-        local_now(settings.clock),
+        now_of(request),
         staff.user,
-        settings.holidays,
+        request.app.state.settings.holidays,
         suggestion,
         reject_reason=body.reject_reason,
         review_note=body.review_note,
@@ -272,7 +252,7 @@ def merge_suggestion(
     if body.into_suggestion_id == suggestion_id:
         raise ValidationFailed.single("into_suggestion_id", "a suggestion cannot be merged into itself")
     source = service.get_suggestion_or_404(db, suggestion_id)
-    target = review.merge(db, _now(request), staff.user, source, body.into_suggestion_id)
+    target = review.merge(db, now_of(request), staff.user, source, body.into_suggestion_id)
     return service.to_out(db, target, service.STAFF)
 
 
@@ -283,7 +263,7 @@ def merge_suggestion(
 def order_suggestions(body: OrderIn, request: Request, db: SessionDep, staff: StaffOnly) -> OrderOut:
     purchase_order = ordering.order(
         db,
-        _now(request),
+        now_of(request),
         staff.user,
         supplier_id=body.supplier_id,
         branch_id=body.branch_id,
@@ -294,4 +274,4 @@ def order_suggestions(body: OrderIn, request: Request, db: SessionDep, staff: St
 
 @router.post("/suggestions/process", response_model=ProcessOut)
 def process_suggestions(request: Request, db: SessionDep, staff: StaffOnly) -> ProcessOut:
-    return ordering.process(db, _now(request), staff.user)
+    return ordering.process(db, now_of(request), staff.user)

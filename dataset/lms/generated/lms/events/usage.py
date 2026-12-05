@@ -21,22 +21,11 @@ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> Event
     today = now.date()
     upcoming = queries.active_upcoming_registrations(db, member_id, now)
     first = today - datetime.timedelta(days=BAN_WINDOW_DAYS - 1)
-    no_shows = db.scalar(
-        sa.select(sa.func.count())
-        .select_from(EventRegistration)
-        .join(Event, Event.id == EventRegistration.event_id)
-        .where(
-            EventRegistration.member_id == member_id,
-            EventRegistration.status == "no_show",
-            Event.date >= first,
-            Event.date <= today,
-        )
-    )
     bans = queries.bans_in_force(db, member_id, today)
     return EventSummaryOut(
         registered=sum(1 for r, _ in upcoming if r.status == "registered"),
         waitlisted=sum(1 for r, _ in upcoming if r.status == "waitlisted"),
-        no_shows_90_days=no_shows or 0,
+        no_shows_90_days=queries.count_no_shows(db, member_id, first, today),
         banned_until=max(b.ends_on for b in bans) if bans else None,
     )
 
