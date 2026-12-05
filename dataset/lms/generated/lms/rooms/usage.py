@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 from collections import defaultdict
 from collections.abc import Container
@@ -11,18 +12,15 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.core.calendar import is_working_day
-from lms.rooms.models import Room, RoomBooking
-from lms.rooms.queries import bans_in_force, involving, is_active, quota_minutes
-from lms.rooms.rules import ACTIVE_STATUSES, format_hours, minutes_between, week_start
+from lms.rooms.models import RoomBooking
+from lms.rooms.queries import bans_in_force, count_upcoming_active, involving, quota_minutes, rooms_stmt
+from lms.rooms.rules import format_hours, minutes_between, week_start
 from lms.rooms.schemas import RoomSummaryOut, RoomUsageOut
 
 
 def member_summary(db: Session, now: datetime.datetime, member_id: int) -> RoomSummaryOut:
     today = now.date()
-    stmt = sa.select(RoomBooking).where(
-        RoomBooking.status.in_(ACTIVE_STATUSES), RoomBooking.date >= today, involving([member_id])
-    )
-    upcoming = sum(1 for b in db.scalars(stmt) if b.start_at > now and is_active(b, now))
+    upcoming = count_upcoming_active(db, now, involving([member_id]))
     bans = bans_in_force(db, member_id, today)
     first = week_start(today)
     minutes = quota_minutes(db, member_id, first, first + datetime.timedelta(days=6))
@@ -50,30 +48,11 @@ def room_usage(
     kind: str | None = None,
 ) -> list[RoomUsageOut]:
     """One item per room, ordered by branch and code."""
-    stmt = sa.select(Room).order_by(Room.branch_id, Room.code, Room.id)
-    if branch_id is not None:
-        stmt = stmt.where(Room.branch_id == branch_id)
-    if kind is not None:
-        stmt = stmt.where(Room.kind == kind)
-    rooms = list(db.scalars(stmt))
+    rooms = list(db.scalars(rooms_stmt(branch_id=branch_id, kind=kind)))
     working_days = sum(
         1 for offset in range((last - first).days + 1) if is_working_day(first + datetime.timedelta(days=offset), holidays)
     )
-
-    booked: dict[int, int] = defaultdict(int)
-    used: dict[int, int] = defaultdict(int)
-    no_shows: dict[int, int] = defaultdict(int)
-    late: dict[int, int] = defaultdict(int)
-    bookings = db.scalars(sa.select(RoomBooking).where(RoomBooking.date >= first, RoomBooking.date <= last))
-    for booking in bookings:
-        if booking.status in ("checked_in", "completed", "no_show"):
-            booked[booking.room_id] += booking.duration_minutes
-        if booking.status in ("checked_in", "completed"):
-            used[booking.room_id] += booking.duration_minutes
-        if booking.status == "no_show":
-            no_shows[booking.room_id] += 1
-        if booking.status == "cancelled" and booking.late_cancellation:
-            late[booking.room_id] += 1
+    tally = _tally_bookings(db, first, last)
 
     items = []
     for room in rooms:
@@ -84,11 +63,36 @@ def room_usage(
                 room_code=room.code,
                 branch_id=room.branch_id,
                 open_hours=format_hours(open_minutes),
-                booked_hours=format_hours(booked[room.id]),
-                used_hours=format_hours(used[room.id]),
-                no_shows=no_shows[room.id],
-                late_cancellations=late[room.id],
-                utilization=_percent(used[room.id], open_minutes),
+                booked_hours=format_hours(tally.booked[room.id]),
+                used_hours=format_hours(tally.used[room.id]),
+                no_shows=tally.no_shows[room.id],
+                late_cancellations=tally.late[room.id],
+                utilization=_percent(tally.used[room.id], open_minutes),
             )
         )
     return items
+
+
+@dataclasses.dataclass
+class _Tally:
+    """Per-room sums of the bookings of a period; minutes for ``booked`` and ``used``, counts for the others."""
+
+    booked: dict[int, int] = dataclasses.field(default_factory=lambda: defaultdict(int))
+    used: dict[int, int] = dataclasses.field(default_factory=lambda: defaultdict(int))
+    no_shows: dict[int, int] = dataclasses.field(default_factory=lambda: defaultdict(int))
+    late: dict[int, int] = dataclasses.field(default_factory=lambda: defaultdict(int))
+
+
+def _tally_bookings(db: Session, first: datetime.date, last: datetime.date) -> _Tally:
+    tally = _Tally()
+    bookings = db.scalars(sa.select(RoomBooking).where(RoomBooking.date >= first, RoomBooking.date <= last))
+    for booking in bookings:
+        if booking.status in ("checked_in", "completed", "no_show"):
+            tally.booked[booking.room_id] += booking.duration_minutes
+        if booking.status in ("checked_in", "completed"):
+            tally.used[booking.room_id] += booking.duration_minutes
+        if booking.status == "no_show":
+            tally.no_shows[booking.room_id] += 1
+        if booking.status == "cancelled" and booking.late_cancellation:
+            tally.late[booking.room_id] += 1
+    return tally
