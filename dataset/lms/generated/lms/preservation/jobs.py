@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import changes, record
 from lms.auth.models import User
-from lms.branches.models import Branch
+from lms.branches.service import require_active_branch
 from lms.catalog.models import Book, Copy
 from lms.catalog.release import release_copy
 from lms.catalog.status import invalid_status, set_status
@@ -87,20 +87,16 @@ def job_out(db: Session, job: RepairJob, today: datetime.date) -> JobOut:
     )
 
 
-def _unknown(field: str, what: str, value: int) -> ValidationFailed:
-    return ValidationFailed.single(field, f"{what} {value} does not exist")
-
-
 def _require_supplier(db: Session, supplier_id: int | None) -> Supplier | None:
     if supplier_id is None:
         return None
     supplier = db.get(Supplier, supplier_id)
     if supplier is None:
-        raise _unknown("supplier_id", "supplier", supplier_id)
+        raise ValidationFailed.single("supplier_id", f"supplier {supplier_id} does not exist")
     return supplier
 
 
-def _check_supplier_active(supplier: Supplier | None) -> None:
+def check_supplier_active(supplier: Supplier | None) -> None:
     if supplier is not None and not supplier.is_active:
         raise Conflict(
             f"Supplier {supplier.id} is inactive",
@@ -172,21 +168,10 @@ def create_job(
 
     if copy.status not in SENDABLE_COPY_STATUSES:
         raise invalid_status(copy, "a repair job")
-    job_id = usage.open_job_id(db, copy.id)
-    if job_id is not None:
-        raise Conflict(
-            f"Copy {copy.id} has an open repair job", code="COPY_HAS_REPAIR_JOB", details={"job_id": job_id}
-        )
-    _check_supplier_active(supplier)
+    usage.require_no_open_job(db, copy.id)
+    check_supplier_active(supplier)
     assert copy.current_branch_id is not None
-    branch = db.get(Branch, copy.current_branch_id)
-    assert branch is not None
-    if not branch.is_active:
-        raise Conflict(
-            f"Branch {branch.code} is inactive",
-            code="BRANCH_INACTIVE",
-            details={"field": "copy_id", "id": branch.id},
-        )
+    require_active_branch(db, "copy_id", copy.current_branch_id)
 
     job = RepairJob(
         copy_id=copy.id,
@@ -218,7 +203,7 @@ def update_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob,
     supplier = _require_supplier(db, supplier_id)
     if job.status != "requested":
         raise invalid_job_status(job, "change")
-    _check_supplier_active(supplier)
+    check_supplier_active(supplier)
 
     values = dict(fields)
     old = {k: getattr(job, k) for k in values}
@@ -248,8 +233,8 @@ def approve_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob
         )
     committed, spent = usage.budget_totals(db, job.branch_id, year)
     available = budget.amount - committed - spent
-    limit = available + (budget.amount * rules.URGENT_MARGIN if job.priority == "urgent" else 0)
-    if job.estimated_cost > limit:
+    urgent_margin = budget.amount * rules.URGENT_MARGIN if job.priority == "urgent" else 0
+    if job.estimated_cost > available + urgent_margin:
         raise Conflict(
             "The estimated cost exceeds the available budget",
             code="BUDGET_EXCEEDED",
@@ -311,7 +296,9 @@ def return_job(
     """LIB-PRE-21, LIB-PRE-22."""
     overrun = actual_cost > job.estimated_cost * rules.OVERRUN_FACTOR
     if overrun and not cost_note:
-        raise ValidationFailed.single("cost_note", "cost_note is required when the actual cost is over 120 % of the estimate")
+        raise ValidationFailed.single(
+            "cost_note", "cost_note is required when the actual cost is over 120 % of the estimate"
+        )
     if job.status != "sent":
         raise invalid_job_status(job, "return")
     copy = db.get(Copy, job.copy_id)
@@ -423,5 +410,4 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
         },
     )
     return len(overdue), len(newly), len(stale)
-
 
