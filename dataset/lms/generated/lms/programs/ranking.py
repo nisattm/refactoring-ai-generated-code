@@ -5,7 +5,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.programs.models import LEVELS, Participation
+from lms.programs.models import COUNTED_STATUSES, LEVELS, Participation
 
 
 def level_for(books: int, goal_books: int) -> str:
@@ -37,7 +37,7 @@ def _key(p: Participation) -> tuple:
 def counted(db: Session, program_id: int) -> list[Participation]:
     """The ``active`` and ``completed`` participations of a program."""
     stmt = sa.select(Participation).where(
-        Participation.program_id == program_id, Participation.status.in_(("active", "completed"))
+        Participation.program_id == program_id, Participation.status.in_(COUNTED_STATUSES)
     )
     return list(db.scalars(stmt))
 
