@@ -94,6 +94,15 @@ def cancel_pass(db: Session, now: datetime.datetime, actor: User, day_pass: DayP
     return day_pass
 
 
+def expire_passes(db: Session, today: datetime.date) -> int:
+    """LIB-ACC-24: ``unused`` passes with ``valid_on`` before today become ``cancelled``."""
+    passes = db.scalars(sa.select(DayPass).where(DayPass.status == "unused", DayPass.valid_on < today)).all()
+    for day_pass in passes:
+        day_pass.status = "cancelled"
+    db.flush()
+    return len(passes)
+
+
 def list_stmt(
     *, branch_id: int | None = None, valid_on: datetime.date | None = None, status: str | None = None
 ) -> sa.Select[tuple[DayPass]]:

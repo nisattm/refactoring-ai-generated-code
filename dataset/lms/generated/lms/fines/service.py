@@ -16,7 +16,7 @@ from lms.core.errors import Conflict, NotFound
 from lms.core.money import ZERO, format_amount, quantize
 from lms.courses.accrual import accrued_reserve_late_fees
 from lms.equipment.accrual import accrued_equipment_late_fees
-from lms.fines.models import Fee, Payment, PaymentAllocation
+from lms.fines.models import STATUS_OPEN, STATUS_PAID, STATUS_WAIVED, Fee, Payment, PaymentAllocation
 from lms.ill.accrual import accrued_ill_late_fees
 from lms.loans.models import Loan
 from lms.notifications.service import notify_fee_created, notify_fee_waived, notify_payment_received
@@ -54,7 +54,7 @@ def accrued_late_fee(loan: Loan, today: datetime.date, holidays: Container[datet
 
 def outstanding_fees(db: Session, member_id: int) -> Decimal:
     """Sum of ``outstanding`` of the member's open fees."""
-    fees = db.scalars(sa.select(Fee).where(Fee.member_id == member_id, Fee.status == "open"))
+    fees = db.scalars(sa.select(Fee).where(Fee.member_id == member_id, Fee.status == STATUS_OPEN))
     return sum((f.outstanding for f in fees), ZERO)
 
 
@@ -109,11 +109,18 @@ def create_fee(
         print_job_id=print_job_id,
         amount=amount,
         paid_amount=ZERO,
-        status="open",
+        status=STATUS_OPEN,
         created_on=now.date(),
     )
     db.add(fee)
     db.flush()
+    optional_links = {
+        "ill_request_id": ill_request_id,
+        "event_registration_id": event_registration_id,
+        "reserve_loan_id": reserve_loan_id,
+        "card_id": card_id,
+        "print_job_id": print_job_id,
+    }
     details: dict[str, object] = {
         "member_id": member_id,
         "loan_id": loan_id,
@@ -121,17 +128,8 @@ def create_fee(
         "equipment_loan_id": equipment_loan_id,
         "kind": kind,
         "amount": format_amount(amount),
+        **{key: value for key, value in optional_links.items() if value is not None},
     }
-    if ill_request_id is not None:
-        details["ill_request_id"] = ill_request_id
-    if event_registration_id is not None:
-        details["event_registration_id"] = event_registration_id
-    if reserve_loan_id is not None:
-        details["reserve_loan_id"] = reserve_loan_id
-    if card_id is not None:
-        details["card_id"] = card_id
-    if print_job_id is not None:
-        details["print_job_id"] = print_job_id
     record(
         db,
         at=now,
@@ -143,6 +141,28 @@ def create_fee(
     )
     notify_fee_created(db, now, fee)
     return fee
+
+
+def _allocate_payment(db: Session, payment: Payment) -> list[tuple[int, Decimal]]:
+    """LIB-FEE-06: apply the payment to the member's open fees, oldest first."""
+    open_fees = db.scalars(
+        sa.select(Fee)
+        .where(Fee.member_id == payment.member_id, Fee.status == STATUS_OPEN)
+        .order_by(Fee.created_on, Fee.id)
+    )
+    remaining = payment.amount
+    allocations: list[tuple[int, Decimal]] = []
+    for fee in open_fees:
+        if remaining <= ZERO:
+            break
+        share = min(remaining, fee.outstanding)
+        fee.paid_amount += share
+        if fee.paid_amount == fee.amount:
+            fee.status = STATUS_PAID
+        remaining -= share
+        allocations.append((fee.id, share))
+        db.add(PaymentAllocation(payment_id=payment.id, fee_id=fee.id, position=len(allocations), amount=share))
+    return allocations
 
 
 def record_payment(
@@ -165,21 +185,7 @@ def record_payment(
     db.add(payment)
     db.flush()
 
-    open_fees = db.scalars(
-        sa.select(Fee).where(Fee.member_id == member_id, Fee.status == "open").order_by(Fee.created_on, Fee.id)
-    )
-    remaining = amount
-    allocations: list[tuple[int, Decimal]] = []
-    for fee in open_fees:
-        if remaining <= ZERO:
-            break
-        share = min(remaining, fee.outstanding)
-        fee.paid_amount += share
-        if fee.paid_amount == fee.amount:
-            fee.status = "paid"
-        remaining -= share
-        allocations.append((fee.id, share))
-        db.add(PaymentAllocation(payment_id=payment.id, fee_id=fee.id, position=len(allocations), amount=share))
+    allocations = _allocate_payment(db, payment)
     db.flush()
     record(
         db,
@@ -200,6 +206,7 @@ def record_payment(
 
 
 def payment_allocations(db: Session, payment_id: int) -> list[tuple[int, Decimal]]:
+    """The ``(fee_id, amount)`` pairs of a payment in allocation order."""
     rows = db.execute(
         sa.select(PaymentAllocation.fee_id, PaymentAllocation.amount)
         .where(PaymentAllocation.payment_id == payment_id)
@@ -210,10 +217,10 @@ def payment_allocations(db: Session, payment_id: int) -> list[tuple[int, Decimal
 
 def waive_fee(db: Session, now: datetime.datetime, actor: User, fee: Fee, reason: str) -> Fee:
     """LIB-FEE-07: the outstanding part is waived; amounts already paid stay paid."""
-    if fee.status != "open":
+    if fee.status != STATUS_OPEN:
         raise Conflict("The fee is not open", code="FEE_NOT_OPEN", details={"id": fee.id, "status": fee.status})
     waived_amount = fee.outstanding
-    fee.status = "waived"
+    fee.status = STATUS_WAIVED
     fee.waived_by = actor.id
     fee.waived_at = now
     fee.waive_reason = reason
