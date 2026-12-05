@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session
 from lms.audit.service import changes
 from lms.auth.models import User
 from lms.catalog.models import Book
-from lms.core.errors import NotFound, ValidationFailed
+from lms.core.errors import ValidationFailed
+from lms.core.money import format_amount
 from lms.core.text import normalize
 from lms.digital import state
 from lms.digital.models import DigitalHold, DigitalLicense, DigitalResource
@@ -25,7 +26,6 @@ from lms.digital.schemas import (
     ResourceOut,
     resource_out,
 )
-from lms.core.money import format_amount
 from lms.purchasing.models import PurchaseOrder
 
 ORDER_STATUSES_FOR_LICENSE = ("ordered", "partially_received", "received")
@@ -33,6 +33,16 @@ ORDER_STATUSES_FOR_LICENSE = ("ordered", "partially_received", "received")
 
 def _problem(field: str, text: str) -> dict[str, str]:
     return {"field": field, "problem": text}
+
+
+def _ebook_only_problems(book_id: int | None, loan_days: int | None) -> list[dict[str, str]]:
+    """``book_id`` and ``loan_days`` are only allowed for an ebook."""
+    problems = []
+    if book_id is not None:
+        problems.append(_problem("book_id", "book_id is only allowed for an ebook"))
+    if loan_days is not None:
+        problems.append(_problem("loan_days", "loan_days is only allowed for an ebook"))
+    return problems
 
 
 # --- resources -------------------------------------------------------------------------------
@@ -56,10 +66,7 @@ def create_resource(db: Session, now: datetime.datetime, actor: User, body: Reso
     """LIB-DIG-01."""
     problems: list[dict[str, str]] = []
     if body.kind == "database":
-        if body.book_id is not None:
-            problems.append(_problem("book_id", "book_id is only allowed for an ebook"))
-        if body.loan_days is not None:
-            problems.append(_problem("loan_days", "loan_days is only allowed for an ebook"))
+        problems.extend(_ebook_only_problems(body.book_id, body.loan_days))
     elif body.book_id is not None and db.get(Book, body.book_id) is None:
         problems.append(_problem("book_id", f"book {body.book_id} does not exist"))
     if problems:
@@ -101,10 +108,7 @@ def update_resource(
     """LIB-DIG-02, LIB-DIG-03."""
     problems: list[dict[str, str]] = []
     if resource.kind == "database":
-        if fields.get("book_id") is not None:
-            problems.append(_problem("book_id", "book_id is only allowed for an ebook"))
-        if fields.get("loan_days") is not None:
-            problems.append(_problem("loan_days", "loan_days is only allowed for an ebook"))
+        problems.extend(_ebook_only_problems(fields.get("book_id"), fields.get("loan_days")))
         fields.pop("book_id", None)
         fields.pop("loan_days", None)
     else:
@@ -180,10 +184,7 @@ def calendar(db: Session, resource: DigitalResource, first: datetime.date, last:
 
 
 def get_license_or_404(db: Session, license_id: int) -> DigitalLicense:
-    lic = db.get(DigitalLicense, license_id)
-    if lic is None:
-        raise NotFound(f"Digital license {license_id} does not exist", details={"resource": "digital_license", "id": license_id})
-    return lic
+    return state.get_or_404(db, DigitalLicense, license_id, "license", "digital_license")
 
 
 def _copies_problem(resource: DigitalResource, copies: int) -> dict[str, str] | None:

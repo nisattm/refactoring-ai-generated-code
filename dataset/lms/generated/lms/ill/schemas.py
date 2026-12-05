@@ -14,7 +14,7 @@ from lms.core.money import Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.text import is_valid_email
 from lms.core.timeutil import format_datetime, parse_date
-from lms.ill.accrual import is_overdue, late_fee_on
+from lms.ill.accrual import is_overdue, late_fee_on, outgoing_overdue
 from lms.ill.models import IllOutgoing, IllPartner, IllRequest
 
 RequestStatus = Literal[
@@ -42,39 +42,31 @@ def _parse_date_value(value: Any) -> datetime.date:
 DateValue = Annotated[datetime.date, BeforeValidator(_parse_date_value)]
 
 
-def _email(value: str) -> str:
+def _normalize_email(value: str) -> str:
     value = value.lower()
     if len(value) > 254 or not is_valid_email(value):
         raise ValueError("invalid e-mail address")
     return value
 
 
-def fee_range_problems(
-    request_fee: Decimal | None, daily_late_fee: Decimal | None, max_outgoing: int | None
-) -> list[dict[str, str]]:
-    """The value rules of 26.1 for partners; ``None`` skips a field."""
-    problems: list[dict[str, str]] = []
-    if request_fee is not None and not Decimal("0.00") <= request_fee <= MAX_REQUEST_FEE:
-        problems.append({"field": "request_fee", "problem": "request_fee must be between 0.00 and 50.00"})
-    if daily_late_fee is not None and not Decimal("0.00") <= daily_late_fee <= MAX_DAILY_LATE_FEE:
-        problems.append({"field": "daily_late_fee", "problem": "daily_late_fee must be between 0.00 and 10.00"})
-    if max_outgoing is not None and not 1 <= max_outgoing <= 20:
-        problems.append({"field": "max_outgoing", "problem": "max_outgoing must be between 1 and 20"})
-    return problems
+# The value rules of 26.1 for partners: field -> (lower bound, upper bound, problem text).
+_PARTNER_RANGES: dict[str, tuple[Decimal | int, Decimal | int, str]] = {
+    "request_fee": (Decimal("0.00"), MAX_REQUEST_FEE, "request_fee must be between 0.00 and 50.00"),
+    "daily_late_fee": (Decimal("0.00"), MAX_DAILY_LATE_FEE, "daily_late_fee must be between 0.00 and 10.00"),
+    "max_outgoing": (1, 20, "max_outgoing must be between 1 and 20"),
+}
 
 
 # --- partners ---------------------------------------------------------------------
+
 
 class _RangeChecks:
     @field_validator("request_fee", "daily_late_fee", "max_outgoing", check_fields=False)
     @classmethod
     def _ranges(cls, value, info):  # noqa: ANN001, ANN202
-        kwargs = {info.field_name: value}
-        problems = fee_range_problems(
-            kwargs.get("request_fee"), kwargs.get("daily_late_fee"), kwargs.get("max_outgoing")
-        )
-        if problems:
-            raise ValueError(problems[0]["problem"])
+        low, high, problem = _PARTNER_RANGES[info.field_name]
+        if not low <= value <= high:
+            raise ValueError(problem)
         return value
 
 
@@ -98,7 +90,7 @@ class PartnerCreateIn(_RangeChecks, RequestModel):
     @field_validator("email")
     @classmethod
     def _email(cls, value: str) -> str:
-        return _email(value)
+        return _normalize_email(value)
 
 
 class PartnerPatchIn(_RangeChecks, RequestModel):
@@ -114,7 +106,7 @@ class PartnerPatchIn(_RangeChecks, RequestModel):
     @field_validator("email")
     @classmethod
     def _email(cls, value: str) -> str:
-        return _email(value)
+        return _normalize_email(value)
 
 
 class PartnerOut(BaseModel):
@@ -281,10 +273,6 @@ class OutgoingOut(BaseModel):
     overdue: bool
     book_title: str
     barcode: str | None
-
-
-def outgoing_overdue(o: IllOutgoing, today: datetime.date) -> bool:
-    return o.status == "shipped" and o.due_on is not None and today > o.due_on
 
 
 def outgoing_out(o: IllOutgoing, today: datetime.date, book_title: str, barcode: str | None) -> OutgoingOut:

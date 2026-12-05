@@ -32,9 +32,13 @@ def day_bounds(day: datetime.date) -> tuple[datetime.datetime, datetime.datetime
     return start, start + datetime.timedelta(days=1)
 
 
+_PRINTED_PAGES = PrintJob.pages * PrintJob.copies
+
+
 def _released_between(
-    db: Session, member_id: int, start: datetime.datetime, end: datetime.datetime, *columns: sa.ColumnElement[int]
+    member_id: int, start: datetime.datetime, end: datetime.datetime, *columns: sa.ColumnElement
 ) -> sa.Select:
+    """The printed jobs of the member released in the half-open interval ``[start, end)``."""
     return sa.select(*columns).where(
         PrintJob.member_id == member_id,
         PrintJob.status == "printed",
@@ -43,10 +47,15 @@ def _released_between(
     )
 
 
+def _total(db: Session, column: sa.ColumnElement[int], *conditions: sa.ColumnElement[bool]) -> int:
+    """The sum of ``column`` over the jobs or packs matching ``conditions``; 0 when none match."""
+    return int(db.scalar(sa.select(sa.func.coalesce(sa.func.sum(column), 0)).where(*conditions)) or 0)
+
+
 def free_pages_used(db: Session, member_id: int, first: datetime.date) -> int:
     """Free pages taken by the printed jobs released in the month starting on ``first``."""
     start, end = month_bounds(first)
-    stmt = _released_between(db, member_id, start, end, sa.func.coalesce(sa.func.sum(PrintJob.free_pages), 0))
+    stmt = _released_between(member_id, start, end, sa.func.coalesce(sa.func.sum(PrintJob.free_pages), 0))
     return int(db.scalar(stmt) or 0)
 
 
@@ -56,15 +65,12 @@ def free_pages_left(db: Session, member_id: int, membership_type: str, first: da
 
 
 def pages_printed(db: Session, member_id: int, start: datetime.datetime, end: datetime.datetime) -> int:
-    stmt = _released_between(db, member_id, start, end, sa.func.coalesce(sa.func.sum(PrintJob.pages * PrintJob.copies), 0))
+    stmt = _released_between(member_id, start, end, sa.func.coalesce(sa.func.sum(_PRINTED_PAGES), 0))
     return int(db.scalar(stmt) or 0)
 
 
 def queued_pages(db: Session, member_id: int) -> int:
-    stmt = sa.select(sa.func.coalesce(sa.func.sum(PrintJob.pages * PrintJob.copies), 0)).where(
-        PrintJob.member_id == member_id, PrintJob.status == "queued"
-    )
-    return int(db.scalar(stmt) or 0)
+    return _total(db, _PRINTED_PAGES, PrintJob.member_id == member_id, PrintJob.status == "queued")
 
 
 def queued_count(db: Session, member_id: int) -> int:
@@ -83,23 +89,13 @@ def packs_with_pages(db: Session, member_id: int) -> list[PrintPack]:
 
 
 def pack_pages_left(db: Session, member_id: int) -> int:
-    stmt = sa.select(sa.func.coalesce(sa.func.sum(PrintPack.pages_left), 0)).where(PrintPack.member_id == member_id)
-    return int(db.scalar(stmt) or 0)
+    return _total(db, PrintPack.pages_left, PrintPack.member_id == member_id)
 
 
 def amount_charged(db: Session, member_id: int, first: datetime.date) -> Decimal:
     """Printing fees of the printed jobs released in the month."""
     start, end = month_bounds(first)
-    stmt = (
-        sa.select(Fee.amount)
-        .join(PrintJob, PrintJob.fee_id == Fee.id)
-        .where(
-            PrintJob.member_id == member_id,
-            PrintJob.status == "printed",
-            PrintJob.released_at >= start,
-            PrintJob.released_at < end,
-        )
-    )
+    stmt = _released_between(member_id, start, end, Fee.amount).join(PrintJob, PrintJob.fee_id == Fee.id)
     return sum(db.scalars(stmt), ZERO)
 
 

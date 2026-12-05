@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from lms.access.models import AccessBan
 from lms.access.rules import MAX_BAN_DAYS
-from lms.access.usage import open_visit_of_member
+from lms.access.usage import close_open_visit_of_member
 from lms.audit.service import record
 from lms.auth.models import User
 from lms.core.errors import Conflict, NotFound, ValidationFailed
@@ -24,6 +24,49 @@ def get_ban_or_404(db: Session, ban_id: int) -> AccessBan:
     return ban
 
 
+def ban_in_force(db: Session, member_id: int, day: datetime.date) -> AccessBan | None:
+    """The unlifted ban of the member that covers ``day`` and lasts longest."""
+    return db.scalar(
+        sa.select(AccessBan)
+        .where(
+            AccessBan.member_id == member_id,
+            AccessBan.lifted_at.is_(None),
+            AccessBan.starts_on <= day,
+            AccessBan.ends_on >= day,
+        )
+        .order_by(AccessBan.ends_on.desc(), AccessBan.id.desc())
+        .limit(1)
+    )
+
+
+def _check_period(today: datetime.date, start: datetime.date, ends_on: datetime.date) -> None:
+    problems: list[dict[str, str]] = []
+    if start < today:
+        problems.append({"field": "starts_on", "problem": "starts_on must not be in the past"})
+    if ends_on < start:
+        problems.append({"field": "ends_on", "problem": "ends_on must not be before starts_on"})
+    elif (ends_on - start).days > MAX_BAN_DAYS:
+        problems.append({"field": "ends_on", "problem": "ends_on must be at most 365 days after starts_on"})
+    if problems:
+        raise ValidationFailed(problems)
+
+
+def _check_no_overlap(db: Session, member_id: int, start: datetime.date, ends_on: datetime.date) -> None:
+    overlapping = db.scalar(
+        sa.select(AccessBan.id)
+        .where(
+            AccessBan.member_id == member_id,
+            AccessBan.lifted_at.is_(None),
+            AccessBan.starts_on <= ends_on,
+            AccessBan.ends_on >= start,
+        )
+        .order_by(AccessBan.id)
+        .limit(1)
+    )
+    if overlapping is not None:
+        raise Conflict("The ban overlaps another ban", code="BAN_OVERLAPS", details={"ban_id": overlapping})
+
+
 def create_ban(
     db: Session,
     now: datetime.datetime,
@@ -36,29 +79,9 @@ def create_ban(
     """LIB-ACC-29, LIB-ACC-33."""
     today = now.date()
     start = starts_on if starts_on is not None else today
-    problems: list[dict[str, str]] = []
-    if start < today:
-        problems.append({"field": "starts_on", "problem": "starts_on must not be in the past"})
-    if ends_on < start:
-        problems.append({"field": "ends_on", "problem": "ends_on must not be before starts_on"})
-    elif (ends_on - start).days > MAX_BAN_DAYS:
-        problems.append({"field": "ends_on", "problem": "ends_on must be at most 365 days after starts_on"})
-    if problems:
-        raise ValidationFailed(problems)
-    overlapping = db.scalar(
-        sa.select(AccessBan.id)
-        .where(
-            AccessBan.member_id == member.id,
-            AccessBan.lifted_at.is_(None),
-            AccessBan.starts_on <= ends_on,
-            AccessBan.ends_on >= start,
-        )
-        .order_by(AccessBan.id)
-        .limit(1)
-    )
-    if overlapping is not None:
-        raise Conflict("The ban overlaps another ban", code="BAN_OVERLAPS", details={"ban_id": overlapping})
-    ban = AccessBan(member_id=member.id, reason=reason, starts_on=start, ends_on=ends_on, created_by=actor.id)
+    _check_period(today, start, ends_on)
+    _check_no_overlap(db, member.id, start, ends_on)
+    ban =AccessBan(member_id=member.id, reason=reason, starts_on=start, ends_on=ends_on, created_by=actor.id)
     db.add(ban)
     db.flush()
     record(
@@ -79,10 +102,7 @@ def create_ban(
         db, now, member.id, "access_banned", f"You are banned from entering the library until {ends_on.isoformat()}."
     )
     if start == today:
-        visit = open_visit_of_member(db, member.id)
-        if visit is not None:
-            visit.left_at = now
-            visit.closed_by = "staff"
+        close_open_visit_of_member(db, now, member.id)
     return ban
 
 

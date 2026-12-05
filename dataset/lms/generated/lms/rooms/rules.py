@@ -48,5 +48,10 @@ def week_start(day: datetime.date) -> datetime.date:
     return day - datetime.timedelta(days=day.weekday())
 
 
+def minutes_of(value: datetime.time) -> int:
+    """Minutes since midnight."""
+    return value.hour * 60 + value.minute
+
+
 def minutes_between(start: datetime.time, end: datetime.time) -> int:
-    return (end.hour * 60 + end.minute) - (start.hour * 60 + start.minute)
+    return minutes_of(end) - minutes_of(start)
