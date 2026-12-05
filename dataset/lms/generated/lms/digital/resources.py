@@ -11,7 +11,8 @@ from sqlalchemy.orm import Session
 from lms.audit.service import changes
 from lms.auth.models import User
 from lms.catalog.models import Book
-from lms.core.errors import NotFound, ValidationFailed
+from lms.core.errors import ValidationFailed
+from lms.core.money import format_amount
 from lms.core.text import normalize
 from lms.digital import state
 from lms.digital.models import DigitalHold, DigitalLicense, DigitalResource
@@ -25,7 +26,6 @@ from lms.digital.schemas import (
     ResourceOut,
     resource_out,
 )
-from lms.core.money import format_amount
 from lms.purchasing.models import PurchaseOrder
 
 ORDER_STATUSES_FOR_LICENSE = ("ordered", "partially_received", "received")
@@ -171,7 +171,7 @@ def calendar(db: Session, resource: DigitalResource, first: datetime.date, last:
     days: list[tuple[datetime.date, int]] = []
     day = first
     while day <= last:
-        days.append((day, sum(lic.copies for lic in licenses if lic.counts_on(day))))
+        days.append((day, state.capacity_of(licenses, day)))
         day += datetime.timedelta(days=1)
     return days
 
@@ -180,10 +180,7 @@ def calendar(db: Session, resource: DigitalResource, first: datetime.date, last:
 
 
 def get_license_or_404(db: Session, license_id: int) -> DigitalLicense:
-    lic = db.get(DigitalLicense, license_id)
-    if lic is None:
-        raise NotFound(f"Digital license {license_id} does not exist", details={"resource": "digital_license", "id": license_id})
-    return lic
+    return state.get_or_404(db, DigitalLicense, license_id, "digital_license")
 
 
 def _copies_problem(resource: DigitalResource, copies: int) -> dict[str, str] | None:
