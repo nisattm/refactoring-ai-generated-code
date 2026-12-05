@@ -12,6 +12,9 @@ from lms.rooms.models import Room, RoomBan, RoomBooking, RoomBookingParticipant
 from lms.rooms.rules import ACTIVE_STATUSES, NO_SHOW_GRACE, QUOTA_STATUSES
 
 
+BOOKING_ORDER = (RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
+
+
 def is_due_no_show(booking: RoomBooking, now: datetime.datetime) -> bool:
     """LIB-ROOM-28: a ``booked`` booking more than 15 minutes past its start."""
     return booking.status == "booked" and now > booking.start_at + NO_SHOW_GRACE
@@ -39,7 +42,7 @@ def is_person(booking: RoomBooking, member_id: int) -> bool:
 
 def bookings_on(db: Session, day: datetime.date, statuses: Iterable[str] = ACTIVE_STATUSES) -> list[RoomBooking]:
     stmt = sa.select(RoomBooking).where(RoomBooking.date == day, RoomBooking.status.in_(tuple(statuses)))
-    return list(db.scalars(stmt.order_by(RoomBooking.date, RoomBooking.start_time, RoomBooking.id)))
+    return list(db.scalars(stmt.order_by(*BOOKING_ORDER)))
 
 
 def active_bookings_of_room(
@@ -88,14 +91,25 @@ def quota_minutes(db: Session, member_id: int, first: datetime.date, last: datet
     return sum(b.duration_minutes for b in db.scalars(stmt))
 
 
+def count_upcoming_active(db: Session, now: datetime.datetime, who: sa.ColumnElement[bool]) -> int:
+    """Active bookings with a start after now that match the ``who`` condition."""
+    stmt = sa.select(RoomBooking).where(RoomBooking.status.in_(ACTIVE_STATUSES), RoomBooking.date >= now.date(), who)
+    return sum(1 for b in db.scalars(stmt) if b.start_at > now and is_active(b, now))
+
+
 def future_organized_count(db: Session, member_id: int, now: datetime.datetime) -> int:
     """Active bookings with a start after now in which the member is the organizer."""
-    stmt = sa.select(RoomBooking).where(
-        RoomBooking.member_id == member_id,
-        RoomBooking.status.in_(ACTIVE_STATUSES),
-        RoomBooking.date >= now.date(),
-    )
-    return sum(1 for b in db.scalars(stmt) if b.start_at > now and is_active(b, now))
+    return count_upcoming_active(db, now, RoomBooking.member_id == member_id)
+
+
+def rooms_stmt(*, branch_id: int | None = None, kind: str | None = None) -> sa.Select[tuple[Room]]:
+    """Rooms ordered by branch and code, optionally of one branch and kind."""
+    stmt = sa.select(Room).order_by(Room.branch_id, Room.code, Room.id)
+    if branch_id is not None:
+        stmt = stmt.where(Room.branch_id == branch_id)
+    if kind is not None:
+        stmt = stmt.where(Room.kind == kind)
+    return stmt
 
 
 def bans_in_force(db: Session, member_id: int, *days: datetime.date) -> list[RoomBan]:

@@ -15,8 +15,16 @@ from lms.branches.models import Branch
 from lms.catalog.models import Copy
 from lms.core.errors import Conflict, NotFound, ValidationFailed
 from lms.core.text import normalize
-from lms.courses import placement
-from lms.courses.models import Course, Enrollment, ReadingListItem, ReserveLoan
+from lms.courses.errors import business_error
+from lms.courses.models import Course, Enrollment, ReserveLoan
+from lms.courses.queries import (
+    count_enrolled,
+    count_items,
+    count_reserved_for_course,
+    enrolled_member_ids,
+    is_enrolled,
+    open_loan_ids,
+)
 from lms.courses.reserve import take_all_off_reserve
 from lms.courses.schemas import (
     CourseOut,
@@ -32,10 +40,6 @@ from lms.members.models import Member
 from lms.notifications.service import notify_course
 
 
-def _error(code: str, message: str, **details: Any) -> Conflict:
-    return Conflict(message, code=code, details=details)
-
-
 def get_course_or_404(db: Session, course_id: int) -> Course:
     course = db.get(Course, course_id)
     if course is None:
@@ -46,36 +50,15 @@ def get_course_or_404(db: Session, course_id: int) -> Course:
 # --- representation and visibility ------------------------------------------------------------
 
 
-def count_enrolled(db: Session, course_id: int) -> int:
-    stmt = sa.select(sa.func.count()).select_from(Enrollment).where(
-        Enrollment.course_id == course_id, Enrollment.status == "enrolled"
-    )
-    return db.scalar(stmt) or 0
-
-
-def count_items(db: Session, course_id: int) -> int:
-    stmt = sa.select(sa.func.count()).select_from(ReadingListItem).where(
-        ReadingListItem.course_id == course_id, ReadingListItem.status != "removed"
-    )
-    return db.scalar(stmt) or 0
-
-
 def to_out(db: Session, course: Course) -> CourseOut:
     return CourseOut(
         **course_fields(
             course,
             enrolled=count_enrolled(db, course.id),
             items=count_items(db, course.id),
-            copies_on_reserve=placement.count_reserved_for_course(db, course.id),
+            copies_on_reserve=count_reserved_for_course(db, course.id),
         )
     )
-
-
-def is_enrolled(db: Session, course_id: int, member_id: int) -> bool:
-    stmt = sa.select(Enrollment.id).where(
-        Enrollment.course_id == course_id, Enrollment.member_id == member_id, Enrollment.status == "enrolled"
-    )
-    return db.scalar(stmt.limit(1)) is not None
 
 
 def member_role(db: Session, course: Course, member_id: int | None) -> str | None:
@@ -130,9 +113,9 @@ def check_course(
 ) -> None:
     """The three checks of LIB-CRS-02, in order."""
     if not branch.is_active:
-        raise _error("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", field="branch_id", id=branch.id)
+        raise business_error("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", field="branch_id", id=branch.id)
     if instructor.status == "passive" or instructor.membership_type != "academic":
-        raise _error(
+        raise business_error(
             "INSTRUCTOR_NOT_ACADEMIC", "The instructor must be an active academic member", field="instructor_id", id=instructor.id
         )
     stmt = sa.select(Course.id).where(Course.code == code, Course.term == term)
@@ -200,7 +183,7 @@ def update_course(db: Session, now: datetime.datetime, actor: User, course: Cour
         if problem is not None:
             raise ValidationFailed.single("ends_on", problem)
     if course.status == "closed":
-        raise _error("INVALID_COURSE_STATUS", "The course is closed", status=course.status)
+        raise business_error("INVALID_COURSE_STATUS", "The course is closed", status=course.status)
     branch = db.get(Branch, course.branch_id)
     instructor = db.get(Member, fields.get("instructor_id", course.instructor_id))
     assert branch is not None and instructor is not None
@@ -209,7 +192,7 @@ def update_course(db: Session, now: datetime.datetime, actor: User, course: Cour
     if limit is not None:
         enrolled = count_enrolled(db, course.id)
         if limit < enrolled:
-            raise _error(
+            raise business_error(
                 "ENROLLMENT_LIMIT_BELOW_ENROLLED", "The limit is below the number of enrolled members", enrolled=enrolled
             )
     old = _course_details(course)
@@ -233,11 +216,11 @@ def update_course(db: Session, now: datetime.datetime, actor: User, course: Cour
 
 def activate_course(db: Session, now: datetime.datetime, actor: User, course: Course) -> Course:
     if course.status != "draft":
-        raise _error("INVALID_COURSE_STATUS", "The course is not a draft", status=course.status)
+        raise business_error("INVALID_COURSE_STATUS", "The course is not a draft", status=course.status)
     if course.ends_on < now.date():
-        raise _error("COURSE_ENDED", "The course has already ended", ends_on=course.ends_on.isoformat())
+        raise business_error("COURSE_ENDED", "The course has already ended", ends_on=course.ends_on.isoformat())
     if count_items(db, course.id) == 0:
-        raise _error("COURSE_READING_LIST_EMPTY", "The course has no reading list items")
+        raise business_error("COURSE_READING_LIST_EMPTY", "The course has no reading list items")
     course.status = "active"
     course.activated_at = now
     record(
@@ -249,7 +232,7 @@ def activate_course(db: Session, now: datetime.datetime, actor: User, course: Co
         entity_id=course.id,
         details={"code": course.code},
     )
-    for member_id in placement.enrolled_member_ids(db, course.id):
+    for member_id in enrolled_member_ids(db, course.id):
         notify_course(
             db,
             now,
@@ -264,19 +247,15 @@ def activate_course(db: Session, now: datetime.datetime, actor: User, course: Co
 # --- LIB-CRS-06 ---------------------------------------------------------------------------------
 
 
-def open_loan_ids(db: Session, course_id: int) -> list[int]:
-    return placement.open_loan_ids(db, ReserveLoan.course_id == course_id)
-
-
 def close_course(
     db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date], course: Course
 ) -> int:
     """LIB-CRS-06. Returns the number of released copies."""
     if course.status not in ("draft", "active"):
-        raise _error("INVALID_COURSE_STATUS", "The course is closed", status=course.status)
-    loan_ids = open_loan_ids(db, course.id)
+        raise business_error("INVALID_COURSE_STATUS", "The course is closed", status=course.status)
+    loan_ids = open_loan_ids(db, ReserveLoan.course_id == course.id)
     if loan_ids:
-        raise _error("COURSE_HAS_OPEN_LOANS", "The course has open reserve loans", loan_ids=loan_ids)
+        raise business_error("COURSE_HAS_OPEN_LOANS", "The course has open reserve loans", loan_ids=loan_ids)
     return finish_close(db, now, actor, holidays, course)
 
 
@@ -322,7 +301,7 @@ def enroll(
 ) -> EnrollResultOut:
     """LIB-CRS-08."""
     if course.status == "closed":
-        raise _error("INVALID_COURSE_STATUS", "The course is closed", status=course.status)
+        raise business_error("INVALID_COURSE_STATUS", "The course is closed", status=course.status)
     enrolled: list[int] = []
     skipped: list[SkippedOut] = []
     for member_id in member_ids:
@@ -365,12 +344,12 @@ def get_enrollment_or_404(db: Session, enrollment_id: int) -> Enrollment:
 def drop(db: Session, now: datetime.datetime, actor: User, enrollment: Enrollment) -> Enrollment:
     """LIB-CRS-10."""
     if enrollment.status != "enrolled":
-        raise _error("ENROLLMENT_NOT_ACTIVE", "The enrollment is not active", status=enrollment.status)
-    loan_ids = placement.open_loan_ids(
+        raise business_error("ENROLLMENT_NOT_ACTIVE", "The enrollment is not active", status=enrollment.status)
+    loan_ids = open_loan_ids(
         db, ReserveLoan.course_id == enrollment.course_id, ReserveLoan.member_id == enrollment.member_id
     )
     if loan_ids:
-        raise _error("MEMBER_HAS_RESERVE_LOANS", "The member has open reserve loans of the course", loan_ids=loan_ids)
+        raise business_error("MEMBER_HAS_RESERVE_LOANS", "The member has open reserve loans of the course", loan_ids=loan_ids)
     drop_enrollment(db, now, actor.id, enrollment, "staff_request")
     return enrollment
 
