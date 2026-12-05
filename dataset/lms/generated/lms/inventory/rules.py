@@ -14,6 +14,11 @@ MISSING_LOST_DAYS = 90  # LIB-INV-23
 PROBLEM_RESULTS = ("unknown", "duplicate", "found_lost", "withdrawn", "wrong_branch", "unexpected_status", "out_of_scope")
 
 
+def is_on_shelf_of(status: str, current_branch_id: int | None, branch_id: int) -> bool:
+    """A copy with a shelf status that is at the branch of the count."""
+    return status in SHELF_STATUSES and current_branch_id == branch_id
+
+
 def in_prefix(shelf_location: str | None, prefix: str | None) -> bool:
     """32.1: a copy without ``shelf_location`` is outside a count with a prefix."""
     if prefix is None:
