@@ -14,7 +14,8 @@ from lms.core.money import Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.text import is_valid_email
 from lms.core.timeutil import format_datetime, parse_date
-from lms.ill.accrual import is_overdue, late_fee_on
+from lms.ill.accrual import is_outgoing_overdue, is_overdue, late_fee_on
+from lms.ill.common import iso_or_none
 from lms.ill.models import IllOutgoing, IllPartner, IllRequest
 
 RequestStatus = Literal[
@@ -42,7 +43,7 @@ def _parse_date_value(value: Any) -> datetime.date:
 DateValue = Annotated[datetime.date, BeforeValidator(_parse_date_value)]
 
 
-def _email(value: str) -> str:
+def _normalize_email(value: str) -> str:
     value = value.lower()
     if len(value) > 254 or not is_valid_email(value):
         raise ValueError("invalid e-mail address")
@@ -65,6 +66,7 @@ def fee_range_problems(
 
 # --- partners ---------------------------------------------------------------------
 
+
 class _RangeChecks:
     @field_validator("request_fee", "daily_late_fee", "max_outgoing", check_fields=False)
     @classmethod
@@ -76,7 +78,6 @@ class _RangeChecks:
         if problems:
             raise ValueError(problems[0]["problem"])
         return value
-
 
 
 class PartnerCreateIn(_RangeChecks, RequestModel):
@@ -98,7 +99,7 @@ class PartnerCreateIn(_RangeChecks, RequestModel):
     @field_validator("email")
     @classmethod
     def _email(cls, value: str) -> str:
-        return _email(value)
+        return _normalize_email(value)
 
 
 class PartnerPatchIn(_RangeChecks, RequestModel):
@@ -114,7 +115,7 @@ class PartnerPatchIn(_RangeChecks, RequestModel):
     @field_validator("email")
     @classmethod
     def _email(cls, value: str) -> str:
-        return _email(value)
+        return _normalize_email(value)
 
 
 class PartnerOut(BaseModel):
@@ -222,10 +223,6 @@ class RequestOut(BaseModel):
     accrued_late_fee: str
 
 
-def _date_str(value: datetime.date | None) -> str | None:
-    return value.isoformat() if value is not None else None
-
-
 def request_out(r: IllRequest, today: datetime.date) -> RequestOut:
     overdue = is_overdue(r, today)
     return RequestOut(
@@ -238,15 +235,15 @@ def request_out(r: IllRequest, today: datetime.date) -> RequestOut:
         partner_id=r.partner_id,
         tried_partner_ids=list(r.tried_partner_ids or []),
         pickup_branch_id=r.pickup_branch_id,
-        received_on=_date_str(r.received_on),
-        collect_until=_date_str(r.collect_until),
-        partner_due_on=_date_str(r.partner_due_on),
-        due_on=_date_str(r.due_on),
+        received_on=iso_or_none(r.received_on),
+        collect_until=iso_or_none(r.collect_until),
+        partner_due_on=iso_or_none(r.partner_due_on),
+        due_on=iso_or_none(r.due_on),
         replacement_cost=format_amount(r.replacement_cost) if r.replacement_cost is not None else None,
         renewal=r.renewal,
-        collected_on=_date_str(r.collected_on),
-        returned_on=_date_str(r.returned_on),
-        closed_on=_date_str(r.closed_on),
+        collected_on=iso_or_none(r.collected_on),
+        returned_on=iso_or_none(r.returned_on),
+        closed_on=iso_or_none(r.closed_on),
         cancel_reason=r.cancel_reason,
         reject_reason=r.reject_reason,
         created_at=format_datetime(r.created_at),
@@ -283,10 +280,6 @@ class OutgoingOut(BaseModel):
     barcode: str | None
 
 
-def outgoing_overdue(o: IllOutgoing, today: datetime.date) -> bool:
-    return o.status == "shipped" and o.due_on is not None and today > o.due_on
-
-
 def outgoing_out(o: IllOutgoing, today: datetime.date, book_title: str, barcode: str | None) -> OutgoingOut:
     return OutgoingOut(
         id=o.id,
@@ -294,12 +287,12 @@ def outgoing_out(o: IllOutgoing, today: datetime.date, book_title: str, barcode:
         book_id=o.book_id,
         status=o.status,
         copy_id=o.copy_id,
-        shipped_on=_date_str(o.shipped_on),
-        due_on=_date_str(o.due_on),
-        returned_on=_date_str(o.returned_on),
+        shipped_on=iso_or_none(o.shipped_on),
+        due_on=iso_or_none(o.due_on),
+        returned_on=iso_or_none(o.returned_on),
         amount_due=format_amount(o.amount_due) if o.amount_due is not None else None,
         created_at=format_datetime(o.created_at),
-        overdue=outgoing_overdue(o, today),
+        overdue=is_outgoing_overdue(o, today),
         book_title=book_title,
         barcode=barcode,
     )

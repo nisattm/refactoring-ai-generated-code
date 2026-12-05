@@ -41,6 +41,10 @@ class Announcement(Base):
             and (self.expires_at is None or now < self.expires_at)
         )
 
+    def is_scheduled(self, now: datetime.datetime) -> bool:
+        """35.1: ``published`` but ``publish_at`` is still in the future."""
+        return self.status == "published" and self.publish_at > now
+
 
 class ReadMark(Base):
     __tablename__ = "announcement_reads"
@@ -71,6 +75,10 @@ class Thread(Base):
     created_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
     closed_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
     first_reply_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
+
+    def is_overdue(self, now: datetime.datetime) -> bool:
+        """An ``open`` thread whose answer is due and has not come by ``now``."""
+        return self.status == "open" and self.due_at is not None and now > self.due_at
 
 
 class Message(Base):
