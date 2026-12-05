@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import re
 from typing import Annotated, Literal
 
@@ -14,17 +15,17 @@ from lms.core.schemas import RequestModel
 from lms.core.text import is_valid_email
 from lms.core.timeutil import format_datetime
 from lms.courses.schemas import CourseReservesSummaryOut
-from lms.donations.summary import DonationSummaryOut
-from lms.fines.schemas import BalanceOut
-from lms.members.models import Member
 from lms.digital.schemas import DigitalSummaryOut
+from lms.donations.summary import DonationSummaryOut
 from lms.equipment.schemas import EquipmentSummaryOut
 from lms.events.schemas import EventSummaryOut
+from lms.fines.schemas import BalanceOut
 from lms.ill.schemas import IllSummaryOut
-from lms.rooms.schemas import RoomSummaryOut
+from lms.members.models import Member
 from lms.messaging.schemas import MessagesSummaryOut
 from lms.printing.schemas import PrintingSummaryOut
 from lms.programs.schemas import ProgramSummaryOut
+from lms.rooms.schemas import RoomSummaryOut
 from lms.suggestions.schemas import SuggestionSummaryOut
 
 MembershipTypeName = Literal["student", "academic", "staff", "guest"]
@@ -129,7 +130,7 @@ class MemberMeOut(MemberOut):
     free_pages_left: int
 
 
-def member_out(member: Member, today) -> MemberOut:  # noqa: ANN001
+def member_out(member: Member, today: datetime.date) -> MemberOut:
     return MemberOut(
         id=member.id,
         member_no=member.member_no,
