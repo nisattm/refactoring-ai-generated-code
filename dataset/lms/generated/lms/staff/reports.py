@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from lms.auth.models import User
 from lms.rooms.schemas import format_time
+from lms.staff.calc import days_between
 from lms.staff.leave import working_days
 from lms.staff.models import COUNTING_STATUSES, LeaveRequest, Shift, StaffProfile
 from lms.staff.schedule import load_schedule
@@ -24,7 +25,6 @@ from lms.staff.schemas import (
 )
 
 _HALF = datetime.timedelta(minutes=30)
-_DAY = datetime.timedelta(days=1)
 
 
 def _hours(minutes: int) -> float:
@@ -85,7 +85,10 @@ def staff_hours(
     return items
 
 
-def _slots(db: Session, holidays: Container[datetime.date], branch_id: int, day: datetime.date) -> tuple[bool, int, list[SlotOut]]:
+def _slots(
+    db: Session, holidays: Container[datetime.date], branch_id: int, day: datetime.date
+) -> tuple[bool, int, list[SlotOut]]:
+    """Whether the branch is open on ``day``, its minimum staff and the half-hour slots of that day."""
     schedule = load_schedule(db, branch_id)
     if not schedule.is_open_on(day, holidays):
         return False, schedule.min_staff, []
@@ -119,10 +122,8 @@ def understaffed_days(
 ) -> CoverageRangeOut:
     """LIB-STF-45."""
     days: list[MissingDayOut] = []
-    day = first
-    while day <= last:
+    for day in days_between(first, last):
         is_open, _, slots = _slots(db, holidays, branch_id, day)
         if is_open:
             days.append(MissingDayOut(date=day, missing_slots=sum(1 for s in slots if not s.ok)))
-        day += _DAY
     return CoverageRangeOut(branch_id=branch_id, days=days)

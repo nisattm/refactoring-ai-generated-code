@@ -29,8 +29,8 @@ def create_reservations(
 ) -> None:
     """LIB-SUG-33: the member, then each supporter with ``reserve_on_arrival`` (in support order), reserve the book
     for pickup at the branch of the suggestion. A person for whom LIB-RES-02 fails is skipped."""
-    people = [suggestion.member_id]
-    people += [s.member_id for s in supporters_of(db, suggestion.id) if s.reserve_on_arrival]
+    supporters = supporters_of(db, suggestion.id)
+    people = [suggestion.member_id, *(s.member_id for s in supporters if s.reserve_on_arrival)]
     for member_id in people:
         try:
             create_reservation(
