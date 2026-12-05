@@ -13,6 +13,7 @@ from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
 
 OPEN_STATUSES = ("submitted", "approved", "ordered")
+REVIEWABLE_STATUSES = ("submitted", "approved")  # may still be rejected, merged into or withdrawn by staff
 
 
 class Suggestion(Base):
