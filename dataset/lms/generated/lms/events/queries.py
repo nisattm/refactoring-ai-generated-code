@@ -105,6 +105,16 @@ def count_with_status(db: Session, event_id: int, *statuses: str) -> int:
     return db.scalar(stmt) or 0
 
 
+def active_registrations(db: Session, event_id: int) -> list[EventRegistration]:
+    """``registered`` and ``waitlisted`` registrations of the event, ordered by id."""
+    stmt = (
+        sa.select(EventRegistration)
+        .where(EventRegistration.event_id == event_id, EventRegistration.status.in_(ACTIVE_REGISTRATION_STATUSES))
+        .order_by(EventRegistration.id)
+    )
+    return list(db.scalars(stmt))
+
+
 def has_registration(db: Session, event_id: int) -> bool:
     return db.scalar(sa.select(EventRegistration.id).where(EventRegistration.event_id == event_id).limit(1)) is not None
 
@@ -134,6 +144,26 @@ def position_of(db: Session, registration: EventRegistration) -> int | None:
         ),
     )
     return 1 + (db.scalar(earlier) or 0)
+
+
+def count_no_shows(
+    db: Session, member_id: int, first: datetime.date, last: datetime.date, *, after: datetime.date | None = None
+) -> int:
+    """No-show registrations of the member for events dated ``first``..``last`` (and after ``after`` if given)."""
+    stmt = (
+        sa.select(sa.func.count())
+        .select_from(EventRegistration)
+        .join(Event, Event.id == EventRegistration.event_id)
+        .where(
+            EventRegistration.member_id == member_id,
+            EventRegistration.status == "no_show",
+            Event.date >= first,
+            Event.date <= last,
+        )
+    )
+    if after is not None:
+        stmt = stmt.where(Event.date > after)
+    return db.scalar(stmt) or 0
 
 
 def active_upcoming_registrations(

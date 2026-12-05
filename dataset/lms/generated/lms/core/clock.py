@@ -17,10 +17,15 @@ class SystemClock:
         return datetime.datetime.now(LOCAL_TZ)
 
 
+def is_aware(value: datetime.datetime) -> bool:
+    """True if ``value`` carries a UTC offset."""
+    return value.tzinfo is not None and value.utcoffset() is not None
+
+
 def _require_aware(value: datetime.datetime) -> datetime.datetime:
     if not isinstance(value, datetime.datetime):
         raise ValueError("now must be a datetime")
-    if value.tzinfo is None or value.utcoffset() is None:
+    if not is_aware(value):
         raise ValueError("now must be timezone-aware")
     return value
 
