@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+from collections.abc import Callable
 from typing import Any
 
 import sqlalchemy as sa
@@ -11,17 +12,15 @@ from sqlalchemy.orm import Session
 from lms.audit.service import record
 from lms.auth.models import User
 from lms.branches.models import Branch
-from lms.core.clock import LOCAL_TZ
 from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_found
 from lms.core.money import format_amount
 from lms.core.timeutil import format_datetime
 from lms.donations import donors, usage
 from lms.donations.models import Donation, DonationItem, Donor
-from lms.donations.rules import OFFER_LIMIT
+from lms.donations.rules import MIN_PUBLICATION_YEAR, OFFER_LIMIT, day_start
 from lms.donations.schemas import DonationOut, ItemIn, ItemOut
 from lms.members.models import Member
-
-MIN_YEAR = 1450
+from lms.notifications.service import notify_donation
 
 
 def get_donation_or_404(db: Session, donation_id: int) -> Donation:
@@ -29,6 +28,14 @@ def get_donation_or_404(db: Session, donation_id: int) -> Donation:
     if donation is None:
         raise NotFound(f"Donation {donation_id} does not exist", details={"resource": "donation", "id": donation_id})
     return donation
+
+
+def _optional[T](fmt: Callable[[T], str], value: T | None) -> str | None:
+    return None if value is None else fmt(value)
+
+
+def optional_iso(day: datetime.date | None) -> str | None:
+    return None if day is None else day.isoformat()
 
 
 def items_of(db: Session, donation_id: int) -> list[DonationItem]:
@@ -50,7 +57,7 @@ def item_out(item: DonationItem) -> ItemOut:
         decline_reason=item.decline_reason,
         book_id=item.book_id,
         accepted_quantity=item.accepted_quantity,
-        estimated_value=format_amount(item.estimated_value) if item.estimated_value is not None else None,
+        estimated_value=_optional(format_amount, item.estimated_value),
         received_quantity=item.received_quantity,
     )
 
@@ -67,9 +74,9 @@ def to_out(db: Session, donation: Donation) -> DonationOut:
         items_count=len(items),
         copies_offered=sum(i.quantity for i in items),
         offered_at=format_datetime(donation.offered_at),
-        reviewed_at=format_datetime(donation.reviewed_at) if donation.reviewed_at is not None else None,
-        received_at=format_datetime(donation.received_at) if donation.received_at is not None else None,
-        expected_by=donation.expected_by.isoformat() if donation.expected_by is not None else None,
+        reviewed_at=_optional(format_datetime, donation.reviewed_at),
+        received_at=_optional(format_datetime, donation.received_at),
+        expected_by=optional_iso(donation.expected_by),
         cancel_reason=donation.cancel_reason,
         receipt_no=donation.receipt_no,
     )
@@ -85,7 +92,10 @@ def invalid_status(donation: Donation, action: str) -> Conflict:
 
 def _check_years(items: list[ItemIn], year: int) -> None:
     problems = [
-        {"field": f"items.{index}.publication_year", "problem": f"publication_year must be between {MIN_YEAR} and {year}"}
+        {
+            "field": f"items.{index}.publication_year",
+            "problem": f"publication_year must be between {MIN_PUBLICATION_YEAR} and {year}",
+        }
         for index, item in enumerate(items)
         if item.publication_year > year
     ]
@@ -120,10 +130,26 @@ def _item_summary(item: DonationItem | ItemIn) -> dict[str, Any]:
     }
 
 
-def _inactive_branch(branch: Branch, field: str) -> Conflict:
+def inactive_branch(branch: Branch, field: str = "branch_id") -> Conflict:
     return Conflict(
         f"Branch {branch.code} is inactive", code="BRANCH_INACTIVE", details={"field": field, "id": branch.id}
     )
+
+
+def require_active_branch(db: Session, donation: Donation) -> None:
+    """LIB-BR-04: the branch of the donation must accept changes."""
+    branch = db.get(Branch, donation.branch_id)
+    assert branch is not None
+    if not branch.is_active:
+        raise inactive_branch(branch)
+
+
+def notify_donor(
+    db: Session, now: datetime.datetime, donor: Donor | None, donation: Donation, type_: str, message: str
+) -> None:
+    """Notifies the member behind the donor, if there is one."""
+    if donor is not None and donor.member_id is not None:
+        notify_donation(db, now, donor.member_id, type_, message, donation_id=donation.id)
 
 
 # --- offers ---------------------------------------------------------------------------------
@@ -153,7 +179,7 @@ def offer(
     else:
         donor = donors.member_donor(db, now, actor, member)
     if not branch.is_active:
-        raise _inactive_branch(branch, "branch_id")
+        raise inactive_branch(branch)
     if not donor.is_active:
         raise Conflict("The donor is inactive", code="DONOR_INACTIVE", details={"id": donor.id})
     if member is not None and member.status == "passive":
@@ -194,7 +220,7 @@ def update_offer(
         if branch is None:
             raise reference_not_found("branch_id", fields["branch_id"])
         if not branch.is_active:
-            raise _inactive_branch(branch, "branch_id")
+            raise inactive_branch(branch)
     if donation.status != "offered":
         raise invalid_status(donation, "change")
     diff: dict[str, Any] = {}
@@ -242,10 +268,6 @@ def cancel(db: Session, now: datetime.datetime, actor: User, donation: Donation,
 # --- reading ----------------------------------------------------------------------------------
 
 
-def _day_start(day: datetime.date) -> datetime.datetime:
-    return datetime.datetime.combine(day, datetime.time.min, LOCAL_TZ)
-
-
 def list_stmt(
     *,
     status: str | None = None,
@@ -264,9 +286,9 @@ def list_stmt(
     if branch_id is not None:
         stmt = stmt.where(Donation.branch_id == branch_id)
     if first is not None:
-        stmt = stmt.where(Donation.offered_at >= _day_start(first))
+        stmt = stmt.where(Donation.offered_at >= day_start(first))
     if last is not None and last < datetime.date.max:
-        stmt = stmt.where(Donation.offered_at < _day_start(last + datetime.timedelta(days=1)))
+        stmt = stmt.where(Donation.offered_at < day_start(last + datetime.timedelta(days=1)))
     if member_id is not None:
         stmt = stmt.where(Donation.donor_id.in_(sa.select(Donor.id).where(Donor.member_id == member_id)))
     return stmt

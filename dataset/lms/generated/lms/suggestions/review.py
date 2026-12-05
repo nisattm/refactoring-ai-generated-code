@@ -13,12 +13,12 @@ from sqlalchemy.orm import Session
 from lms.audit.service import changes, record
 from lms.auth.models import User
 from lms.catalog.models import Book
-from lms.core.errors import Conflict, Forbidden, NotFound, ValidationFailed, reference_not_found
+from lms.core.errors import Conflict, Forbidden, ValidationFailed, reference_not_found
 from lms.core.money import format_amount
 from lms.notifications.service import notify_suggestion
 from lms.suggestions import arrival, rules
 from lms.suggestions.models import Suggestion, Support
-from lms.suggestions.service import invalid_status, supporters_of
+from lms.suggestions.service import get_suggestion_or_404, invalid_status, supporters_of
 
 LIBRARIAN_LIMIT = Decimal(rules.LIBRARIAN_LIMIT)
 
@@ -163,11 +163,7 @@ def merge(
     db: Session, now: datetime.datetime, actor: User, source: Suggestion, target_id: int
 ) -> Suggestion:
     """LIB-SUG-22."""
-    target = db.get(Suggestion, target_id)
-    if target is None:
-        raise NotFound(
-            f"Suggestion {target_id} does not exist", details={"resource": "suggestion", "id": target_id}
-        )
+    target = get_suggestion_or_404(db, target_id)
     if source.status != "submitted":
         raise invalid_status(source, "merge")
     if target.status not in ("submitted", "approved"):

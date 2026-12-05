@@ -26,12 +26,7 @@ def settings_of(db: Session, branch_id: int) -> dict[str, Any]:
     row = db.get(AccessSettings, branch_id)
     if row is None:
         return dict(DEFAULTS)
-    return {
-        "capacity": row.capacity,
-        "guest_entry": row.guest_entry,
-        "day_passes": row.day_passes,
-        "day_pass_price": row.day_pass_price,
-    }
+    return {name: getattr(row, name) for name in DEFAULTS}
 
 
 def settings_out(db: Session, branch_id: int) -> SettingsOut:
@@ -47,17 +42,16 @@ def settings_out(db: Session, branch_id: int) -> SettingsOut:
 
 def count_inside(db: Session, branch_id: int) -> tuple[int, int]:
     """(members, visitors) with an open visit at the branch."""
-    members = db.scalar(
-        sa.select(sa.func.count())
-        .select_from(Visit)
-        .where(Visit.branch_id == branch_id, Visit.left_at.is_(None), Visit.member_id.is_not(None))
-    )
-    visitors = db.scalar(
-        sa.select(sa.func.count())
-        .select_from(Visit)
-        .where(Visit.branch_id == branch_id, Visit.left_at.is_(None), Visit.day_pass_id.is_not(None))
-    )
-    return members or 0, visitors or 0
+
+    def count_open(who: sa.ColumnElement[bool]) -> int:
+        stmt = (
+            sa.select(sa.func.count())
+            .select_from(Visit)
+            .where(Visit.branch_id == branch_id, Visit.left_at.is_(None), who)
+        )
+        return db.scalar(stmt) or 0
+
+    return count_open(Visit.member_id.is_not(None)), count_open(Visit.day_pass_id.is_not(None))
 
 
 def occupancy(db: Session, branch_id: int) -> int:
@@ -84,10 +78,8 @@ def update_settings(
     if row is None:
         row = AccessSettings(branch_id=branch_id)
         db.add(row)
-    row.capacity = new["capacity"]
-    row.guest_entry = new["guest_entry"]
-    row.day_passes = new["day_passes"]
-    row.day_pass_price = new["day_pass_price"]
+    for name, value in new.items():
+        setattr(row, name, value)
     db.flush()
 
     def plain(values: dict[str, Any]) -> dict[str, Any]:

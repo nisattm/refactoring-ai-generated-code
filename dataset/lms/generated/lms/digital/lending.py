@@ -9,7 +9,6 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.auth.models import User
-from lms.core.errors import NotFound
 from lms.core.timeutil import format_datetime
 from lms.digital import state
 from lms.digital.models import DigitalLoan, DigitalResource
@@ -19,10 +18,7 @@ from lms.members.models import Member
 
 
 def get_loan_or_404(db: Session, loan_id: int) -> DigitalLoan:
-    loan = db.get(DigitalLoan, loan_id)
-    if loan is None:
-        raise NotFound(f"Digital loan {loan_id} does not exist", details={"resource": "digital_loan", "id": loan_id})
-    return loan
+    return state.get_or_404(db, DigitalLoan, loan_id, "loan", "digital_loan")
 
 
 def _loan_period(resource: DigitalResource) -> datetime.timedelta:
@@ -38,21 +34,9 @@ def borrow(
     member: Member,
 ) -> DigitalLoan:
     """LIB-DIG-15 to LIB-DIG-17."""
-    if resource.kind != "ebook":
-        raise state.error("WRONG_RESOURCE_KIND", "The resource is a database, not an e-book", kind=resource.kind)
+    state.require_kind(resource, "ebook")
     state.check_member_and_resource(db, now, holidays, resource, member)
-    already = db.scalar(
-        sa.select(DigitalLoan.id)
-        .where(
-            DigitalLoan.member_id == member.id,
-            DigitalLoan.resource_id == resource.id,
-            DigitalLoan.status == "open",
-            DigitalLoan.due_at > now,
-        )
-        .limit(1)
-    )
-    if already is not None:
-        raise state.error("ALREADY_BORROWED", "The member has already borrowed this e-book", loan_id=already)
+    state.require_not_borrowed(db, member.id, resource.id, now)
     limit = DIGITAL_RULES[member.membership_type].loans
     if state.member_active_loans(db, member.id, now) >= limit:
         raise state.error("DIGITAL_LOAN_LIMIT_REACHED", "The member has reached the digital loan limit", limit=limit)
@@ -167,7 +151,7 @@ def loan_list_stmt(
     if resource_id is not None:
         stmt = stmt.where(DigitalLoan.resource_id == resource_id)
     if status == "open":
-        stmt = stmt.where(DigitalLoan.status == "open", DigitalLoan.due_at > now)
+        stmt = stmt.where(state.loan_is_active(now))
     elif status == "expired":
         stmt = stmt.where(
             sa.or_(DigitalLoan.status == "expired", sa.and_(DigitalLoan.status == "open", DigitalLoan.due_at <= now))
