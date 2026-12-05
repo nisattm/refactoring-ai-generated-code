@@ -51,12 +51,10 @@ def on_member_deactivated(db: Session, now: datetime.datetime, member_id: int) -
     """LIB-ACC-36: the active card is revoked and an open visit is ended."""
     card = active_card(db, member_id)
     if card is not None:
-        card.status = "revoked"
-        card.ended_on = now.date()
+        card.end("revoked", now.date())
     visit = open_visit_of_member(db, member_id)
     if visit is not None:
-        visit.left_at = now
-        visit.closed_by = "staff"
+        visit.close(now, "staff")
     db.flush()
 
 

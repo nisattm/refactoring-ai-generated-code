@@ -53,7 +53,7 @@ def messaging_report(
         by_category=ByCategoryOut(**{c: sum(1 for t in threads if t.category == c) for c in CATEGORIES}),
         answered=len(replied),
         average_first_reply_hours=_mean(hours),
-        overdue_now=sum(1 for t in threads if t.status == "open" and t.due_at is not None and now > t.due_at),
+        overdue_now=sum(1 for t in threads if t.is_overdue(now)),
         closed=sum(1 for t in threads if t.status == "closed"),
         average_rating=_mean(ratings),
         announcements=AnnouncementsReportOut(

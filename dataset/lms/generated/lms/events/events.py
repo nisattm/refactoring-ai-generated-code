@@ -17,12 +17,8 @@ from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_
 from lms.core.money import format_amount
 from lms.core.text import normalize
 from lms.events import queries
-from lms.events.lifecycle import (
-    active_registrations,
-    cancel_event,
-    event_label,
-    promote_waiting,
-)
+from lms.events.errors import business_error as _error
+from lms.events.lifecycle import cancel_event, event_label, promote_waiting
 from lms.events.models import Event, EventSeries
 from lms.events.rules import (
     MAX_DURATION_MINUTES,
@@ -36,10 +32,6 @@ from lms.rooms.queries import active_bookings_of_room
 from lms.rooms.schemas import format_time, minutes_of
 from lms.staff.models import StaffProfile
 from lms.staff.schedule import load_schedule
-
-
-def _error(code: str, message: str, **details: Any) -> Conflict:
-    return Conflict(message, code=code, details=details)
 
 
 def get_event_or_404(db: Session, event_id: int) -> Event:
@@ -259,6 +251,29 @@ def _require_open(event: Event, now: datetime.datetime) -> None:
         raise _error("INVALID_EVENT_STATUS", "The event cannot be changed in its status", status=event.status)
 
 
+def _notify_changed(db: Session, now: datetime.datetime, event: Event) -> None:
+    for reg in queries.active_registrations(db, event.id):
+        notify_event(
+            db,
+            now,
+            reg.member_id,
+            "event_changed",
+            f"The event {event_label(event)} was changed.",
+            event_id=event.id,
+        )
+
+
+def _check_registration_limits(db: Session, event: Event, fields: dict[str, Any]) -> None:
+    """LIB-EVT-06, LIB-EVT-07: the fee and the capacity against existing registrations."""
+    if "fee" in fields and fields["fee"] != event.fee and queries.has_registration(db, event.id):
+        raise _error("FEE_LOCKED", "The fee cannot be changed once the event has registrations")
+    registered = queries.count_with_status(db, event.id, "registered")
+    if "capacity" in fields and fields["capacity"] < registered:
+        raise _error(
+            "CAPACITY_BELOW_REGISTERED", "The capacity is below the number of registrations", registered=registered
+        )
+
+
 def update_event(
     db: Session,
     now: datetime.datetime,
@@ -302,15 +317,9 @@ def update_event(
     if event.status == "published":
         check_on_shift(db, candidate)
 
-    if "fee" in fields and fields["fee"] != event.fee and queries.has_registration(db, event.id):
-        raise _error("FEE_LOCKED", "The fee cannot be changed once the event has registrations")
-    registered = queries.count_with_status(db, event.id, "registered")
-    if "capacity" in fields and fields["capacity"] < registered:
-        raise _error(
-            "CAPACITY_BELOW_REGISTERED", "The capacity is below the number of registrations", registered=registered
-        )
+    _check_registration_limits(db, event, fields)
 
-    old = _snapshot(event)
+    old =_snapshot(event)
     old_capacity = event.capacity
     for name, value in new.items():
         setattr(event, name, value)
@@ -320,15 +329,7 @@ def update_event(
             db, at=now, event="event_updated", actor_user_id=actor.id, entity_type="event", entity_id=event.id, details=diff
         )
     if event.status == "published" and any(k in diff for k in ("date", "start_time", "end_time", "room_id")):
-        for reg in active_registrations(db, event.id):
-            notify_event(
-                db,
-                now,
-                reg.member_id,
-                "event_changed",
-                f"The event {event_label(event)} was changed.",
-                event_id=event.id,
-            )
+        _notify_changed(db, now, event)
     if event.capacity > old_capacity:
         db.flush()
         promote_waiting(db, now, actor, event)
@@ -491,5 +492,3 @@ def list_events(
     if not needle:
         return stmt
     return [e for e in db.scalars(stmt) if needle in normalize(e.title)]
-
-

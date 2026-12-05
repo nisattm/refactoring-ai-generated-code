@@ -10,8 +10,8 @@ import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import record
 from lms.core.clock import LOCAL_TZ
+from lms.suggestions.journal import record_suggestion_event
 from lms.suggestions.models import OPEN_STATUSES, Suggestion, Support
 from lms.suggestions.schemas import SuggestionSummaryOut
 
@@ -85,14 +85,13 @@ def on_member_deactivated(db: Session, now: datetime.datetime, actor_user_id: in
     for suggestion in submitted:
         suggestion.status = "withdrawn"
         suggestion.withdraw_reason = "member_deactivated"
-        record(
+        record_suggestion_event(
             db,
-            at=now,
-            event="suggestion_withdrawn",
-            actor_user_id=actor_user_id,
-            entity_type="suggestion",
-            entity_id=suggestion.id,
-            details={"member_id": member_id, "withdraw_reason": "member_deactivated"},
+            now,
+            actor_user_id,
+            "suggestion_withdrawn",
+            suggestion.id,
+            {"member_id": member_id, "withdraw_reason": "member_deactivated"},
         )
     supports = db.execute(
         sa.select(Support, Suggestion.id)
@@ -102,14 +101,13 @@ def on_member_deactivated(db: Session, now: datetime.datetime, actor_user_id: in
     ).all()
     for support, suggestion_id in supports:
         db.delete(support)
-        record(
+        record_suggestion_event(
             db,
-            at=now,
-            event="suggestion_support_removed",
-            actor_user_id=actor_user_id,
-            entity_type="suggestion",
-            entity_id=suggestion_id,
-            details={"member_id": member_id, "reason": "member_deactivated"},
+            now,
+            actor_user_id,
+            "suggestion_support_removed",
+            suggestion_id,
+            {"member_id": member_id, "reason": "member_deactivated"},
         )
     db.flush()
 
@@ -119,6 +117,12 @@ def open_count(db: Session, member_id: int) -> int:
     stmt = sa.select(sa.func.count()).select_from(Suggestion).where(
         Suggestion.member_id == member_id, Suggestion.status.in_(OPEN_STATUSES)
     )
+    return db.scalar(stmt) or 0
+
+
+def supporter_count(db: Session, suggestion_id: int) -> int:
+    """Members who support the suggestion."""
+    stmt = sa.select(sa.func.count()).select_from(Support).where(Support.suggestion_id == suggestion_id)
     return db.scalar(stmt) or 0
 
 
