@@ -22,9 +22,14 @@ from lms.courses.models import (
 from lms.notifications.service import notify_course
 
 
-def copies_on_reserve_of_item(db: Session, item_id: int) -> list[Copy]:
-    stmt = sa.select(Copy).where(Copy.reserve_item_id == item_id, Copy.status == "on_reserve").order_by(Copy.id)
-    return list(db.scalars(stmt))
+def item_book_title(db: Session, item_id: int) -> str:
+    """Title of the book of a reading list item; empty when unknown."""
+    stmt = sa.select(Book.title).join(ReadingListItem, ReadingListItem.book_id == Book.id).where(ReadingListItem.id == item_id)
+    return db.scalar(stmt) or ""
+
+
+def course_code(db: Session, course_id: int) -> str:
+    return db.scalar(sa.select(Course.code).where(Course.id == course_id)) or ""
 
 
 def count_reserved(db: Session, item_id: int) -> int:

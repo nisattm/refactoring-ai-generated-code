@@ -27,6 +27,7 @@ from lms.equipment.models import (
     EquipmentTraining,
     EquipmentType,
 )
+from lms.equipment.rules import is_overdue
 
 PeriodUnit = Literal["hours", "working_days"]
 ItemStatus = Literal["available", "on_loan", "in_repair", "lost", "retired"]
@@ -70,6 +71,12 @@ StartsAt = Annotated[datetime.datetime, BeforeValidator(_parse_starts_at)]
 
 def _upper_code(value: str) -> str:
     return value.upper()
+
+
+def _check_item_value(value: Decimal) -> Decimal:
+    if not MIN_VALUE <= value <= MAX_VALUE:
+        raise ValueError("value must be between 1.00 and 100000.00")
+    return value
 
 
 def type_range_problems(
@@ -167,9 +174,7 @@ class ItemCreateIn(RequestModel):
     @field_validator("value")
     @classmethod
     def _value(cls, value: Decimal) -> Decimal:
-        if not MIN_VALUE <= value <= MAX_VALUE:
-            raise ValueError("value must be between 1.00 and 100000.00")
-        return value
+        return _check_item_value(value)
 
 
 class ItemPatchIn(RequestModel):
@@ -180,9 +185,7 @@ class ItemPatchIn(RequestModel):
     @field_validator("value")
     @classmethod
     def _value(cls, value: Decimal) -> Decimal:
-        if not MIN_VALUE <= value <= MAX_VALUE:
-            raise ValueError("value must be between 1.00 and 100000.00")
-        return value
+        return _check_item_value(value)
 
 
 class ItemOut(BaseModel):
@@ -292,7 +295,7 @@ def loan_out(
         asset_tag=asset_tag,
         type_id=loan.type_id,
         type_code=type_code,
-        overdue=loan.status == "open" and now > loan.due_at + datetime.timedelta(minutes=15),
+        overdue=loan.status == "open" and is_overdue(loan.due_at, now),
         accrued_late_fee=format_amount(accrued),
     )
 

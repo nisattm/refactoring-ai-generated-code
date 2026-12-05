@@ -9,6 +9,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.equipment.models import EquipmentItem, EquipmentLoan, EquipmentReservation
+from lms.equipment.queries import count_where
 from lms.equipment.rules import (
     COLLECT_LATE,
     FAR_FUTURE,
@@ -39,12 +40,13 @@ def loan_interval(loan: EquipmentLoan, now: datetime.datetime) -> Interval:
 
 def capacity(db: Session, type_id: int, branch_id: int) -> int:
     """The number of lendable items of the type at the branch."""
-    stmt = sa.select(sa.func.count()).select_from(EquipmentItem).where(
+    return count_where(
+        db,
+        EquipmentItem,
         EquipmentItem.type_id == type_id,
         EquipmentItem.branch_id == branch_id,
         EquipmentItem.status.in_(LENDABLE_STATUSES),
     )
-    return db.scalar(stmt) or 0
 
 
 def existing_intervals(

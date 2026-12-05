@@ -42,6 +42,15 @@ def shipment_out(db: Session, shipment: Shipment) -> ShipmentOut:
     )
 
 
+def _fits_shipment(job: RepairJob, supplier_id: int, branch_id: int) -> bool:
+    return (
+        job.status == "approved"
+        and job.provider == "supplier"
+        and job.supplier_id == supplier_id
+        and job.branch_id == branch_id
+    )
+
+
 def create_shipment(
     db: Session, now: datetime.datetime, actor: User, *, supplier_id: int, job_ids: list[int]
 ) -> Shipment:
@@ -55,20 +64,10 @@ def create_shipment(
         if job is None:
             raise reference_not_found("job_ids", job_id)
         found.append(job)
-    if not supplier.is_active:
-        raise Conflict(
-            f"Supplier {supplier.id} is inactive",
-            code="SUPPLIER_INACTIVE",
-            details={"field": "supplier_id", "id": supplier.id},
-        )
+    jobs.check_supplier_active(supplier)
     branch_id = found[0].branch_id
     for job in found:
-        if (
-            job.status != "approved"
-            or job.provider != "supplier"
-            or job.supplier_id != supplier_id
-            or job.branch_id != branch_id
-        ):
+        if not _fits_shipment(job, supplier_id, branch_id):
             raise Conflict(
                 f"Repair job {job.id} cannot be sent in this shipment",
                 code="SHIPMENT_MISMATCH",
