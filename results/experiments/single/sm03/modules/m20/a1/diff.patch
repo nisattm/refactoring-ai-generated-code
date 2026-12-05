@@ -1,0 +1,856 @@
+diff --git a/lms/events/bans.py b/lms/events/bans.py
+index 92f6bba..080f3f0 100644
+--- a/lms/events/bans.py
++++ b/lms/events/bans.py
+@@ -4,37 +4,23 @@ from __future__ import annotations
+ 
+ import datetime
+ 
+-import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+ from lms.audit.service import record
+ from lms.auth.models import User
+ from lms.events import queries
+ from lms.events.lifecycle import release_member
+-from lms.events.models import Event, EventBan, EventRegistration
+-from lms.events.rules import BAN_DAYS, BAN_NO_SHOWS, BAN_WINDOW_DAYS
++from lms.events.models import EventBan
++from lms.events.rules import BAN_DAYS, BAN_NO_SHOWS, no_show_window_start
+ from lms.notifications.service import notify_event
+ 
+ 
+ def count_no_shows(db: Session, member_id: int, today: datetime.date) -> int:
+     """No-shows for events dated in the 90 days ending today; once a ban exists only events after the start
+     of the latest ban count (LIB-EVT-34)."""
+-    first = today - datetime.timedelta(days=BAN_WINDOW_DAYS - 1)
+-    stmt = (
+-        sa.select(sa.func.count())
+-        .select_from(EventRegistration)
+-        .join(Event, Event.id == EventRegistration.event_id)
+-        .where(
+-            EventRegistration.member_id == member_id,
+-            EventRegistration.status == "no_show",
+-            Event.date >= first,
+-            Event.date <= today,
+-        )
+-    )
+     latest = queries.latest_ban(db, member_id)
+-    if latest is not None:
+-        stmt = stmt.where(Event.date > latest.starts_on)
+-    return db.scalar(stmt) or 0
++    after = latest.starts_on if latest is not None else None
++    return queries.count_no_shows(db, member_id, no_show_window_start(today), today, after=after)
+ 
+ 
+ def apply_no_show_ban(db: Session, now: datetime.datetime, actor: User, member_id: int) -> EventBan | None:
+diff --git a/lms/events/errors.py b/lms/events/errors.py
+new file mode 100644
+index 0000000..fe3cf9d
+--- /dev/null
++++ b/lms/events/errors.py
+@@ -0,0 +1,17 @@
++"""Error helpers shared by the services of module 20."""
++
++from __future__ import annotations
++
++from typing import Any
++
++from lms.core.errors import Conflict, NotFound
++
++
++def rule_violation(code: str, message: str, **details: Any) -> Conflict:
++    """A ``409`` business-rule error with a module-specific code."""
++    return Conflict(message, code=code, details=details)
++
++
++def missing(resource: str, label: str, entity_id: int) -> NotFound:
++    """A ``404`` for an addressed resource, e.g. ``missing("event_series", "Event series", 3)``."""
++    return NotFound(f"{label} {entity_id} does not exist", details={"resource": resource, "id": entity_id})
+diff --git a/lms/events/events.py b/lms/events/events.py
+index b9a9191..2558da1 100644
+--- a/lms/events/events.py
++++ b/lms/events/events.py
+@@ -13,12 +13,12 @@ from lms.audit.service import changes, record
+ from lms.auth.models import User
+ from lms.branches.models import Branch
+ from lms.core.clock import LOCAL_TZ
+-from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_found
++from lms.core.errors import Conflict, ValidationFailed, reference_not_found
+ from lms.core.money import format_amount
+ from lms.core.text import normalize
+ from lms.events import queries
++from lms.events.errors import missing, rule_violation
+ from lms.events.lifecycle import (
+-    active_registrations,
+     cancel_event,
+     event_label,
+     promote_waiting,
+@@ -38,14 +38,15 @@ from lms.staff.models import StaffProfile
+ from lms.staff.schedule import load_schedule
+ 
+ 
+-def _error(code: str, message: str, **details: Any) -> Conflict:
+-    return Conflict(message, code=code, details=details)
++ROOM_BLOCKING_STATUSES = ("draft", "published", "completed")
++UPDATABLE_FIELDS = ("title", "description", "room_id", "date", "start_time", "end_time", "capacity", "fee", "staff_id")
++SCHEDULE_FIELDS = ("date", "start_time", "end_time", "room_id")
+ 
+ 
+ def get_event_or_404(db: Session, event_id: int) -> Event:
+     event = db.get(Event, event_id)
+     if event is None:
+-        raise NotFound(f"Event {event_id} does not exist", details={"resource": "event", "id": event_id})
++        raise missing("event", "Event", event_id)
+     return event
+ 
+ 
+@@ -76,28 +77,40 @@ def shape_problems(
+     """The request-level rules of 28.1 that need the database: unknown ``room_id`` / ``staff_id``, a room that is
+     not a ``group`` room of the branch, a capacity above the room's, and the 1 to 4 hour duration."""
+     problems: list[dict[str, str]] = []
+-    length = minutes_of(end) - minutes_of(start)
+-    if start >= end:
+-        problems.append({"field": "end_time", "problem": "end_time must be after start_time"})
+-    elif not MIN_DURATION_MINUTES <= length <= MAX_DURATION_MINUTES:
+-        problems.append({"field": "end_time", "problem": "an event must last 1 to 4 hours"})
+-    room: Room | None = None
+-    if room_id is not None:
+-        room = db.get(Room, room_id)
+-        if room is None:
+-            if check_room:
+-                problems.append({"field": "room_id", "problem": f"room {room_id} does not exist"})
+-        elif room.kind != "group" or room.branch_id != branch_id:
+-            if check_room:
+-                problems.append({"field": "room_id", "problem": "room_id must be a group room of the event's branch"})
+-        elif capacity > room.capacity and check_room:
+-            problems.append({"field": "capacity", "problem": f"capacity must not exceed the room capacity {room.capacity}"})
++    duration = _duration_problem(start, end)
++    if duration is not None:
++        problems.append(_problem("end_time", duration))
++    room = db.get(Room, room_id) if room_id is not None else None
++    if check_room and room_id is not None:
++        problems.extend(_room_problems(room_id, room, branch_id, capacity))
+     staff = db.get(StaffProfile, staff_id)
+     if staff is None and check_staff:
+-        problems.append({"field": "staff_id", "problem": f"staff {staff_id} does not exist"})
++        problems.append(_problem("staff_id", f"staff {staff_id} does not exist"))
+     return problems, room, staff
+ 
+ 
++def _problem(field: str, problem: str) -> dict[str, str]:
++    return {"field": field, "problem": problem}
++
++
++def _duration_problem(start: datetime.time, end: datetime.time) -> str | None:
++    if start >= end:
++        return "end_time must be after start_time"
++    if not MIN_DURATION_MINUTES <= minutes_of(end) - minutes_of(start) <= MAX_DURATION_MINUTES:
++        return "an event must last 1 to 4 hours"
++    return None
++
++
++def _room_problems(room_id: int, room: Room | None, branch_id: int, capacity: int) -> list[dict[str, str]]:
++    if room is None:
++        return [_problem("room_id", f"room {room_id} does not exist")]
++    if room.kind != "group" or room.branch_id != branch_id:
++        return [_problem("room_id", "room_id must be a group room of the event's branch")]
++    if capacity > room.capacity:
++        return [_problem("capacity", f"capacity must not exceed the room capacity {room.capacity}")]
++    return []
++
++
+ # --- LIB-EVT-02 -----------------------------------------------------------------------------------------
+ 
+ 
+@@ -116,42 +129,57 @@ def check_event(
+ ) -> None:
+     """The seven checks of LIB-EVT-02, in order."""
+     if not branch.is_active:
+-        raise _error("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", field="branch_id", id=branch.id)
++        raise rule_violation("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", field="branch_id", id=branch.id)
+     if datetime.datetime.combine(day, start, LOCAL_TZ) <= now:
+-        raise _error("EVENT_IN_PAST", "The event does not start in the future")
++        raise rule_violation("EVENT_IN_PAST", "The event does not start in the future")
+     schedule = load_schedule(db, branch.id)
+     reason = schedule.closed_reason(day, holidays)
+     if reason is not None:
+-        raise _error(
++        raise rule_violation(
+             "BRANCH_NOT_OPEN", "The branch is not open on this date", reason=reason.split(":")[0], date=day.isoformat()
+         )
+     outside = start < schedule.opens_at or end > schedule.closes_at
+     if room is not None and (start < room.opens_at or end > room.closes_at):
+         outside = True
+     if outside:
+-        raise _error(
++        raise rule_violation(
+             "OUTSIDE_BRANCH_HOURS",
+             "The event is outside the opening hours",
+             opens_at=format_time(schedule.opens_at),
+             closes_at=format_time(schedule.closes_at),
+         )
+     if room is not None:
+-        if not room.is_active:
+-            raise _error("ROOM_INACTIVE", "The room is inactive", id=room.id)
+-        for booking in active_bookings_of_room(db, room.id, day, now):
+-            if queries.overlaps(start, end, booking.start_time, booking.end_time):
+-                raise _error("ROOM_NOT_AVAILABLE", "The room is booked", booking_id=booking.id)
+-        for other in queries.events_using_room(db, room.id, day, statuses=("draft", "published", "completed"), exclude_id=exclude_id):
+-            if queries.overlaps(start, end, other.start_time, other.end_time):
+-                raise _error("ROOM_NOT_AVAILABLE", "The room is used by another event", event_id=other.id)
++        _check_room_free(db, now, room, day, start, end, exclude_id)
+     if not staff.is_active:
+-        raise _error("STAFF_INACTIVE", "The staff profile is inactive")
++        raise rule_violation("STAFF_INACTIVE", "The staff profile is inactive")
++
++
++def _check_room_free(
++    db: Session,
++    now: datetime.datetime,
++    room: Room,
++    day: datetime.date,
++    start: datetime.time,
++    end: datetime.time,
++    exclude_id: int | None,
++) -> None:
++    if not room.is_active:
++        raise rule_violation("ROOM_INACTIVE", "The room is inactive", id=room.id)
++    for booking in active_bookings_of_room(db, room.id, day, now):
++        if queries.overlaps(start, end, booking.start_time, booking.end_time):
++            raise rule_violation("ROOM_NOT_AVAILABLE", "The room is booked", booking_id=booking.id)
++    others = queries.events_using_room(
++        db, room.id, day, statuses=ROOM_BLOCKING_STATUSES, exclude_id=exclude_id
++    )
++    for other in others:
++        if queries.overlaps(start, end, other.start_time, other.end_time):
++            raise rule_violation("ROOM_NOT_AVAILABLE", "The room is used by another event", event_id=other.id)
+ 
+ 
+ def check_on_shift(db: Session, event: Event) -> None:
+     """LIB-EVT-03 (9)."""
+     if not queries.staff_covered(db, event):
+-        raise _error(
++        raise rule_violation(
+             "STAFF_NOT_ON_SHIFT", "The responsible staff member has no shift covering the event", staff_id=event.staff_id
+         )
+ 
+@@ -255,8 +283,30 @@ def create_event(
+ 
+ 
+ def _require_open(event: Event, now: datetime.datetime) -> None:
+-    if not (event.status == "draft" or event.is_upcoming(now)):
+-        raise _error("INVALID_EVENT_STATUS", "The event cannot be changed in its status", status=event.status)
++    if not event.is_open(now):
++        raise rule_violation("INVALID_EVENT_STATUS", "The event cannot be changed in its status", status=event.status)
++
++
++def _check_fee_and_capacity(db: Session, event: Event, fields: dict[str, Any]) -> None:
++    if "fee" in fields and fields["fee"] != event.fee and queries.has_registration(db, event.id):
++        raise rule_violation("FEE_LOCKED", "The fee cannot be changed once the event has registrations")
++    registered = queries.count_with_status(db, event.id, "registered")
++    if "capacity" in fields and fields["capacity"] < registered:
++        raise rule_violation(
++            "CAPACITY_BELOW_REGISTERED", "The capacity is below the number of registrations", registered=registered
++        )
++
++
++def _notify_changed(db: Session, now: datetime.datetime, event: Event) -> None:
++    for reg in queries.active_registrations(db, event.id):
++        notify_event(
++            db,
++            now,
++            reg.member_id,
++            "event_changed",
++            f"The event {event_label(event)} was changed.",
++            event_id=event.id,
++        )
+ 
+ 
+ def update_event(
+@@ -268,10 +318,7 @@ def update_event(
+     fields: dict[str, Any],
+ ) -> Event:
+     """LIB-EVT-04 to LIB-EVT-07."""
+-    new = {
+-        name: fields.get(name, getattr(event, name))
+-        for name in ("title", "description", "room_id", "date", "start_time", "end_time", "capacity", "fee", "staff_id")
+-    }
++    new = {name: fields.get(name, getattr(event, name)) for name in UPDATABLE_FIELDS}
+     problems, room, staff = shape_problems(
+         db,
+         branch_id=event.branch_id,
+@@ -302,13 +349,7 @@ def update_event(
+     if event.status == "published":
+         check_on_shift(db, candidate)
+ 
+-    if "fee" in fields and fields["fee"] != event.fee and queries.has_registration(db, event.id):
+-        raise _error("FEE_LOCKED", "The fee cannot be changed once the event has registrations")
+-    registered = queries.count_with_status(db, event.id, "registered")
+-    if "capacity" in fields and fields["capacity"] < registered:
+-        raise _error(
+-            "CAPACITY_BELOW_REGISTERED", "The capacity is below the number of registrations", registered=registered
+-        )
++    _check_fee_and_capacity(db, event, fields)
+ 
+     old = _snapshot(event)
+     old_capacity = event.capacity
+@@ -319,16 +360,8 @@ def update_event(
+         record(
+             db, at=now, event="event_updated", actor_user_id=actor.id, entity_type="event", entity_id=event.id, details=diff
+         )
+-    if event.status == "published" and any(k in diff for k in ("date", "start_time", "end_time", "room_id")):
+-        for reg in active_registrations(db, event.id):
+-            notify_event(
+-                db,
+-                now,
+-                reg.member_id,
+-                "event_changed",
+-                f"The event {event_label(event)} was changed.",
+-                event_id=event.id,
+-            )
++    if event.status == "published" and any(k in diff for k in SCHEDULE_FIELDS):
++        _notify_changed(db, now, event)
+     if event.capacity > old_capacity:
+         db.flush()
+         promote_waiting(db, now, actor, event)
+@@ -340,7 +373,7 @@ def publish(
+ ) -> Event:
+     """LIB-EVT-03."""
+     if event.status != "draft":
+-        raise _error("INVALID_EVENT_STATUS", "Only a draft event can be published", status=event.status)
++        raise rule_violation("INVALID_EVENT_STATUS", "Only a draft event can be published", status=event.status)
+     branch = _branch_or_404(db, event.branch_id)
+     room = db.get(Room, event.room_id) if event.room_id is not None else None
+     staff = db.get(StaffProfile, event.staff_id)
+@@ -349,7 +382,7 @@ def publish(
+         db, now, holidays, branch, room, staff, event.date, event.start_time, event.end_time, exclude_id=event.id
+     )
+     if event.start_at - now < MIN_LEAD_TO_PUBLISH:
+-        raise _error("EVENT_TOO_SOON", "The event starts in less than 24 hours")
++        raise rule_violation("EVENT_TOO_SOON", "The event starts in less than 24 hours")
+     check_on_shift(db, event)
+     event.status = "published"
+     event.published_at = now
+@@ -422,7 +455,7 @@ def cancel_series(db: Session, now: datetime.datetime, actor: User, series_id: i
+     """LIB-EVT-17."""
+     series = db.get(EventSeries, series_id)
+     if series is None:
+-        raise NotFound(f"Event series {series_id} does not exist", details={"resource": "event_series", "id": series_id})
++        raise missing("event_series", "Event series", series_id)
+     cancelled: list[int] = []
+     for event in queries.upcoming_or_draft(db, Event.series_id == series_id, now=now):
+         if event.start_at <= now:  # events that already started are not changed
+@@ -448,7 +481,7 @@ def cancel_for_closure(db: Session, now: datetime.datetime, actor: User, branch_
+     """The ``draft`` and ``published`` events of the branch on a closure date are cancelled (``branch_closed``)."""
+     events = db.scalars(
+         sa.select(Event)
+-        .where(Event.branch_id == branch_id, Event.date == day, Event.status.in_(("draft", "published")))
++        .where(Event.branch_id == branch_id, Event.date == day, Event.status.in_(queries.OPEN_STATUSES))
+         .order_by(Event.start_time, Event.id)
+     ).all()
+     for event in events:
+@@ -491,5 +524,3 @@ def list_events(
+     if not needle:
+         return stmt
+     return [e for e in db.scalars(stmt) if needle in normalize(e.title)]
+-
+-
+diff --git a/lms/events/lifecycle.py b/lms/events/lifecycle.py
+index 4b5716f..11d1bd1 100644
+--- a/lms/events/lifecycle.py
++++ b/lms/events/lifecycle.py
+@@ -4,7 +4,6 @@ from __future__ import annotations
+ 
+ import datetime
+ 
+-import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+ from lms.audit.service import record
+@@ -96,15 +95,6 @@ def mark_cancelled(
+     )
+ 
+ 
+-def active_registrations(db: Session, event_id: int) -> list[EventRegistration]:
+-    stmt = (
+-        sa.select(EventRegistration)
+-        .where(EventRegistration.event_id == event_id, EventRegistration.status.in_(("registered", "waitlisted")))
+-        .order_by(EventRegistration.id)
+-    )
+-    return list(db.scalars(stmt))
+-
+-
+ def cancel_event(db: Session, now: datetime.datetime, actor: User, event: Event, reason: str) -> None:
+     """LIB-EVT-10: the event becomes ``cancelled``; every active registration is cancelled, its open fee waived and
+     its member notified."""
+@@ -119,7 +109,7 @@ def cancel_event(db: Session, now: datetime.datetime, actor: User, event: Event,
+         entity_id=event.id,
+         details={"reason": reason, "date": event.date.isoformat()},
+     )
+-    for reg in active_registrations(db, event.id):
++    for reg in queries.active_registrations(db, event.id):
+         mark_cancelled(db, now, actor, reg, "event_cancelled")
+         waive_fee(db, now, actor, reg, WAIVE_EVENT_CANCELLED, unpaid_only=False)
+         notify_event(
+diff --git a/lms/events/models.py b/lms/events/models.py
+index 5068e6f..23ba8d3 100644
+--- a/lms/events/models.py
++++ b/lms/events/models.py
+@@ -60,6 +60,10 @@ class Event(Base):
+         """LIB-EVT section 28.1: ``published`` and now < start."""
+         return self.status == "published" and now < self.start_at
+ 
++    def is_open(self, now: datetime.datetime) -> bool:
++        """A ``draft`` event (whatever its date) or an upcoming ``published`` event."""
++        return self.status == "draft" or self.is_upcoming(now)
++
+ 
+ class EventRegistration(Base):
+     __tablename__ = "event_registrations"
+diff --git a/lms/events/process.py b/lms/events/process.py
+index 8c40d96..304e644 100644
+--- a/lms/events/process.py
++++ b/lms/events/process.py
+@@ -9,73 +9,59 @@ from sqlalchemy.orm import Session
+ 
+ from lms.audit.service import record
+ from lms.auth.models import User
++from lms.events import queries
+ from lms.events.bans import apply_no_show_ban
+ from lms.events.lifecycle import event_label, mark_cancelled
+-from lms.events.models import Event, EventRegistration
++from lms.events.models import Event
+ from lms.events.rules import REMINDER_WINDOW
+ from lms.notifications.service import event_reminder_sent, notify_event
+ 
+ 
+-def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int, int, int]:
+-    """Returns ``(completed_events, no_shows, bans, reminders)``."""
+-    ended = [
+-        e
+-        for e in db.scalars(
+-            sa.select(Event)
+-            .where(Event.status == "published", Event.date <= now.date())
+-            .order_by(Event.date, Event.start_time, Event.id)
+-        )
+-        if e.end_at < now
+-    ]
++def _published_events(db: Session, *conditions: sa.ColumnElement[bool]) -> list[Event]:
++    stmt = (
++        sa.select(Event)
++        .where(Event.status == "published", *conditions)
++        .order_by(Event.date, Event.start_time, Event.id)
++    )
++    return list(db.scalars(stmt))
++
++
++def _complete_events(db: Session, now: datetime.datetime, actor: User) -> tuple[list[Event], int, list[int]]:
++    """Complete the published events that have ended: ``registered`` becomes ``no_show``, ``waitlisted`` is
++    cancelled. Returns the ended events, the number of no-shows and the members with a no-show."""
++    ended = [e for e in _published_events(db, Event.date <= now.date()) if e.end_at < now]
+     no_shows = 0
+     members: list[int] = []
+     for event in ended:
+         event.status = "completed"
+-        registrations = db.scalars(
+-            sa.select(EventRegistration)
+-            .where(EventRegistration.event_id == event.id, EventRegistration.status.in_(("registered", "waitlisted")))
+-            .order_by(EventRegistration.id)
+-        ).all()
+-        for reg in registrations:
+-            if reg.status == "registered":
+-                reg.status = "no_show"
+-                no_shows += 1
+-                if reg.member_id not in members:
+-                    members.append(reg.member_id)
+-                record(
+-                    db,
+-                    at=now,
+-                    event="event_no_show",
+-                    actor_user_id=actor.id,
+-                    entity_type="event_registration",
+-                    entity_id=reg.id,
+-                    details={"event_id": event.id, "member_id": reg.member_id},
+-                )
+-            else:
++        for reg in queries.active_registrations(db, event.id):
++            if reg.status != "registered":
+                 mark_cancelled(db, now, actor, reg, "event_cancelled")
+-    db.flush()
++                continue
++            reg.status = "no_show"
++            no_shows += 1
++            if reg.member_id not in members:
++                members.append(reg.member_id)
++            record(
++                db,
++                at=now,
++                event="event_no_show",
++                actor_user_id=actor.id,
++                entity_type="event_registration",
++                entity_id=reg.id,
++                details={"event_id": event.id, "member_id": reg.member_id},
++            )
++    return ended, no_shows, members
+ 
+-    bans = sum(1 for member_id in members if apply_no_show_ban(db, now, actor, member_id) is not None)
+ 
++def _send_reminders(db: Session, now: datetime.datetime) -> int:
++    """One reminder per ``registered`` registration of an event starting within the reminder window."""
+     reminders = 0
+-    soon = db.scalars(
+-        sa.select(Event)
+-        .where(
+-            Event.status == "published",
+-            Event.date >= now.date(),
+-            Event.date <= (now + REMINDER_WINDOW).date(),
+-        )
+-        .order_by(Event.date, Event.start_time, Event.id)
+-    ).all()
++    soon = _published_events(db, Event.date >= now.date(), Event.date <= (now + REMINDER_WINDOW).date())
+     for event in soon:
+         if not now < event.start_at <= now + REMINDER_WINDOW:
+             continue
+-        registrations = db.scalars(
+-            sa.select(EventRegistration)
+-            .where(EventRegistration.event_id == event.id, EventRegistration.status == "registered")
+-            .order_by(EventRegistration.id)
+-        ).all()
+-        for reg in registrations:
++        for reg in queries.registered_for_event(db, event.id):
+             if event_reminder_sent(db, reg.id):
+                 continue
+             notify_event(
+@@ -88,6 +74,16 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
+                 event_registration_id=reg.id,
+             )
+             reminders += 1
++    return reminders
++
++
++def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int, int, int]:
++    """Returns ``(completed_events, no_shows, bans, reminders)``."""
++    ended, no_shows, members = _complete_events(db, now, actor)
++    db.flush()
++
++    bans = sum(1 for member_id in members if apply_no_show_ban(db, now, actor, member_id) is not None)
++    reminders = _send_reminders(db, now)
+ 
+     record(
+         db,
+diff --git a/lms/events/queries.py b/lms/events/queries.py
+index 6dbbd76..6fed51e 100644
+--- a/lms/events/queries.py
++++ b/lms/events/queries.py
+@@ -34,7 +34,7 @@ def upcoming_or_draft(db: Session, *conditions: sa.ColumnElement[bool], now: dat
+         .where(Event.status.in_(OPEN_STATUSES), Event.date >= now.date(), *conditions)
+         .order_by(Event.date, Event.start_time, Event.id)
+     )
+-    return [e for e in db.scalars(stmt) if e.status == "draft" or e.start_at > now]
++    return [e for e in db.scalars(stmt) if e.is_open(now)]
+ 
+ 
+ def branch_has_open_events(db: Session, branch_id: int, now: datetime.datetime) -> bool:
+@@ -44,13 +44,13 @@ def branch_has_open_events(db: Session, branch_id: int, now: datetime.datetime)
+     published = db.scalars(
+         sa.select(Event).where(Event.branch_id == branch_id, Event.status == "published", Event.date >= now.date())
+     )
+-    return any(e.start_at > now for e in published)
++    return any(e.is_upcoming(now) for e in published)
+ 
+ 
+ def open_event_ids_of_staff(db: Session, staff_id: int, now: datetime.datetime) -> list[int]:
+     """LIB-EVT-43: ids of the ``draft`` and upcoming ``published`` events a staff profile is responsible for."""
+     stmt = sa.select(Event).where(Event.staff_id == staff_id, Event.status.in_(OPEN_STATUSES))
+-    return sorted(e.id for e in db.scalars(stmt) if e.status == "draft" or e.start_at > now)
++    return sorted(e.id for e in db.scalars(stmt) if e.is_open(now))
+ 
+ 
+ def events_using_room(
+@@ -109,6 +109,35 @@ def has_registration(db: Session, event_id: int) -> bool:
+     return db.scalar(sa.select(EventRegistration.id).where(EventRegistration.event_id == event_id).limit(1)) is not None
+ 
+ 
++def has_active_registration(db: Session, event_id: int, member_id: int) -> bool:
++    stmt = sa.select(EventRegistration.id).where(
++        EventRegistration.event_id == event_id,
++        EventRegistration.member_id == member_id,
++        EventRegistration.status.in_(ACTIVE_REGISTRATION_STATUSES),
++    )
++    return bool(db.scalar(stmt))
++
++
++def active_registrations(db: Session, event_id: int) -> list[EventRegistration]:
++    """``registered`` and ``waitlisted`` registrations of the event, by id."""
++    stmt = (
++        sa.select(EventRegistration)
++        .where(EventRegistration.event_id == event_id, EventRegistration.status.in_(ACTIVE_REGISTRATION_STATUSES))
++        .order_by(EventRegistration.id)
++    )
++    return list(db.scalars(stmt))
++
++
++def registered_for_event(db: Session, event_id: int) -> list[EventRegistration]:
++    """``registered`` registrations of the event, by id."""
++    stmt = (
++        sa.select(EventRegistration)
++        .where(EventRegistration.event_id == event_id, EventRegistration.status == "registered")
++        .order_by(EventRegistration.id)
++    )
++    return list(db.scalars(stmt))
++
++
+ def waiting_list(db: Session, event_id: int) -> list[EventRegistration]:
+     """Waitlisted registrations in order of position."""
+     stmt = (
+@@ -164,6 +193,26 @@ def bans_in_force(db: Session, member_id: int, *days: datetime.date) -> list[Eve
+     return [ban for ban in bans if any(ban.in_force_on(d) for d in days)]
+ 
+ 
++def count_no_shows(
++    db: Session, member_id: int, first: datetime.date, last: datetime.date, *, after: datetime.date | None = None
++) -> int:
++    """No-show registrations of the member for events dated ``first``..``last`` (and after ``after`` if given)."""
++    stmt = (
++        sa.select(sa.func.count())
++        .select_from(EventRegistration)
++        .join(Event, Event.id == EventRegistration.event_id)
++        .where(
++            EventRegistration.member_id == member_id,
++            EventRegistration.status == "no_show",
++            Event.date >= first,
++            Event.date <= last,
++        )
++    )
++    if after is not None:
++        stmt = stmt.where(Event.date > after)
++    return db.scalar(stmt) or 0
++
++
+ def latest_ban(db: Session, member_id: int) -> EventBan | None:
+     stmt = (
+         sa.select(EventBan)
+diff --git a/lms/events/registrations.py b/lms/events/registrations.py
+index c6f44b2..603c78c 100644
+--- a/lms/events/registrations.py
++++ b/lms/events/registrations.py
+@@ -4,16 +4,15 @@ from __future__ import annotations
+ 
+ import datetime
+ from collections.abc import Container
+-from typing import Any
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+ from lms.audit.service import record
+ from lms.auth.models import User
+-from lms.core.errors import Conflict, NotFound
+ from lms.core.money import format_amount
+ from lms.events import queries
++from lms.events.errors import missing, rule_violation
+ from lms.events.lifecycle import issue_fee, mark_cancelled, promote_waiting, waive_fee
+ from lms.events.models import Event, EventRegistration
+ from lms.events.rules import (
+@@ -30,17 +29,10 @@ from lms.fines import service as fines
+ from lms.members.models import Member
+ 
+ 
+-def _error(code: str, message: str, **details: Any) -> Conflict:
+-    return Conflict(message, code=code, details=details)
+-
+-
+ def get_registration_or_404(db: Session, registration_id: int) -> EventRegistration:
+     reg = db.get(EventRegistration, registration_id)
+     if reg is None:
+-        raise NotFound(
+-            f"Event registration {registration_id} does not exist",
+-            details={"resource": "event_registration", "id": registration_id},
+-        )
++        raise missing("event_registration", "Event registration", registration_id)
+     return reg
+ 
+ 
+@@ -63,47 +55,32 @@ def _check_member(
+ ) -> None:
+     """Steps (3) to (7) of LIB-EVT-20."""
+     if member.status == "passive":
+-        raise _error("MEMBER_PASSIVE", "The member is passive")
++        raise rule_violation("MEMBER_PASSIVE", "The member is passive")
+     if event.date > member.valid_until:
+-        raise _error("MEMBERSHIP_EXPIRED", "The membership is not valid on the event date")
++        raise rule_violation("MEMBERSHIP_EXPIRED", "The membership is not valid on the event date")
+     rules = EVENT_RULES[member.membership_type]
+     if event.audience not in rules.audiences:
+-        raise _error("EVENT_NOT_FOR_TYPE", "The event is not open to this membership type", audience=event.audience)
++        raise rule_violation(
++            "EVENT_NOT_FOR_TYPE", "The event is not open to this membership type", audience=event.audience
++        )
+     bans = queries.bans_in_force(db, member.id, now.date(), event.date)
+     if bans:
+-        raise _error(
++        raise rule_violation(
+             "MEMBER_BANNED_FROM_EVENTS",
+             "The member is banned from events",
+             ends_on=max(b.ends_on for b in bans).isoformat(),
+         )
+     debt = fines.outstanding_fees(db, member.id) + fines.accrued_late_fees(db, member.id, now, holidays)
+     if debt >= DEBT_BLOCK:
+-        raise _error("MEMBER_BLOCKED_BY_DEBT", "The member's debt blocks registrations", total_debt=format_amount(debt))
++        raise rule_violation(
++            "MEMBER_BLOCKED_BY_DEBT", "The member's debt blocks registrations", total_debt=format_amount(debt)
++        )
+ 
+ 
+-def register(
+-    db: Session,
+-    now: datetime.datetime,
+-    holidays: Container[datetime.date],
+-    actor: User,
+-    event: Event,
+-    member: Member,
+-) -> EventRegistration:
+-    """LIB-EVT-19 to LIB-EVT-21."""
+-    if event.status != "published":
+-        raise _error("EVENT_NOT_OPEN", "The event is not open for registration", status=event.status)
+-    if now >= event.start_at - REGISTRATION_CLOSES_BEFORE:
+-        raise _error("REGISTRATION_CLOSED", "Registration closes 1 hour before the start")
+-    _check_member(db, now, holidays, event, member)
+-
+-    if db.scalar(
+-        sa.select(EventRegistration.id).where(
+-            EventRegistration.event_id == event.id,
+-            EventRegistration.member_id == member.id,
+-            EventRegistration.status.in_(("registered", "waitlisted")),
+-        )
+-    ):
+-        raise _error("ALREADY_REGISTERED", "The member is already registered for this event")
++def _check_member_load(db: Session, now: datetime.datetime, event: Event, member: Member) -> None:
++    """The remaining checks of LIB-EVT-20: duplicates, overlapping events and the registration limit."""
++    if queries.has_active_registration(db, event.id, member.id):
++        raise rule_violation("ALREADY_REGISTERED", "The member is already registered for this event")
+     upcoming = queries.active_upcoming_registrations(db, member.id, now)
+     clashing = sorted(
+         e.id
+@@ -114,15 +91,32 @@ def register(
+         and queries.overlaps(event.start_time, event.end_time, e.start_time, e.end_time)
+     )
+     if clashing:
+-        raise _error("EVENT_TIME_CONFLICT", "The member has an overlapping registration", event_id=clashing[0])
++        raise rule_violation("EVENT_TIME_CONFLICT", "The member has an overlapping registration", event_id=clashing[0])
+     limit = EVENT_RULES[member.membership_type].limit
+     if len(upcoming) >= limit:
+-        raise _error("EVENT_REGISTRATION_LIMIT_REACHED", "The registration limit is reached", limit=limit)
++        raise rule_violation("EVENT_REGISTRATION_LIMIT_REACHED", "The registration limit is reached", limit=limit)
++
++
++def register(
++    db: Session,
++    now: datetime.datetime,
++    holidays: Container[datetime.date],
++    actor: User,
++    event: Event,
++    member: Member,
++) -> EventRegistration:
++    """LIB-EVT-19 to LIB-EVT-21."""
++    if event.status != "published":
++        raise rule_violation("EVENT_NOT_OPEN", "The event is not open for registration", status=event.status)
++    if now >= event.start_at - REGISTRATION_CLOSES_BEFORE:
++        raise rule_violation("REGISTRATION_CLOSED", "Registration closes 1 hour before the start")
++    _check_member(db, now, holidays, event, member)
++    _check_member_load(db, now, event, member)
+     registered = queries.count_with_status(db, event.id, "registered")
+     waitlisted = queries.count_with_status(db, event.id, "waitlisted")
+     full = registered >= event.capacity
+     if full and waitlisted >= event.capacity:
+-        raise _error("WAITLIST_FULL", "The waiting list is full")
++        raise rule_violation("WAITLIST_FULL", "The waiting list is full")
+ 
+     reg = EventRegistration(
+         event_id=event.id,
+@@ -155,11 +149,11 @@ def cancel(
+ ) -> EventRegistration:
+     """LIB-EVT-27 to LIB-EVT-29, LIB-EVT-31."""
+     if not reg.is_active:
+-        raise _error("REGISTRATION_NOT_ACTIVE", "The registration is not active", status=reg.status)
++        raise rule_violation("REGISTRATION_NOT_ACTIVE", "The registration is not active", status=reg.status)
+     event = db.get(Event, reg.event_id)
+     assert event is not None
+     if now >= event.start_at:
+-        raise _error("EVENT_STARTED", "The event has already started")
++        raise rule_violation("EVENT_STARTED", "The event has already started")
+     was_registered = reg.status == "registered"
+     timely = now <= event.start_at - TIMELY_CANCELLATION
+     late = was_registered and not timely
+@@ -178,13 +172,13 @@ def cancel(
+ def check_in(db: Session, now: datetime.datetime, actor: User, reg: EventRegistration) -> EventRegistration:
+     """LIB-EVT-32."""
+     if reg.status != "registered":
+-        raise _error("REGISTRATION_NOT_ACTIVE", "The registration is not registered", status=reg.status)
++        raise rule_violation("REGISTRATION_NOT_ACTIVE", "The registration is not registered", status=reg.status)
+     event = db.get(Event, reg.event_id)
+     assert event is not None
+     if now < event.start_at - CHECK_IN_EARLY:
+-        raise _error("CHECK_IN_NOT_OPEN", "Check-in is not open yet")
++        raise rule_violation("CHECK_IN_NOT_OPEN", "Check-in is not open yet")
+     if now >= event.end_at:
+-        raise _error("EVENT_OVER", "The event is over")
++        raise rule_violation("EVENT_OVER", "The event is over")
+     reg.status = "attended"
+     reg.attended_at = now
+     record(
+diff --git a/lms/events/rules.py b/lms/events/rules.py
+index 4f0582f..9112472 100644
+--- a/lms/events/rules.py
++++ b/lms/events/rules.py
+@@ -25,6 +25,11 @@ WAIVE_TIMELY = "Registration cancelled in time"
+ WAIVE_EVENT_CANCELLED = "Event cancelled"
+ 
+ 
++def no_show_window_start(today: datetime.date) -> datetime.date:
++    """First day of the 90 days ending ``today`` that count towards a ban (LIB-EVT-34)."""
++    return today - datetime.timedelta(days=BAN_WINDOW_DAYS - 1)
++
++
+ @dataclasses.dataclass(frozen=True)
+ class EventRules:
+     """One row of the table in 28.2."""
+diff --git a/lms/events/usage.py b/lms/events/usage.py
+index 61fcf6b..c9f7319 100644
+--- a/lms/events/usage.py
++++ b/lms/events/usage.py
+@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
+ from lms.core.money import ZERO, format_amount
+ from lms.events import queries
+ from lms.events.models import Event, EventRegistration
+-from lms.events.rules import BAN_WINDOW_DAYS
++from lms.events.rules import no_show_window_start
+ from lms.events.schemas import AttendanceOut, EventSummaryOut
+ from lms.fines.models import Fee
+ 
+@@ -20,23 +20,12 @@ from lms.fines.models import Fee
+ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> EventSummaryOut:
+     today = now.date()
+     upcoming = queries.active_upcoming_registrations(db, member_id, now)
+-    first = today - datetime.timedelta(days=BAN_WINDOW_DAYS - 1)
+-    no_shows = db.scalar(
+-        sa.select(sa.func.count())
+-        .select_from(EventRegistration)
+-        .join(Event, Event.id == EventRegistration.event_id)
+-        .where(
+-            EventRegistration.member_id == member_id,
+-            EventRegistration.status == "no_show",
+-            Event.date >= first,
+-            Event.date <= today,
+-        )
+-    )
++    no_shows = queries.count_no_shows(db, member_id, no_show_window_start(today), today)
+     bans = queries.bans_in_force(db, member_id, today)
+     return EventSummaryOut(
+         registered=sum(1 for r, _ in upcoming if r.status == "registered"),
+         waitlisted=sum(1 for r, _ in upcoming if r.status == "waitlisted"),
+-        no_shows_90_days=no_shows or 0,
++        no_shows_90_days=no_shows,
+         banned_until=max(b.ends_on for b in bans) if bans else None,
+     )

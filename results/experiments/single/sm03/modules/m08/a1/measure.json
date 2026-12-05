@@ -1,0 +1,26 @@
+{
+  "label": "sm03-modules-m08-a1",
+  "code_sha": "1139cdbe4fd104f5cc6e1f4c86c39f505b944f48",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 35.3
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 640.2
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 20.5
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}

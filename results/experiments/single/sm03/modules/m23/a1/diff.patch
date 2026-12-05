@@ -1,0 +1,133 @@
+diff --git a/lms/preservation/budgets.py b/lms/preservation/budgets.py
+index cdde65c..bf69cc4 100644
+--- a/lms/preservation/budgets.py
++++ b/lms/preservation/budgets.py
+@@ -22,14 +22,14 @@ from lms.preservation.schemas import BudgetOut, InspectionOut
+ 
+ def budget_out(db: Session, budget: Budget) -> BudgetOut:
+     """LIB-PRE-02."""
+-    committed, spent = usage.budget_totals(db, budget.branch_id, budget.year)
++    committed, spent, available = usage.budget_position(db, budget)
+     return BudgetOut(
+         branch_id=budget.branch_id,
+         year=budget.year,
+         amount=format_amount(budget.amount),
+         committed=format_amount(committed),
+         spent=format_amount(spent),
+-        available=format_amount(budget.amount - committed - spent),
++        available=format_amount(available),
+     )
+ 
+ 
+@@ -112,5 +112,3 @@ def inspections_stmt(copy_id: int) -> sa.Select[tuple[Inspection]]:
+         .where(Inspection.copy_id == copy_id)
+         .order_by(Inspection.inspected_at.desc(), Inspection.id.desc())
+     )
+-
+-
+diff --git a/lms/preservation/jobs.py b/lms/preservation/jobs.py
+index cbaf753..062d544 100644
+--- a/lms/preservation/jobs.py
++++ b/lms/preservation/jobs.py
+@@ -100,7 +100,7 @@ def _require_supplier(db: Session, supplier_id: int | None) -> Supplier | None:
+     return supplier
+ 
+ 
+-def _check_supplier_active(supplier: Supplier | None) -> None:
++def check_supplier_active(supplier: Supplier | None) -> None:
+     if supplier is not None and not supplier.is_active:
+         raise Conflict(
+             f"Supplier {supplier.id} is inactive",
+@@ -172,12 +172,8 @@ def create_job(
+ 
+     if copy.status not in SENDABLE_COPY_STATUSES:
+         raise invalid_status(copy, "a repair job")
+-    job_id = usage.open_job_id(db, copy.id)
+-    if job_id is not None:
+-        raise Conflict(
+-            f"Copy {copy.id} has an open repair job", code="COPY_HAS_REPAIR_JOB", details={"job_id": job_id}
+-        )
+-    _check_supplier_active(supplier)
++    usage.require_no_open_job(db, copy.id)
++    check_supplier_active(supplier)
+     assert copy.current_branch_id is not None
+     branch = db.get(Branch, copy.current_branch_id)
+     assert branch is not None
+@@ -218,7 +214,7 @@ def update_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob,
+     supplier = _require_supplier(db, supplier_id)
+     if job.status != "requested":
+         raise invalid_job_status(job, "change")
+-    _check_supplier_active(supplier)
++    check_supplier_active(supplier)
+ 
+     values = dict(fields)
+     old = {k: getattr(job, k) for k in values}
+@@ -246,8 +242,7 @@ def approve_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob
+             code="NO_PRESERVATION_BUDGET",
+             details={"branch_id": job.branch_id, "year": year},
+         )
+-    committed, spent = usage.budget_totals(db, job.branch_id, year)
+-    available = budget.amount - committed - spent
++    _, _, available = usage.budget_position(db, budget)
+     limit = available + (budget.amount * rules.URGENT_MARGIN if job.priority == "urgent" else 0)
+     if job.estimated_cost > limit:
+         raise Conflict(
+@@ -424,4 +419,3 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
+     )
+     return len(overdue), len(newly), len(stale)
+ 
+-
+diff --git a/lms/preservation/schemas.py b/lms/preservation/schemas.py
+index 6285997..83f26c5 100644
+--- a/lms/preservation/schemas.py
++++ b/lms/preservation/schemas.py
+@@ -7,7 +7,7 @@ from typing import Annotated, Literal
+ 
+ from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
+ 
+-from lms.core.money import Money
++from lms.core.money import ZERO, Money
+ from lms.core.schemas import RequestModel
+ 
+ Condition = Literal["good", "worn", "fragile"]
+@@ -21,7 +21,6 @@ MIN_YEAR = 2000
+ MAX_YEAR = 2100
+ MAX_BUDGET = Decimal("1000000.00")
+ MAX_COST = Decimal("100000.00")
+-ZERO = Decimal("0.00")
+ 
+ Note = Annotated[str, Field(max_length=500)]
+ 
+diff --git a/lms/preservation/shipments.py b/lms/preservation/shipments.py
+index 4b688ad..e68d2bc 100644
+--- a/lms/preservation/shipments.py
++++ b/lms/preservation/shipments.py
+@@ -55,12 +55,7 @@ def create_shipment(
+         if job is None:
+             raise reference_not_found("job_ids", job_id)
+         found.append(job)
+-    if not supplier.is_active:
+-        raise Conflict(
+-            f"Supplier {supplier.id} is inactive",
+-            code="SUPPLIER_INACTIVE",
+-            details={"field": "supplier_id", "id": supplier.id},
+-        )
++    jobs.check_supplier_active(supplier)
+     branch_id = found[0].branch_id
+     for job in found:
+         if (
+diff --git a/lms/preservation/usage.py b/lms/preservation/usage.py
+index 73fbf30..03bc457 100644
+--- a/lms/preservation/usage.py
++++ b/lms/preservation/usage.py
+@@ -53,6 +53,12 @@ def budget_totals(db: Session, branch_id: int, year: int) -> tuple[Decimal, Deci
+     return committed_and_spent(jobs_of_budget_year(db, branch_id, year))
+ 
+ 
++def budget_position(db: Session, budget: Budget) -> tuple[Decimal, Decimal, Decimal]:
++    """``(committed, spent, available)`` of a budget (LIB-PRE-02)."""
++    committed, spent = budget_totals(db, budget.branch_id, budget.year)
++    return committed, spent, budget.amount - committed - spent
++
++
+ # --- effects on other modules ---------------------------------------------------------------
