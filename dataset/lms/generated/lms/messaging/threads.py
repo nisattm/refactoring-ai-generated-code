@@ -34,7 +34,7 @@ from lms.messaging.schemas import (
     message_out,
     thread_out,
 )
-from lms.messaging.usage import close_thread
+from lms.messaging.usage import close_thread, open_thread_count
 from lms.notifications.service import notify_message_reply
 
 
@@ -47,6 +47,24 @@ def get_thread_or_404(db: Session, thread_id: int) -> Thread:
 
 def _closed_error(thread: Thread) -> Conflict:
     return Conflict("The thread is closed", code="THREAD_CLOSED", details={"id": thread.id})
+
+
+def _not_closed_error(thread: Thread) -> Conflict:
+    return Conflict("The thread is not closed", code="THREAD_NOT_CLOSED", details={"status": thread.status})
+
+
+def _audit(
+    db: Session, now: datetime.datetime, actor_user_id: int | None, event: str, thread_id: int, details: dict[str, Any]
+) -> None:
+    record(
+        db,
+        at=now,
+        event=event,
+        actor_user_id=actor_user_id,
+        entity_type="thread",
+        entity_id=thread_id,
+        details=details,
+    )
 
 
 def due_at_for(now: datetime.datetime, holidays: Container[datetime.date]) -> datetime.datetime:
@@ -67,33 +85,33 @@ def _add_message(
 
 
 def _message_audit(db: Session, now: datetime.datetime, actor_user_id: int | None, message: Message) -> None:
-    record(
+    _audit(
         db,
-        at=now,
-        event="thread_message_added",
-        actor_user_id=actor_user_id,
-        entity_type="thread",
-        entity_id=message.thread_id,
-        details={"message_id": message.id, "author": message.author, "internal": message.internal},
+        now,
+        actor_user_id,
+        "thread_message_added",
+        message.thread_id,
+        {"message_id": message.id, "author": message.author, "internal": message.internal},
     )
 
 
 # --- write --------------------------------------------------------------------------------------
 
 
-def open_thread_count(db: Session, member_id: int) -> int:
-    return (
-        db.scalar(
-            sa.select(sa.func.count()).select_from(Thread).where(Thread.member_id == member_id, Thread.status != "closed")
-        )
-        or 0
-    )
-
-
 def _limit_error() -> Conflict:
     return Conflict(
         "The member has too many threads that are not closed", code="THREAD_LIMIT_REACHED", details={"limit": THREAD_LIMIT}
     )
+
+
+def _load_reference(db: Session, model: type[Loan] | type[Fee], field: str, entity_id: int | None) -> Any:
+    """The referenced loan or fee (``None`` when not given); an unknown id is ``404``."""
+    if entity_id is None:
+        return None
+    entity = db.get(model, entity_id)
+    if entity is None:
+        raise reference_not_found(field, entity_id)
+    return entity
 
 
 def create_thread(
@@ -112,12 +130,8 @@ def create_thread(
     branch = db.get(Branch, data["branch_id"])
     if branch is None:
         raise reference_not_found("branch_id", data["branch_id"])
-    loan = db.get(Loan, data["loan_id"]) if data["loan_id"] is not None else None
-    if data["loan_id"] is not None and loan is None:
-        raise reference_not_found("loan_id", data["loan_id"])
-    fee = db.get(Fee, data["fee_id"]) if data["fee_id"] is not None else None
-    if data["fee_id"] is not None and fee is None:
-        raise reference_not_found("fee_id", data["fee_id"])
+    loan = _load_reference(db, Loan, "loan_id", data["loan_id"])
+    fee = _load_reference(db, Fee, "fee_id", data["fee_id"])
 
     if member.status == "passive":
         raise Conflict("The member is passive", code="MEMBER_PASSIVE")
@@ -148,14 +162,13 @@ def create_thread(
     db.add(thread)
     db.flush()
     _add_message(db, now, thread, "member", user.id, data["body"], False)
-    record(
+    _audit(
         db,
-        at=now,
-        event="thread_created",
-        actor_user_id=user.id,
-        entity_type="thread",
-        entity_id=thread.id,
-        details={
+        now,
+        user.id,
+        "thread_created",
+        thread.id,
+        {
             "member_id": member.id,
             "branch_id": branch.id,
             "subject": thread.subject,
@@ -238,15 +251,7 @@ def assign(db: Session, now: datetime.datetime, actor: User, thread: Thread, use
         raise _closed_error(thread)
     old = thread.assigned_to
     thread.assigned_to = user_id
-    record(
-        db,
-        at=now,
-        event="thread_assigned",
-        actor_user_id=actor.id,
-        entity_type="thread",
-        entity_id=thread.id,
-        details={"assigned_to": {"old": old, "new": user_id}},
-    )
+    _audit(db, now, actor.id, "thread_assigned", thread.id, {"assigned_to": {"old": old, "new": user_id}})
     return thread
 
 
@@ -261,7 +266,7 @@ def close(db: Session, now: datetime.datetime, actor: User, thread: Thread) -> T
 def reopen(db: Session, now: datetime.datetime, holidays: Container[datetime.date], actor: User, thread: Thread) -> Thread:
     """LIB-MSG-27."""
     if thread.status != "closed":
-        raise Conflict("The thread is not closed", code="THREAD_NOT_CLOSED", details={"status": thread.status})
+        raise _not_closed_error(thread)
     if (
         thread.close_reason not in ("member_request", "staff_request", "inactive")
         or thread.closed_at is None
@@ -278,22 +283,14 @@ def reopen(db: Session, now: datetime.datetime, holidays: Container[datetime.dat
     thread.due_at = due_at_for(now, holidays)
     thread.close_reason = None
     thread.closed_at = None
-    record(
-        db,
-        at=now,
-        event="thread_reopened",
-        actor_user_id=actor.id,
-        entity_type="thread",
-        entity_id=thread.id,
-        details={"member_id": thread.member_id},
-    )
+    _audit(db, now, actor.id, "thread_reopened", thread.id, {"member_id": thread.member_id})
     return thread
 
 
 def rate(db: Session, now: datetime.datetime, actor: User, thread: Thread, rating: int) -> Thread:
     """LIB-MSG-30."""
     if thread.status != "closed":
-        raise Conflict("The thread is not closed", code="THREAD_NOT_CLOSED", details={"status": thread.status})
+        raise _not_closed_error(thread)
     if thread.rating is not None:
         raise Conflict("The thread is already rated", code="ALREADY_RATED", details={"rating": thread.rating})
     replied = db.scalar(
@@ -304,15 +301,7 @@ def rate(db: Session, now: datetime.datetime, actor: User, thread: Thread, ratin
     if replied is None:
         raise Conflict("The thread has no staff reply to rate", code="NOTHING_TO_RATE")
     thread.rating = rating
-    record(
-        db,
-        at=now,
-        event="thread_rated",
-        actor_user_id=actor.id,
-        entity_type="thread",
-        entity_id=thread.id,
-        details={"rating": rating},
-    )
+    _audit(db, now, actor.id, "thread_rated", thread.id, {"rating": rating})
     return thread
 
 
@@ -365,29 +354,24 @@ def _last_message_at(db: Session, thread_id: int, staff: bool) -> datetime.datet
     )
 
 
-def _unread(db: Session, thread_id: int, staff: bool) -> int:
+def _unread_clauses(thread_id: int, staff: bool) -> list[Any]:
     """Messages of the other side without ``read_at``; internal notes never count."""
-    stmt = sa.select(sa.func.count()).select_from(Message).where(
+    return [
         Message.thread_id == thread_id,
         Message.author == ("member" if staff else "staff"),
         Message.internal.is_(False),
         Message.read_at.is_(None),
-    )
+    ]
+
+
+def _unread(db: Session, thread_id: int, staff: bool) -> int:
+    stmt = sa.select(sa.func.count()).select_from(Message).where(*_unread_clauses(thread_id, staff))
     return db.scalar(stmt) or 0
 
 
 def mark_read(db: Session, now: datetime.datetime, thread: Thread, staff: bool) -> None:
     """LIB-MSG-17: the other side's messages are read."""
-    db.execute(
-        sa.update(Message)
-        .where(
-            Message.thread_id == thread.id,
-            Message.author == ("member" if staff else "staff"),
-            Message.internal.is_(False),
-            Message.read_at.is_(None),
-        )
-        .values(read_at=now)
-    )
+    db.execute(sa.update(Message).where(*_unread_clauses(thread.id, staff)).values(read_at=now))
     db.flush()
 
 

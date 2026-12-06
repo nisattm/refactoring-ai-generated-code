@@ -18,11 +18,61 @@ from lms.purchasing import service as purchasing
 from lms.purchasing.models import PurchaseOrder, Supplier
 from lms.purchasing.schemas import LineIn
 from lms.suggestions import rules
+from lms.suggestions.journal import record_suggestion_event
 from lms.suggestions.models import Suggestion
 from lms.suggestions.schemas import ProcessOut
 from lms.suggestions.service import invalid_status
 
 MAX_LINE_QUANTITY = 100
+
+
+def _load_suggestions(db: Session, suggestion_ids: list[int]) -> list[Suggestion]:
+    """The suggestions in the order of ``suggestion_ids``; an unknown id is a ``404``."""
+    found = {s.id: s for s in db.scalars(sa.select(Suggestion).where(Suggestion.id.in_(suggestion_ids)))}
+    for suggestion_id in suggestion_ids:
+        if suggestion_id not in found:
+            raise reference_not_found("suggestion_ids", suggestion_id)
+    return [found[i] for i in suggestion_ids]
+
+
+def _check_orderable(branch: Branch, supplier: Supplier, suggestions: list[Suggestion]) -> None:
+    """LIB-SUG-26: the business rules, in their order of precedence."""
+    if not branch.is_active:  # LIB-BR-04: before all other 409 checks
+        raise Conflict(
+            f"Branch {branch.code} is inactive", code="BRANCH_INACTIVE", details={"field": "branch_id", "id": branch.id}
+        )
+    if not supplier.is_active:
+        raise Conflict("The supplier is inactive", code="SUPPLIER_INACTIVE", details={"id": supplier.id})
+    for suggestion in suggestions:
+        if suggestion.status != "approved":
+            error = invalid_status(suggestion, "order")
+            error.details["suggestion_id"] = suggestion.id
+            raise error
+    for suggestion in suggestions:
+        if suggestion.branch_id != branch.id:
+            raise Conflict(
+                f"Suggestion {suggestion.id} is for another branch",
+                code="SUGGESTION_BRANCH_MISMATCH",
+                details={"suggestion_id": suggestion.id},
+            )
+
+
+def _order_lines(suggestions: list[Suggestion]) -> list[LineIn]:
+    """LIB-SUG-27: one line per book with the summed quantity and the highest estimated price."""
+    quantities: dict[int, int] = defaultdict(int)
+    prices: dict[int, Decimal] = {}
+    for suggestion in suggestions:
+        assert suggestion.book_id is not None and suggestion.quantity is not None
+        assert suggestion.estimated_price is not None
+        quantities[suggestion.book_id] += suggestion.quantity
+        prices[suggestion.book_id] = max(prices.get(suggestion.book_id, suggestion.estimated_price), suggestion.estimated_price)
+    for book_id, quantity in quantities.items():
+        if quantity > MAX_LINE_QUANTITY:
+            raise BusinessRuleViolation(
+                "The suggestions of a book add up to more than 100 copies",
+                details={"book_id": book_id, "quantity": quantity},
+            )
+    return [LineIn(book_id=b, quantity=quantities[b], unit_price=prices[b]) for b in sorted(quantities)]
 
 
 def order(
@@ -41,49 +91,15 @@ def order(
     branch = db.get(Branch, branch_id)
     if branch is None:
         raise reference_not_found("branch_id", branch_id)
-    found = {s.id: s for s in db.scalars(sa.select(Suggestion).where(Suggestion.id.in_(suggestion_ids)))}
-    for suggestion_id in suggestion_ids:
-        if suggestion_id not in found:
-            raise reference_not_found("suggestion_ids", suggestion_id)
-    suggestions = [found[i] for i in suggestion_ids]
+    suggestions = _load_suggestions(db, suggestion_ids)
 
-    if not branch.is_active:  # LIB-BR-04: before all other 409 checks
-        raise Conflict(
-            f"Branch {branch.code} is inactive", code="BRANCH_INACTIVE", details={"field": "branch_id", "id": branch.id}
-        )
-    if not supplier.is_active:
-        raise Conflict("The supplier is inactive", code="SUPPLIER_INACTIVE", details={"id": supplier.id})
-    for suggestion in suggestions:
-        if suggestion.status != "approved":
-            error = invalid_status(suggestion, "order")
-            error.details["suggestion_id"] = suggestion.id
-            raise error
-    for suggestion in suggestions:
-        if suggestion.branch_id != branch_id:
-            raise Conflict(
-                f"Suggestion {suggestion.id} is for another branch",
-                code="SUGGESTION_BRANCH_MISMATCH",
-                details={"suggestion_id": suggestion.id},
-            )
-
-    quantities: dict[int, int] = defaultdict(int)
-    prices: dict[int, Decimal] = {}
-    for suggestion in suggestions:
-        assert suggestion.book_id is not None and suggestion.quantity is not None
-        assert suggestion.estimated_price is not None
-        quantities[suggestion.book_id] += suggestion.quantity
-        prices[suggestion.book_id] = max(prices.get(suggestion.book_id, suggestion.estimated_price), suggestion.estimated_price)
-    for book_id, quantity in quantities.items():
-        if quantity > MAX_LINE_QUANTITY:
-            raise BusinessRuleViolation(
-                "The suggestions of a book add up to more than 100 copies",
-                details={"book_id": book_id, "quantity": quantity},
-            )
-    lines = [LineIn(book_id=b, quantity=quantities[b], unit_price=prices[b]) for b in sorted(quantities)]
+    _check_orderable(branch, supplier, suggestions)
+    lines = _order_lines(suggestions)
     purchase_order = purchasing.create_order(
         db, now, actor, supplier_id=supplier_id, branch_id=branch_id, lines=lines
     )
-    for suggestion in sorted(suggestions, key=lambda s: s.id):
+    by_id = sorted(suggestions, key=lambda s: s.id)
+    for suggestion in by_id:
         suggestion.status = "ordered"
         suggestion.ordered_at = now
         suggestion.purchase_order_id = purchase_order.id
@@ -97,7 +113,7 @@ def order(
         entity_id=purchase_order.id,
         details={"supplier_id": supplier_id, "branch_id": branch_id, "suggestion_ids": sorted(suggestion_ids)},
     )
-    for suggestion in sorted(suggestions, key=lambda s: s.id):
+    for suggestion in by_id:
         notify_suggestion(
             db,
             now,
@@ -109,25 +125,24 @@ def order(
     return purchase_order
 
 
+def _expired(
+    db: Session, status: str, reference: sa.ColumnElement[datetime.datetime], limit: datetime.datetime
+) -> list[Suggestion]:
+    """The suggestions with ``status`` whose ``reference`` time lies before ``limit``, by id."""
+    stmt = sa.select(Suggestion).where(Suggestion.status == status, reference < limit).order_by(Suggestion.id)
+    return list(db.scalars(stmt))
+
+
 def process(db: Session, now: datetime.datetime, actor: User) -> ProcessOut:
     """LIB-SUG-34."""
-    submitted = db.scalars(
-        sa.select(Suggestion)
-        .where(
-            Suggestion.status == "submitted",
-            Suggestion.submitted_at < now - datetime.timedelta(days=rules.SUBMITTED_EXPIRY_DAYS),
-        )
-        .order_by(Suggestion.id)
-    ).all()
-    approved = db.scalars(
-        sa.select(Suggestion)
-        .where(
-            Suggestion.status == "approved",
-            Suggestion.reviewed_at < now - datetime.timedelta(days=rules.APPROVED_EXPIRY_DAYS),
-        )
-        .order_by(Suggestion.id)
-    ).all()
-    for suggestion in [*submitted, *approved]:
+    submitted = _expired(
+        db, "submitted", Suggestion.submitted_at, now - datetime.timedelta(days=rules.SUBMITTED_EXPIRY_DAYS)
+    )
+    approved = _expired(
+        db, "approved", Suggestion.reviewed_at, now - datetime.timedelta(days=rules.APPROVED_EXPIRY_DAYS)
+    )
+    expiring = [*submitted, *approved]
+    for suggestion in expiring:
         suggestion.status = "expired"
         notify_suggestion(
             db,
@@ -138,13 +153,12 @@ def process(db: Session, now: datetime.datetime, actor: User) -> ProcessOut:
             suggestion_id=suggestion.id,
         )
     result = ProcessOut(expired_submitted=len(submitted), expired_approved=len(approved))
-    record(
+    record_suggestion_event(
         db,
-        at=now,
-        event="suggestions_processed",
-        actor_user_id=actor.id,
-        entity_type="suggestion",
-        entity_id=None,
-        details=result.model_dump() | {"suggestion_ids": [s.id for s in [*submitted, *approved]]},
+        now,
+        actor.id,
+        "suggestions_processed",
+        None,
+        result.model_dump() | {"suggestion_ids": [s.id for s in expiring]},
     )
     return result

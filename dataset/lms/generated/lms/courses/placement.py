@@ -22,11 +22,6 @@ from lms.courses.models import (
 from lms.notifications.service import notify_course
 
 
-def copies_on_reserve_of_item(db: Session, item_id: int) -> list[Copy]:
-    stmt = sa.select(Copy).where(Copy.reserve_item_id == item_id, Copy.status == "on_reserve").order_by(Copy.id)
-    return list(db.scalars(stmt))
-
-
 def count_reserved(db: Session, item_id: int) -> int:
     stmt = sa.select(sa.func.count()).select_from(Copy).where(Copy.reserve_item_id == item_id, Copy.status == "on_reserve")
     return db.scalar(stmt) or 0

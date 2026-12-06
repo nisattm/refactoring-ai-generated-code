@@ -20,6 +20,7 @@ from lms.core.clock import LOCAL_TZ
 from lms.core.money import Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime, parse_date, parse_datetime
+from lms.equipment.limits import check_item_value, type_range_problems  # noqa: F401  (re-exported for the API)
 from lms.equipment.models import (
     EquipmentItem,
     EquipmentLoan,
@@ -27,6 +28,7 @@ from lms.equipment.models import (
     EquipmentTraining,
     EquipmentType,
 )
+from lms.equipment.rules import is_overdue
 
 PeriodUnit = Literal["hours", "working_days"]
 ItemStatus = Literal["available", "on_loan", "in_repair", "lost", "retired"]
@@ -40,11 +42,6 @@ _ASSET_TAG_RE = re.compile(r"^[A-Z0-9-]{4,20}$")
 Id = StrictInt
 Name = Annotated[str, Field(min_length=1, max_length=200)]
 SerialNo = Annotated[str, Field(min_length=1, max_length=50)]
-
-MIN_LATE_FEE = Decimal("0.50")
-MAX_LATE_FEE = Decimal("50.00")
-MIN_VALUE = Decimal("1.00")
-MAX_VALUE = Decimal("100000.00")
 
 
 def _parse_date_value(value: Any) -> datetime.date:
@@ -70,23 +67,6 @@ StartsAt = Annotated[datetime.datetime, BeforeValidator(_parse_starts_at)]
 
 def _upper_code(value: str) -> str:
     return value.upper()
-
-
-def type_range_problems(
-    period_unit: str | None, period: int | None, hourly_late_fee: Decimal | None, max_open: int | None
-) -> list[dict[str, str]]:
-    """The value rules of 24.2 for equipment types; ``None`` skips a field. Without a unit, the widest range applies."""
-    problems: list[dict[str, str]] = []
-    if period is not None:
-        upper = 8 if period_unit == "hours" else 10
-        if not 1 <= period <= upper:
-            where = "hours" if period_unit == "hours" else "working_days"
-            problems.append({"field": "period", "problem": f"period must be 1-{upper}" + (f" for {where}" if period_unit else "")})
-    if hourly_late_fee is not None and not MIN_LATE_FEE <= hourly_late_fee <= MAX_LATE_FEE:
-        problems.append({"field": "hourly_late_fee", "problem": "hourly_late_fee must be between 0.50 and 50.00"})
-    if max_open is not None and not 1 <= max_open <= 3:
-        problems.append({"field": "max_open_per_member", "problem": "max_open_per_member must be 1-3"})
-    return problems
 
 
 class TypeCreateIn(RequestModel):
@@ -167,9 +147,7 @@ class ItemCreateIn(RequestModel):
     @field_validator("value")
     @classmethod
     def _value(cls, value: Decimal) -> Decimal:
-        if not MIN_VALUE <= value <= MAX_VALUE:
-            raise ValueError("value must be between 1.00 and 100000.00")
-        return value
+        return check_item_value(value)
 
 
 class ItemPatchIn(RequestModel):
@@ -180,9 +158,7 @@ class ItemPatchIn(RequestModel):
     @field_validator("value")
     @classmethod
     def _value(cls, value: Decimal) -> Decimal:
-        if not MIN_VALUE <= value <= MAX_VALUE:
-            raise ValueError("value must be between 1.00 and 100000.00")
-        return value
+        return check_item_value(value)
 
 
 class ItemOut(BaseModel):
@@ -292,7 +268,7 @@ def loan_out(
         asset_tag=asset_tag,
         type_id=loan.type_id,
         type_code=type_code,
-        overdue=loan.status == "open" and now > loan.due_at + datetime.timedelta(minutes=15),
+        overdue=loan.status == "open" and is_overdue(loan.due_at, now),
         accrued_late_fee=format_amount(accrued),
     )
 
