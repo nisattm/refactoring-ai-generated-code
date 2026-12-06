@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Path, Query, Request
+from sqlalchemy.orm import Session
 
+from lms.api import _common
 from lms.auth.deps import StaffOnly
-from lms.core.clock import local_now
 from lms.core.db import SessionDep
 from lms.core.pagination import Page, PageDep, paginate
 from lms.purchasing import service
@@ -30,7 +31,7 @@ OrderId = Annotated[int, Path(ge=1)]
 OrderStatus = Literal["draft", "ordered", "partially_received", "received", "cancelled"]
 
 
-def _order(db, order) -> OrderOut:  # noqa: ANN001
+def _order(db: Session, order: Any) -> OrderOut:
     return service.order_response(db, order)
 
 
@@ -39,7 +40,7 @@ def _order(db, order) -> OrderOut:  # noqa: ANN001
 
 @router.post("/suppliers", response_model=SupplierOut, status_code=201)
 def create_supplier(body: SupplierCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> SupplierOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     return supplier_out(
         service.create_supplier(db, now, staff.user, name=body.name, email=body.email, phone=body.phone)
     )
@@ -65,10 +66,9 @@ def get_supplier(supplier_id: SupplierId, db: SessionDep, _: StaffOnly) -> Suppl
 def update_supplier(
     supplier_id: SupplierId, body: SupplierPatchIn, request: Request, db: SessionDep, staff: StaffOnly
 ) -> SupplierOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     supplier = service.get_supplier_or_404(db, supplier_id)
-    fields = {name: getattr(body, name) for name in body.model_fields_set}
-    return supplier_out(service.update_supplier(db, now, staff.user, supplier, fields))
+    return supplier_out(service.update_supplier(db, now, staff.user, supplier, _common.patch_fields(body)))
 
 
 # --- purchase orders ----------------------------------------------------------------
@@ -76,7 +76,7 @@ def update_supplier(
 
 @router.post("/purchase-orders", response_model=OrderOut, status_code=201)
 def create_order(body: OrderCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> OrderOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     order = service.create_order(
         db, now, staff.user, supplier_id=body.supplier_id, branch_id=body.branch_id, lines=body.lines
     )
@@ -102,22 +102,23 @@ def get_order(order_id: OrderId, db: SessionDep, _: StaffOnly) -> OrderOut:
 
 
 @router.patch("/purchase-orders/{order_id}", response_model=OrderOut)
-def update_order(order_id: OrderId, body: OrderPatchIn, request: Request, db: SessionDep, staff: StaffOnly) -> OrderOut:
-    now = local_now(request.app.state.settings.clock)
+def update_order(
+    order_id: OrderId, body: OrderPatchIn, request: Request, db: SessionDep, staff: StaffOnly
+) -> OrderOut:
+    now = _common.now(request)
     order = service.get_order_or_404(db, order_id)
-    fields = {name: getattr(body, name) for name in body.model_fields_set}
-    return _order(db, service.update_order(db, now, staff.user, order, fields))
+    return _order(db, service.update_order(db, now, staff.user, order, _common.patch_fields(body)))
 
 
 @router.post("/purchase-orders/{order_id}/submit", response_model=OrderOut)
 def submit_order(order_id: OrderId, request: Request, db: SessionDep, staff: StaffOnly) -> OrderOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     return _order(db, service.submit_order(db, now, staff.user, service.get_order_or_404(db, order_id)))
 
 
 @router.post("/purchase-orders/{order_id}/cancel", response_model=OrderOut)
 def cancel_order(order_id: OrderId, request: Request, db: SessionDep, staff: StaffOnly) -> OrderOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     return _order(db, service.cancel_order(db, now, staff.user, service.get_order_or_404(db, order_id)))
 
 
@@ -125,7 +126,6 @@ def cancel_order(order_id: OrderId, request: Request, db: SessionDep, staff: Sta
 def receive_order(
     order_id: OrderId, body: ReceiveIn, request: Request, db: SessionDep, staff: StaffOnly
 ) -> OrderOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+    settings, now = _common.settings_and_now(request)
     order = service.get_order_or_404(db, order_id)
     return _order(db, service.receive_order(db, now, staff.user, settings.holidays, order, body.lines))
