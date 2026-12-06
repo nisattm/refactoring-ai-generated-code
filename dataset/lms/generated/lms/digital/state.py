@@ -23,13 +23,26 @@ def error(code: str, message: str, **details: Any) -> Conflict:
     return Conflict(message, code=code, details=details)
 
 
+def get_or_404[T](db: Session, model: type[T], entity_id: int, name: str) -> T:
+    """Load a digital entity; ``name`` is its singular name (``resource``, ``license``, ``loan``, ...)."""
+    entity = db.get(model, entity_id)
+    if entity is None:
+        raise NotFound(f"Digital {name} {entity_id} does not exist", details={"resource": f"digital_{name}", "id": entity_id})
+    return entity
+
+
 def get_resource_or_404(db: Session, resource_id: int) -> DigitalResource:
-    resource = db.get(DigitalResource, resource_id)
-    if resource is None:
-        raise NotFound(
-            f"Digital resource {resource_id} does not exist", details={"resource": "digital_resource", "id": resource_id}
-        )
-    return resource
+    return get_or_404(db, DigitalResource, resource_id, "resource")
+
+
+def require_ebook(resource: DigitalResource) -> None:
+    if resource.kind != "ebook":
+        raise error("WRONG_RESOURCE_KIND", "The resource is a database, not an e-book", kind=resource.kind)
+
+
+def require_database(resource: DigitalResource) -> None:
+    if resource.kind != "database":
+        raise error("WRONG_RESOURCE_KIND", "The resource is an e-book, not a database", kind=resource.kind)
 
 
 def audit(
@@ -60,26 +73,45 @@ def _count(db: Session, stmt: sa.Select[Any]) -> int:
     return db.scalar(sa.select(sa.func.count()).select_from(stmt.subquery())) or 0
 
 
+# SQL counterparts of ``DigitalLoan.is_active``, ``DigitalHold.is_kept`` and ``DigitalSession.is_open``.
+
+
+def _loan_is_active(now: datetime.datetime) -> sa.ColumnElement[bool]:
+    return sa.and_(DigitalLoan.status == "open", DigitalLoan.due_at > now)
+
+
+def _hold_is_kept(now: datetime.datetime) -> sa.ColumnElement[bool]:
+    return sa.and_(DigitalHold.status == "ready", DigitalHold.ready_until >= now)
+
+
+def _hold_is_current(now: datetime.datetime) -> sa.ColumnElement[bool]:
+    """A ``waiting`` hold or a ``ready`` hold that is not lapsed."""
+    return sa.or_(DigitalHold.status == "waiting", _hold_is_kept(now))
+
+
+def _session_is_open(now: datetime.datetime) -> sa.ColumnElement[bool]:
+    return sa.and_(DigitalSession.closed_at.is_(None), DigitalSession.expires_at > now)
+
+
 def active_loan_count(db: Session, resource_id: int, now: datetime.datetime) -> int:
-    return _count(
-        db,
-        sa.select(DigitalLoan.id).where(
-            DigitalLoan.resource_id == resource_id, DigitalLoan.status == "open", DigitalLoan.due_at > now
-        ),
-    )
+    return _count(db, sa.select(DigitalLoan.id).where(DigitalLoan.resource_id == resource_id, _loan_is_active(now)))
 
 
 def kept_copy_count(db: Session, resource_id: int, now: datetime.datetime) -> int:
-    return _count(
-        db,
-        sa.select(DigitalHold.id).where(
-            DigitalHold.resource_id == resource_id, DigitalHold.status == "ready", DigitalHold.ready_until >= now
-        ),
-    )
+    return _count(db, sa.select(DigitalHold.id).where(DigitalHold.resource_id == resource_id, _hold_is_kept(now)))
 
 
 def waiting_count(db: Session, resource_id: int) -> int:
     return _count(db, sa.select(DigitalHold.id).where(DigitalHold.resource_id == resource_id, DigitalHold.status == "waiting"))
+
+
+def open_loan_id(db: Session, member_id: int, resource_id: int, now: datetime.datetime) -> int | None:
+    """Id of the member's active loan of the resource, if any."""
+    return db.scalar(
+        sa.select(DigitalLoan.id)
+        .where(DigitalLoan.member_id == member_id, DigitalLoan.resource_id == resource_id, _loan_is_active(now))
+        .limit(1)
+    )
 
 
 def free_copies(db: Session, resource_id: int, now: datetime.datetime) -> int:
@@ -93,9 +125,7 @@ def free_copies(db: Session, resource_id: int, now: datetime.datetime) -> int:
 
 
 def open_sessions(db: Session, resource_id: int, now: datetime.datetime) -> list[DigitalSession]:
-    stmt = sa.select(DigitalSession).where(
-        DigitalSession.resource_id == resource_id, DigitalSession.closed_at.is_(None), DigitalSession.expires_at > now
-    )
+    stmt = sa.select(DigitalSession).where(DigitalSession.resource_id == resource_id, _session_is_open(now))
     return list(db.scalars(stmt.order_by(DigitalSession.expires_at, DigitalSession.id)))
 
 
@@ -104,53 +134,29 @@ def free_seats(db: Session, resource_id: int, now: datetime.datetime) -> int:
 
 
 def member_active_loans(db: Session, member_id: int, now: datetime.datetime) -> int:
-    return _count(
-        db,
-        sa.select(DigitalLoan.id).where(
-            DigitalLoan.member_id == member_id, DigitalLoan.status == "open", DigitalLoan.due_at > now
-        ),
-    )
+    return _count(db, sa.select(DigitalLoan.id).where(DigitalLoan.member_id == member_id, _loan_is_active(now)))
 
 
 def member_open_sessions(db: Session, member_id: int, now: datetime.datetime) -> int:
-    return _count(
-        db,
-        sa.select(DigitalSession.id).where(
-            DigitalSession.member_id == member_id, DigitalSession.closed_at.is_(None), DigitalSession.expires_at > now
-        ),
-    )
+    return _count(db, sa.select(DigitalSession.id).where(DigitalSession.member_id == member_id, _session_is_open(now)))
 
 
 def member_holds(db: Session, member_id: int, now: datetime.datetime) -> int:
     """``waiting`` holds and ``ready`` holds that are not lapsed."""
-    return _count(
-        db,
-        sa.select(DigitalHold.id).where(
-            DigitalHold.member_id == member_id,
-            sa.or_(
-                DigitalHold.status == "waiting",
-                sa.and_(DigitalHold.status == "ready", DigitalHold.ready_until >= now),
-            ),
-        ),
-    )
+    return _count(db, sa.select(DigitalHold.id).where(DigitalHold.member_id == member_id, _hold_is_current(now)))
 
 
 def current_hold(db: Session, member_id: int, resource_id: int, now: datetime.datetime) -> DigitalHold | None:
     """The member's ``waiting`` hold or not lapsed ``ready`` hold of the resource."""
     stmt = sa.select(DigitalHold).where(
-        DigitalHold.member_id == member_id,
-        DigitalHold.resource_id == resource_id,
-        sa.or_(DigitalHold.status == "waiting", sa.and_(DigitalHold.status == "ready", DigitalHold.ready_until >= now)),
+        DigitalHold.member_id == member_id, DigitalHold.resource_id == resource_id, _hold_is_current(now)
     )
     return db.scalars(stmt.order_by(DigitalHold.id)).first()
 
 
 def usable_ready_hold(db: Session, member_id: int, resource_id: int, now: datetime.datetime) -> DigitalHold | None:
     stmt = sa.select(DigitalHold).where(
-        DigitalHold.member_id == member_id,
-        DigitalHold.resource_id == resource_id,
-        DigitalHold.status == "ready",
-        DigitalHold.ready_until >= now,
+        DigitalHold.member_id == member_id, DigitalHold.resource_id == resource_id, _hold_is_kept(now)
     )
     return db.scalars(stmt.order_by(DigitalHold.id)).first()
 

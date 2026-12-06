@@ -9,11 +9,11 @@ from collections.abc import Collection, Container
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import record
 from lms.auth.models import User
 from lms.core.errors import Conflict
 from lms.notifications.service import notify_suggestion
 from lms.reservations.service import create_reservation
+from lms.suggestions.journal import record_suggestion_event
 from lms.suggestions.models import Suggestion
 from lms.suggestions.service import supporters_of
 
@@ -64,16 +64,16 @@ def make_available(
     for suggestion in db.scalars(stmt.order_by(Suggestion.id)).all():
         suggestion.status = "available"
         suggestion.available_at = now
-        record(
+        record_suggestion_event(
             db,
-            at=now,
-            event="suggestion_available",
-            actor_user_id=actor.id,
-            entity_type="suggestion",
-            entity_id=suggestion.id,
-            details={"purchase_order_id": order_id, "book_id": book_id},
+            now,
+            actor.id,
+            "suggestion_available",
+            suggestion.id,
+            {"purchase_order_id": order_id, "book_id": book_id},
         )
         create_reservations(db, now, actor, holidays, suggestion, book_id, new_copy_ids)
+        # everyone behind the suggestion is told, whether or not they asked for a reservation
         people = [suggestion.member_id] + [s.member_id for s in supporters_of(db, suggestion.id)]
         for member_id in dict.fromkeys(people):
             notify_suggestion(

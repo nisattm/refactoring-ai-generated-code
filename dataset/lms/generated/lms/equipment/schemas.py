@@ -72,6 +72,12 @@ def _upper_code(value: str) -> str:
     return value.upper()
 
 
+def _check_item_value(value: Decimal) -> Decimal:
+    if not MIN_VALUE <= value <= MAX_VALUE:
+        raise ValueError("value must be between 1.00 and 100000.00")
+    return value
+
+
 def type_range_problems(
     period_unit: str | None, period: int | None, hourly_late_fee: Decimal | None, max_open: int | None
 ) -> list[dict[str, str]]:
@@ -167,9 +173,7 @@ class ItemCreateIn(RequestModel):
     @field_validator("value")
     @classmethod
     def _value(cls, value: Decimal) -> Decimal:
-        if not MIN_VALUE <= value <= MAX_VALUE:
-            raise ValueError("value must be between 1.00 and 100000.00")
-        return value
+        return _check_item_value(value)
 
 
 class ItemPatchIn(RequestModel):
@@ -180,9 +184,7 @@ class ItemPatchIn(RequestModel):
     @field_validator("value")
     @classmethod
     def _value(cls, value: Decimal) -> Decimal:
-        if not MIN_VALUE <= value <= MAX_VALUE:
-            raise ValueError("value must be between 1.00 and 100000.00")
-        return value
+        return _check_item_value(value)
 
 
 class ItemOut(BaseModel):
