@@ -13,22 +13,26 @@ from lms.audit.service import changes, record
 from lms.auth.models import User
 from lms.branches.models import Branch
 from lms.core.errors import Conflict, NotFound, ValidationFailed
+from lms.core.timeutil import format_datetime
 from lms.members.models import Member
 from lms.messaging import usage
 from lms.messaging.models import Announcement, ReadMark
 from lms.messaging.rules import MAX_ANNOUNCEMENT_DAYS, PIN_LIMIT
 from lms.messaging.schemas import AnnouncementOut, ReadOut, StatsOut, announcement_out
 from lms.notifications.service import notify_announcement
-from lms.core.timeutil import format_datetime
+
+
+def announcement_not_found(announcement_id: int) -> NotFound:
+    return NotFound(
+        f"Announcement {announcement_id} does not exist",
+        details={"resource": "announcement", "id": announcement_id},
+    )
 
 
 def get_announcement_or_404(db: Session, announcement_id: int) -> Announcement:
     announcement = db.get(Announcement, announcement_id)
     if announcement is None:
-        raise NotFound(
-            f"Announcement {announcement_id} does not exist",
-            details={"resource": "announcement", "id": announcement_id},
-        )
+        raise announcement_not_found(announcement_id)
     return announcement
 
 
@@ -38,6 +42,33 @@ def _status_error(announcement: Announcement) -> Conflict:
         code="INVALID_ANNOUNCEMENT_STATUS",
         details={"status": announcement.status},
     )
+
+
+def _iso(value: Any) -> Any:
+    return format_datetime(value) if isinstance(value, datetime.datetime) else value
+
+
+def _audit(
+    db: Session,
+    now: datetime.datetime,
+    actor: User,
+    event: str,
+    announcement: Announcement,
+    details: dict[str, Any],
+) -> None:
+    record(
+        db,
+        at=now,
+        event=event,
+        actor_user_id=actor.id,
+        entity_type="announcement",
+        entity_id=announcement.id,
+        details=details,
+    )
+
+
+def _is_expired(announcement: Announcement, now: datetime.datetime) -> bool:
+    return announcement.expires_at is not None and announcement.expires_at <= now
 
 
 # --- validation ---------------------------------------------------------------------------------
@@ -66,10 +97,6 @@ def check_branch(db: Session, branch_id: int | None) -> None:
         )
 
 
-def _iso(value: Any) -> Any:
-    return format_datetime(value) if isinstance(value, datetime.datetime) else value
-
-
 # --- create and change --------------------------------------------------------------------------
 
 
@@ -81,14 +108,13 @@ def create_announcement(db: Session, now: datetime.datetime, actor: User, data: 
     announcement = Announcement(**{**data, "publish_at": publish_at}, status="draft", created_at=now)
     db.add(announcement)
     db.flush()
-    record(
+    _audit(
         db,
-        at=now,
-        event="announcement_created",
-        actor_user_id=actor.id,
-        entity_type="announcement",
-        entity_id=announcement.id,
-        details={
+        now,
+        actor,
+        "announcement_created",
+        announcement,
+        {
             "title": announcement.title,
             "branch_id": announcement.branch_id,
             "audience": list(announcement.audience),
@@ -125,14 +151,13 @@ def update_announcement(
     if announcement.status == "published" and ("title" in diff or "body" in diff):
         db.execute(sa.delete(ReadMark).where(ReadMark.announcement_id == announcement.id))
     if diff:
-        record(
+        _audit(
             db,
-            at=now,
-            event="announcement_updated",
-            actor_user_id=actor.id,
-            entity_type="announcement",
-            entity_id=announcement.id,
-            details={name: {"old": _iso(c["old"]), "new": _iso(c["new"])} for name, c in diff.items()},
+            now,
+            actor,
+            "announcement_updated",
+            announcement,
+            {name: {"old": _iso(c["old"]), "new": _iso(c["new"])} for name, c in diff.items()},
         )
     return announcement
 
@@ -146,48 +171,55 @@ def notify_audience(db: Session, now: datetime.datetime, announcement: Announcem
         notify_announcement(db, now, member.id, announcement.title, announcement_id=announcement.id)
 
 
+def _check_pin_limit(db: Session, now: datetime.datetime, announcement: Announcement) -> None:
+    """LIB-MSG-04: at most ``PIN_LIMIT`` pinned announcements per branch (or for all branches) are published."""
+    same_branch = (
+        Announcement.branch_id.is_(None)
+        if announcement.branch_id is None
+        else Announcement.branch_id == announcement.branch_id
+    )
+    pinned = db.scalar(
+        sa.select(sa.func.count())
+        .select_from(Announcement)
+        .where(
+            Announcement.id != announcement.id,
+            Announcement.status == "published",
+            Announcement.pinned.is_(True),
+            usage.not_expired_clause(now),
+            same_branch,
+        )
+    )
+    if (pinned or 0) >= PIN_LIMIT:
+        raise Conflict(
+            "Too many pinned announcements",
+            code="PIN_LIMIT_REACHED",
+            details={"limit": PIN_LIMIT},
+        )
+
+
 def publish(db: Session, now: datetime.datetime, actor: User, announcement: Announcement) -> Announcement:
     """LIB-MSG-03 and LIB-MSG-04."""
     if announcement.status != "draft":
         raise _status_error(announcement)
-    if announcement.expires_at is not None and announcement.expires_at <= now:
+    if _is_expired(announcement, now):
         raise Conflict(
             "The announcement has already expired",
             code="ANNOUNCEMENT_EXPIRED",
             details={"expires_at": format_datetime(announcement.expires_at)},
         )
     if announcement.pinned:
-        pinned = db.scalar(
-            sa.select(sa.func.count())
-            .select_from(Announcement)
-            .where(
-                Announcement.id != announcement.id,
-                Announcement.status == "published",
-                Announcement.pinned.is_(True),
-                sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
-                Announcement.branch_id.is_(None)
-                if announcement.branch_id is None
-                else Announcement.branch_id == announcement.branch_id,
-            )
-        )
-        if (pinned or 0) >= PIN_LIMIT:
-            raise Conflict(
-                "Too many pinned announcements",
-                code="PIN_LIMIT_REACHED",
-                details={"limit": PIN_LIMIT},
-            )
+        _check_pin_limit(db, now, announcement)
     announcement.status = "published"
     released = announcement.publish_at <= now
     if released:
         announcement.published_at = now
-    record(
+    _audit(
         db,
-        at=now,
-        event="announcement_published",
-        actor_user_id=actor.id,
-        entity_type="announcement",
-        entity_id=announcement.id,
-        details={"publish_at": format_datetime(announcement.publish_at), "scheduled": not released},
+        now,
+        actor,
+        "announcement_published",
+        announcement,
+        {"publish_at": format_datetime(announcement.publish_at), "scheduled": not released},
     )
     if released and announcement.priority == "important":
         notify_audience(db, now, announcement)
@@ -200,15 +232,7 @@ def withdraw(db: Session, now: datetime.datetime, actor: User, announcement: Ann
         raise _status_error(announcement)
     announcement.status = "withdrawn"
     announcement.withdrawn_at = now
-    record(
-        db,
-        at=now,
-        event="announcement_withdrawn",
-        actor_user_id=actor.id,
-        entity_type="announcement",
-        entity_id=announcement.id,
-        details={},
-    )
+    _audit(db, now, actor, "announcement_withdrawn", announcement, {})
     return announcement
 
 
@@ -225,8 +249,7 @@ def release_due(db: Session, now: datetime.datetime) -> int:
     ).all()
     for announcement in due:
         announcement.published_at = now
-        expired = announcement.expires_at is not None and announcement.expires_at <= now
-        if announcement.priority == "important" and not expired:
+        if announcement.priority == "important" and not _is_expired(announcement, now):
             notify_audience(db, now, announcement)
     db.flush()
     return len(due)
@@ -249,12 +272,8 @@ def list_stmt(
         stmt = stmt.where(Announcement.status == status)
     if branch_id is not None:
         stmt = stmt.where(Announcement.branch_id == branch_id)
-    is_live = sa.and_(
-        Announcement.status == "published",
-        Announcement.publish_at <= now,
-        sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
-    )
     if live is not None:
+        is_live = usage.live_clause(now)
         stmt = stmt.where(is_live if live else sa.not_(is_live))
     if scheduled is not None:
         is_scheduled = sa.and_(Announcement.status == "published", Announcement.publish_at > now)

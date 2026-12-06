@@ -112,5 +112,3 @@ def inspections_stmt(copy_id: int) -> sa.Select[tuple[Inspection]]:
         .where(Inspection.copy_id == copy_id)
         .order_by(Inspection.inspected_at.desc(), Inspection.id.desc())
     )
-
-

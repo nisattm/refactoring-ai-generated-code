@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+from decimal import Decimal
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -31,6 +32,24 @@ def get_card_or_404(db: Session, card_no: str) -> Card:
     return card
 
 
+def _replacement_fee(db: Session, today: datetime.date, card: Card, replaced: Card) -> Decimal:
+    """The fee of a replacement card: the repeat fee once enough replacements fall into the window."""
+    first = today - datetime.timedelta(days=REPEAT_WINDOW_DAYS - 1)
+    earlier = db.scalar(
+        sa.select(sa.func.count())
+        .select_from(Card)
+        .where(
+            Card.member_id == card.member_id,
+            Card.replaces_id.is_not(None),
+            Card.issued_on >= first,
+            Card.id != card.id,
+        )
+    )
+    if (earlier or 0) + 1 >= REPEAT_REPLACEMENTS:
+        return REPEAT_FEE
+    return CARD_FEES[replaced.status]
+
+
 def issue_card(db: Session, now: datetime.datetime, actor: User, member: Member) -> Card:
     """LIB-ACC-01 to LIB-ACC-04."""
     today = now.date()
@@ -57,14 +76,9 @@ def issue_card(db: Session, now: datetime.datetime, actor: User, member: Member)
     )
     db.add(card)
     db.flush()
+    amount: Decimal | None = None
     if replaces is not None:
-        first = today - datetime.timedelta(days=REPEAT_WINDOW_DAYS - 1)
-        earlier = db.scalar(
-            sa.select(sa.func.count())
-            .select_from(Card)
-            .where(Card.member_id == member.id, Card.replaces_id.is_not(None), Card.issued_on >= first, Card.id != card.id)
-        )
-        amount = REPEAT_FEE if (earlier or 0) + 1 >= REPEAT_REPLACEMENTS else CARD_FEES[replaces.status]
+        amount = _replacement_fee(db, today, card, replaces)
         fee = create_fee(
             db, now, actor, member_id=member.id, loan_id=None, kind="card_replacement", amount=amount, card_id=card.id
         )
@@ -82,7 +96,7 @@ def issue_card(db: Session, now: datetime.datetime, actor: User, member: Member)
             "expires_on": card.expires_on.isoformat(),
             "replaces_id": card.replaces_id,
             "fee_id": card.fee_id,
-            "fee_amount": format_amount(amount) if replaces is not None else None,
+            "fee_amount": format_amount(amount) if amount is not None else None,
         },
     )
     notify_access(

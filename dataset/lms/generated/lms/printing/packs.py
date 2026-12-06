@@ -13,6 +13,7 @@ from lms.core.errors import Conflict
 from lms.core.money import format_amount
 from lms.fines.service import create_fee
 from lms.members.models import Member
+from lms.printing.checks import require_active_membership
 from lms.printing.models import PrintPack
 from lms.printing.rules import PACK_LIMIT, PACK_PAGES, PACK_PRICE
 
@@ -27,10 +28,7 @@ def pack_list_stmt(member_id: int, with_pages_left: bool | None) -> sa.Select[tu
 def buy_pack(db: Session, now: datetime.datetime, actor: User, member: Member) -> PrintPack:
     """LIB-PRT-27."""
     today = now.date()
-    if member.status == "passive":
-        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
-    if today > member.valid_until:
-        raise Conflict("The membership has expired", code="MEMBERSHIP_EXPIRED")
+    require_active_membership(member, today)
     with_pages = db.scalar(
         sa.select(sa.func.count()).select_from(PrintPack).where(PrintPack.member_id == member.id, PrintPack.pages_left > 0)
     )
@@ -41,9 +39,7 @@ def buy_pack(db: Session, now: datetime.datetime, actor: User, member: Member) -
     pack = PrintPack(member_id=member.id, pages=PACK_PAGES, pages_left=PACK_PAGES, bought_on=today)
     db.add(pack)
     db.flush()
-    fee = create_fee(
-        db, now, actor, member_id=member.id, loan_id=None, kind="print_pack", amount=PACK_PRICE
-    )
+    fee = create_fee(db, now, actor, member_id=member.id, loan_id=None, kind="print_pack", amount=PACK_PRICE)
     pack.fee_id = fee.id
     record(
         db,
