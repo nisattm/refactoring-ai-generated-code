@@ -174,9 +174,9 @@ def test_multiagent_run_with_xargs_rm_is_invalid(tmp_path, monkeypatch):
 
 def test_the_rule_decisions_are_written_with_their_times():
     assert [d["at"] for d in common.SHELL_RULE_DECISIONS] == ["2026-11-24T20:30:00+03:00", "2026-11-24T20:35:00+03:00",
-                                                              "2026-12-06T16:00:00+03:00"]
+                                                              "2026-12-06T16:30:00+03:00"]
     assert "xargs wc -l is valid" in common.SHELL_RULE_DECISIONS[1]["decision"]
-    assert "inside /work" in common.SHELL_RULE_DECISIONS[2]["decision"]
+    assert "relative path has no limit" in common.SHELL_RULE_DECISIONS[2]["decision"]
 
 
 # --- cd into /work (decision of 6 December 2026) -------------------------------------------------------------------
@@ -184,7 +184,9 @@ def test_the_rule_decisions_are_written_with_their_times():
     "cd /work && find . -name '*.py' | xargs wc -l",          # the command of mm02 without awk and tr
     "cd /work && ls lms/",
     "cd /work/lms && ls",
-    "cd lms && ls api && cd .. && cat README.md",              # relative paths follow the previous cd
+    "cd lms && ls api && cd .. && cat README.md",
+    "cd ..",                                                   # Fatima: after "cd lms" in the previous Bash call
+    "cd lms && cd ../.. && ls",                                # relative: the starting folder is not known
     "cd /work/lms/../lms/api; grep -rn Router .",
     "cd /work",
 ])
@@ -200,8 +202,7 @@ def test_cd_inside_work_is_read_only(command):
     ("cd -P /work && ls", "more than one argument"),
     ("cd /engine && ls", "leaves /work"),
     ("cd /work/../engine && ls", "leaves /work"),
-    ("cd .. && ls", "leaves /work"),
-    ("cd lms && cd ../.. && ls", "leaves /work"),
+    ("cd / && ls", "leaves /work"),
     ("cd /workshop && ls", "leaves /work"),
     ("cd $HOME && ls", "not allowed"),
     ("cd /work/* && ls", "not allowed"),
