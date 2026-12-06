@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from lms.access.models import DayPass
 from lms.access.occupancy import settings_of
-from lms.access.rules import DAY_PASS_LIMIT
+from lms.access.rules import DAY_PASS_LIMIT, PASS_CANCELLED, PASS_UNUSED
 from lms.audit.service import record
 from lms.auth.models import User
 from lms.branches.models import Branch
@@ -54,7 +54,7 @@ def sell_pass(db: Session, now: datetime.datetime, actor: User, branch: Branch, 
         visitor_name=visitor_name,
         valid_on=today,
         price=values["day_pass_price"],
-        status="unused",
+        status=PASS_UNUSED,
         sold_at=now,
         sold_by=actor.id,
     )
@@ -79,9 +79,9 @@ def sell_pass(db: Session, now: datetime.datetime, actor: User, branch: Branch, 
 
 def cancel_pass(db: Session, now: datetime.datetime, actor: User, day_pass: DayPass) -> DayPass:
     """LIB-ACC-27."""
-    if day_pass.status != "unused":
+    if day_pass.status != PASS_UNUSED:
         raise Conflict("The day pass cannot be cancelled", code="PASS_NOT_USABLE", details={"status": day_pass.status})
-    day_pass.status = "cancelled"
+    day_pass.status = PASS_CANCELLED
     record(
         db,
         at=now,

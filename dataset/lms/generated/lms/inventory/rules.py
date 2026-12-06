@@ -11,7 +11,16 @@ APPLY_ADMIN_LIMIT = 10  # LIB-INV-19: more missing lines than this are applied o
 COUNT_EXPIRY_DAYS = 7  # LIB-INV-23
 MISSING_LOST_DAYS = 90  # LIB-INV-23
 
-PROBLEM_RESULTS = ("unknown", "duplicate", "found_lost", "withdrawn", "wrong_branch", "unexpected_status", "out_of_scope")
+STATUS_OPEN = "open"
+STATUS_CLOSED = "closed"
+STATUS_APPLIED = "applied"
+STATUS_CANCELLED = "cancelled"
+
+OUTCOME_FOUND = "found"
+OUTCOME_MISSING = "missing"
+OUTCOME_MOVED = "moved"
+
+PROBLEM_RESULTS =("unknown", "duplicate", "found_lost", "withdrawn", "wrong_branch", "unexpected_status", "out_of_scope")
 
 
 def in_prefix(shelf_location: str | None, prefix: str | None) -> bool:
