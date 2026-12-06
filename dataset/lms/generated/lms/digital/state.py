@@ -27,17 +27,39 @@ def get_resource_or_404(db: Session, resource_id: int) -> DigitalResource:
     resource = db.get(DigitalResource, resource_id)
     if resource is None:
         raise NotFound(
-            f"Digital resource {resource_id} does not exist", details={"resource": "digital_resource", "id": resource_id}
+            f"Digital resource {resource_id} does not exist",
+            details={"resource": "digital_resource", "id": resource_id},
         )
     return resource
 
 
 def audit(
-    db: Session, now: datetime.datetime, actor_id: int | None, event: str, entity_type: str, entity_id: int | None, **details: Any
+    db: Session,
+    now: datetime.datetime,
+    actor_id: int | None,
+    event: str,
+    entity_type: str,
+    entity_id: int | None,
+    **details: Any,
 ) -> None:
     record(
         db, at=now, event=event, actor_user_id=actor_id, entity_type=entity_type, entity_id=entity_id, details=details
     )
+
+
+# The order of a hold queue: oldest first.
+HOLD_QUEUE_ORDER = (DigitalHold.created_at, DigitalHold.id)
+
+_WRONG_KIND_MESSAGES = {
+    "ebook": "The resource is a database, not an e-book",
+    "database": "The resource is an e-book, not a database",
+}
+
+
+def require_kind(resource: DigitalResource, kind: str) -> None:
+    """The resource must be of ``kind`` (LIB-DIG-16 (1))."""
+    if resource.kind != kind:
+        raise error("WRONG_RESOURCE_KIND", _WRONG_KIND_MESSAGES[kind], kind=resource.kind)
 
 
 # --- capacity and counts ---------------------------------------------------------------------
@@ -48,38 +70,44 @@ def licenses_of(db: Session, resource_id: int) -> list[DigitalLicense]:
     return list(db.scalars(stmt.order_by(DigitalLicense.starts_on, DigitalLicense.id)))
 
 
-def capacity_on(db: Session, resource_id: int, day: datetime.date) -> int:
+def capacity_at(db: Session, resource_id: int, now: datetime.datetime) -> int:
+    day = now.date()
     return sum(lic.copies for lic in licenses_of(db, resource_id) if lic.counts_on(day))
 
 
-def capacity_at(db: Session, resource_id: int, now: datetime.datetime) -> int:
-    return capacity_on(db, resource_id, now.date())
-
-
-def _count(db: Session, stmt: sa.Select[Any]) -> int:
+def count_rows(db: Session, stmt: sa.Select[Any]) -> int:
     return db.scalar(sa.select(sa.func.count()).select_from(stmt.subquery())) or 0
 
 
 def active_loan_count(db: Session, resource_id: int, now: datetime.datetime) -> int:
-    return _count(
-        db,
-        sa.select(DigitalLoan.id).where(
-            DigitalLoan.resource_id == resource_id, DigitalLoan.status == "open", DigitalLoan.due_at > now
-        ),
+    return count_rows(
+        db, sa.select(DigitalLoan.id).where(DigitalLoan.resource_id == resource_id, DigitalLoan.active_clause(now))
+    )
+
+
+def open_loan_id(db: Session, member_id: int, resource_id: int, now: datetime.datetime) -> int | None:
+    """The id of an active loan of the member for the resource, if there is one."""
+    return db.scalar(
+        sa.select(DigitalLoan.id)
+        .where(
+            DigitalLoan.member_id == member_id,
+            DigitalLoan.resource_id == resource_id,
+            DigitalLoan.active_clause(now),
+        )
+        .limit(1)
     )
 
 
 def kept_copy_count(db: Session, resource_id: int, now: datetime.datetime) -> int:
-    return _count(
-        db,
-        sa.select(DigitalHold.id).where(
-            DigitalHold.resource_id == resource_id, DigitalHold.status == "ready", DigitalHold.ready_until >= now
-        ),
+    return count_rows(
+        db, sa.select(DigitalHold.id).where(DigitalHold.resource_id == resource_id, DigitalHold.kept_clause(now))
     )
 
 
 def waiting_count(db: Session, resource_id: int) -> int:
-    return _count(db, sa.select(DigitalHold.id).where(DigitalHold.resource_id == resource_id, DigitalHold.status == "waiting"))
+    return count_rows(
+        db, sa.select(DigitalHold.id).where(DigitalHold.resource_id == resource_id, DigitalHold.status == "waiting")
+    )
 
 
 def free_copies(db: Session, resource_id: int, now: datetime.datetime) -> int:
@@ -93,9 +121,7 @@ def free_copies(db: Session, resource_id: int, now: datetime.datetime) -> int:
 
 
 def open_sessions(db: Session, resource_id: int, now: datetime.datetime) -> list[DigitalSession]:
-    stmt = sa.select(DigitalSession).where(
-        DigitalSession.resource_id == resource_id, DigitalSession.closed_at.is_(None), DigitalSession.expires_at > now
-    )
+    stmt = sa.select(DigitalSession).where(DigitalSession.resource_id == resource_id, DigitalSession.open_clause(now))
     return list(db.scalars(stmt.order_by(DigitalSession.expires_at, DigitalSession.id)))
 
 
@@ -104,53 +130,35 @@ def free_seats(db: Session, resource_id: int, now: datetime.datetime) -> int:
 
 
 def member_active_loans(db: Session, member_id: int, now: datetime.datetime) -> int:
-    return _count(
-        db,
-        sa.select(DigitalLoan.id).where(
-            DigitalLoan.member_id == member_id, DigitalLoan.status == "open", DigitalLoan.due_at > now
-        ),
+    return count_rows(
+        db, sa.select(DigitalLoan.id).where(DigitalLoan.member_id == member_id, DigitalLoan.active_clause(now))
     )
 
 
 def member_open_sessions(db: Session, member_id: int, now: datetime.datetime) -> int:
-    return _count(
-        db,
-        sa.select(DigitalSession.id).where(
-            DigitalSession.member_id == member_id, DigitalSession.closed_at.is_(None), DigitalSession.expires_at > now
-        ),
+    return count_rows(
+        db, sa.select(DigitalSession.id).where(DigitalSession.member_id == member_id, DigitalSession.open_clause(now))
     )
 
 
 def member_holds(db: Session, member_id: int, now: datetime.datetime) -> int:
     """``waiting`` holds and ``ready`` holds that are not lapsed."""
-    return _count(
-        db,
-        sa.select(DigitalHold.id).where(
-            DigitalHold.member_id == member_id,
-            sa.or_(
-                DigitalHold.status == "waiting",
-                sa.and_(DigitalHold.status == "ready", DigitalHold.ready_until >= now),
-            ),
-        ),
+    return count_rows(
+        db, sa.select(DigitalHold.id).where(DigitalHold.member_id == member_id, DigitalHold.holding_clause(now))
     )
 
 
 def current_hold(db: Session, member_id: int, resource_id: int, now: datetime.datetime) -> DigitalHold | None:
     """The member's ``waiting`` hold or not lapsed ``ready`` hold of the resource."""
     stmt = sa.select(DigitalHold).where(
-        DigitalHold.member_id == member_id,
-        DigitalHold.resource_id == resource_id,
-        sa.or_(DigitalHold.status == "waiting", sa.and_(DigitalHold.status == "ready", DigitalHold.ready_until >= now)),
+        DigitalHold.member_id == member_id, DigitalHold.resource_id == resource_id, DigitalHold.holding_clause(now)
     )
     return db.scalars(stmt.order_by(DigitalHold.id)).first()
 
 
 def usable_ready_hold(db: Session, member_id: int, resource_id: int, now: datetime.datetime) -> DigitalHold | None:
     stmt = sa.select(DigitalHold).where(
-        DigitalHold.member_id == member_id,
-        DigitalHold.resource_id == resource_id,
-        DigitalHold.status == "ready",
-        DigitalHold.ready_until >= now,
+        DigitalHold.member_id == member_id, DigitalHold.resource_id == resource_id, DigitalHold.kept_clause(now)
     )
     return db.scalars(stmt.order_by(DigitalHold.id)).first()
 
@@ -159,7 +167,7 @@ def hold_position(db: Session, hold: DigitalHold) -> int | None:
     """``position`` of a ``waiting`` hold (25.1)."""
     if hold.status != "waiting":
         return None
-    earlier = _count(
+    earlier = count_rows(
         db,
         sa.select(DigitalHold.id).where(
             DigitalHold.resource_id == hold.resource_id,
@@ -192,4 +200,6 @@ def check_member_and_resource(
         raise error("DIGITAL_NOT_ALLOWED_FOR_TYPE", "Guests cannot use digital resources")
     debt = total_debt(db, member.id, now, holidays)
     if debt >= DEBT_BLOCK:
-        raise error("MEMBER_BLOCKED_BY_DEBT", "The member's debt blocks digital resources", total_debt=format_amount(debt))
+        raise error(
+            "MEMBER_BLOCKED_BY_DEBT", "The member's debt blocks digital resources", total_debt=format_amount(debt)
+        )

@@ -11,6 +11,22 @@ from lms.core.db import Base
 from lms.core.timeutil import TZDateTime
 from lms.printing.rules import LOW_PAPER
 
+PRINTER_ACTIVE = "active"
+PRINTER_OUT_OF_SERVICE = "out_of_service"
+PRINTER_RETIRED = "retired"
+
+JOB_QUEUED = "queued"
+JOB_PRINTED = "printed"
+JOB_CANCELLED = "cancelled"
+JOB_EXPIRED = "expired"
+JOB_FAILED = "failed"
+
+# Fee kinds and statuses of module 7 that are used here (``lms.fines.models`` has no constants for them).
+FEE_KIND_PRINTING = "printing"
+FEE_KIND_PRINT_PACK = "print_pack"
+FEE_OPEN = "open"
+FEE_WAIVED = "waived"
+
 
 class Printer(Base):
     __tablename__ = "printers"
@@ -23,7 +39,7 @@ class Printer(Base):
     color: Mapped[bool] = mapped_column(default=False)
     duplex: Mapped[bool] = mapped_column(default=False)
     paper_left: Mapped[int] = mapped_column(default=0)
-    status: Mapped[str] = mapped_column(sa.String(20), default="active", index=True)
+    status: Mapped[str] = mapped_column(sa.String(20), default=PRINTER_ACTIVE, index=True)
 
     @property
     def low_paper(self) -> bool:
@@ -42,7 +58,7 @@ class PrintJob(Base):
     copies: Mapped[int] = mapped_column(default=1)
     color: Mapped[bool] = mapped_column(default=False)
     duplex: Mapped[bool] = mapped_column(default=False)
-    status: Mapped[str] = mapped_column(sa.String(10), default="queued", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=JOB_QUEUED, index=True)
     submitted_at: Mapped[datetime.datetime] = mapped_column(TZDateTime, index=True)
     released_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, index=True, default=None)
     sheets: Mapped[int]
@@ -77,5 +93,3 @@ class PrintJobPackUse(Base):
     job_id: Mapped[int] = mapped_column(sa.ForeignKey("print_jobs.id"), primary_key=True)
     pack_id: Mapped[int] = mapped_column(sa.ForeignKey("print_packs.id"), primary_key=True)
     pages: Mapped[int]
-
-
