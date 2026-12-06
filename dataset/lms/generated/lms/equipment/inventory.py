@@ -11,11 +11,12 @@ from sqlalchemy.orm import Session
 from lms.audit.service import changes, record
 from lms.auth.models import User
 from lms.branches.service import require_active_branch
-from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_found
+from lms.core.errors import Conflict, ValidationFailed, reference_not_found
 from lms.core.money import format_amount
 from lms.core.text import normalize
 from lms.core.timeutil import format_datetime
 from lms.equipment import capacity
+from lms.equipment.errors import error, get_or_404
 from lms.equipment.models import (
     EquipmentItem,
     EquipmentReservation,
@@ -29,17 +30,11 @@ from lms.notifications.service import notify_equipment
 
 
 def get_type_or_404(db: Session, type_id: int) -> EquipmentType:
-    equipment_type = db.get(EquipmentType, type_id)
-    if equipment_type is None:
-        raise NotFound(f"Equipment type {type_id} does not exist", details={"resource": "equipment_type", "id": type_id})
-    return equipment_type
+    return get_or_404(db, EquipmentType, type_id, "equipment_type", "Equipment type")
 
 
 def get_item_or_404(db: Session, item_id: int) -> EquipmentItem:
-    item = db.get(EquipmentItem, item_id)
-    if item is None:
-        raise NotFound(f"Equipment item {item_id} does not exist", details={"resource": "equipment_item", "id": item_id})
-    return item
+    return get_or_404(db, EquipmentItem, item_id, "equipment_item", "Equipment item")
 
 
 def type_or_reference_404(db: Session, field: str, type_id: int) -> EquipmentType:
@@ -67,15 +62,17 @@ def item_counts(db: Session, type_id: int) -> tuple[int, int]:
     return total or 0, available or 0
 
 
+_EDITABLE_TYPE_FIELDS = ("name", "period", "hourly_late_fee", "requires_training", "max_open_per_member", "is_active")
+
+
+def _type_values(t: EquipmentType) -> dict[str, Any]:
+    """The editable fields of a type as stored."""
+    return {name: getattr(t, name) for name in _EDITABLE_TYPE_FIELDS}
+
+
 def _type_snapshot(t: EquipmentType) -> dict[str, Any]:
-    return {
-        "name": t.name,
-        "period": t.period,
-        "hourly_late_fee": format_amount(t.hourly_late_fee),
-        "requires_training": t.requires_training,
-        "max_open_per_member": t.max_open_per_member,
-        "is_active": t.is_active,
-    }
+    """The editable fields of a type as written to the audit log."""
+    return {**_type_values(t), "hourly_late_fee": format_amount(t.hourly_late_fee)}
 
 
 def create_type(
@@ -125,7 +122,7 @@ def update_type(
     db: Session, now: datetime.datetime, actor: User, equipment_type: EquipmentType, fields: dict[str, Any]
 ) -> EquipmentType:
     """LIB-EQ-04, LIB-EQ-05. ``fields`` holds only the fields present in the request."""
-    new = {name: fields.get(name, value) for name, value in _type_snapshot_raw(equipment_type).items()}
+    new = {name: fields.get(name, value) for name, value in _type_values(equipment_type).items()}
     problems = type_range_problems(
         equipment_type.period_unit, new["period"], new["hourly_late_fee"], new["max_open_per_member"]
     )
@@ -156,17 +153,6 @@ def update_type(
         for reservation in list(db.scalars(stmt)):
             cancel_reservation(db, now, actor.id, reservation, "type_inactive", equipment_type)
     return equipment_type
-
-
-def _type_snapshot_raw(t: EquipmentType) -> dict[str, Any]:
-    return {
-        "name": t.name,
-        "period": t.period,
-        "hourly_late_fee": t.hourly_late_fee,
-        "requires_training": t.requires_training,
-        "max_open_per_member": t.max_open_per_member,
-        "is_active": t.is_active,
-    }
 
 
 def cancel_reservation(
@@ -260,7 +246,16 @@ def create_item(
 
 
 def _item_error(code: str, message: str, item: EquipmentItem) -> Conflict:
-    return Conflict(message, code=code, details={"id": item.id, "status": item.status})
+    return error(code, message, id=item.id, status=item.status)
+
+
+_EDITABLE_ITEM_FIELDS = ("serial_no", "value", "branch_id")
+
+
+def _item_snapshot(item: EquipmentItem) -> dict[str, Any]:
+    """The editable fields of an item as written to the audit log."""
+    values = {name: getattr(item, name) for name in _EDITABLE_ITEM_FIELDS}
+    return {**values, "value": format_amount(item.value)}
 
 
 def update_item(db: Session, now: datetime.datetime, actor: User, item: EquipmentItem, fields: dict[str, Any]) -> EquipmentItem:
@@ -273,15 +268,11 @@ def update_item(db: Session, now: datetime.datetime, actor: User, item: Equipmen
             raise _item_error("INVALID_ITEM_STATUS", "The branch of an item can only change while it is available", item)
         if not capacity.survives_removal_of_item(db, item, now):
             raise _item_error("ITEM_NEEDED_FOR_RESERVATION", "A reservation needs this item at its branch", item)
-    names = ("serial_no", "value", "branch_id")
-    old = {n: getattr(item, n) for n in names}
-    for name in names:
+    old = _item_snapshot(item)
+    for name in _EDITABLE_ITEM_FIELDS:
         if name in fields:
             setattr(item, name, fields[name])
-    diff = changes(
-        {n: format_amount(v) if n == "value" else v for n, v in old.items()},
-        {n: format_amount(getattr(item, n)) if n == "value" else getattr(item, n) for n in names},
-    )
+    diff = changes(old, _item_snapshot(item))
     if diff:
         record(
             db,

@@ -13,6 +13,8 @@ from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
 
 OPEN_STATUSES = ("submitted", "approved", "ordered")
+UNDECIDED_STATUSES = ("submitted", "approved")  # a librarian can still reject, or merge into, these
+BOOK_BOUND_STATUSES = ("approved", "ordered", "available")  # the suggestion holds on to its book
 
 
 class Suggestion(Base):
