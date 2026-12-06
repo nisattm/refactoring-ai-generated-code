@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 from collections.abc import Container
 from decimal import Decimal
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -21,6 +22,13 @@ from lms.fines.service import accrued_late_fees, create_fee, outstanding_fees
 from lms.members.models import Member
 from lms.notifications.service import notify_printing
 from lms.printing import quota
+from lms.printing.checks import (
+    require_active_membership,
+    require_not_passive,
+    require_printed,
+    require_printer_active,
+    require_queued,
+)
 from lms.printing.models import Printer, PrintJob, PrintJobPackUse, PrintPack
 from lms.printing.rules import (
     DAILY_PAGE_LIMIT,
@@ -31,8 +39,23 @@ from lms.printing.rules import (
     QUEUE_LIMIT,
     sheets_of,
 )
+from lms.printing.quota import Payment
 from lms.printing.schemas import ProcessOut, RefusedOut, ReleaseByCardOut
 from lms.printing.usage import cancel_job
+
+
+def _record_job_event(
+    db: Session, now: datetime.datetime, actor: User, event: str, job: PrintJob, details: dict[str, Any]
+) -> None:
+    record(
+        db,
+        at=now,
+        event=event,
+        actor_user_id=actor.id,
+        entity_type="print_job",
+        entity_id=job.id,
+        details=details,
+    )
 
 
 def get_job_or_404(db: Session, job_id: int) -> PrintJob:
@@ -94,18 +117,18 @@ def send_job(
 ) -> PrintJob:
     """LIB-PRT-07 to LIB-PRT-10."""
     today = now.date()
-    if member.status == "passive":
-        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
-    if today > member.valid_until:
-        raise Conflict("The membership has expired", code="MEMBERSHIP_EXPIRED")
-    if printer.status != "active":
-        raise Conflict("The printer is not available", code="PRINTER_UNAVAILABLE", details={"status": printer.status})
+    require_active_membership(member, today)
+    require_printer_active(printer)
     if color and not printer.color:
         raise Conflict("The printer cannot print in color", code="PRINTER_NO_COLOR")
     if duplex and not printer.duplex:
         raise Conflict("The printer cannot print on both sides", code="PRINTER_NO_DUPLEX")
     if quota.queued_count(db, member.id) >= QUEUE_LIMIT:
-        raise Conflict("The member already has the most queued jobs allowed", code="PRINT_QUEUE_FULL", details={"limit": QUEUE_LIMIT})
+        raise Conflict(
+            "The member already has the most queued jobs allowed",
+            code="PRINT_QUEUE_FULL",
+            details={"limit": QUEUE_LIMIT},
+        )
     start, end = quota.day_bounds(today)
     used = quota.pages_printed(db, member.id, start, end) + quota.queued_pages(db, member.id)
     if used + pages * copies > DAILY_PAGE_LIMIT:
@@ -128,14 +151,13 @@ def send_job(
     )
     db.add(job)
     db.flush()
-    record(
+    _record_job_event(
         db,
-        at=now,
-        event="print_job_submitted",
-        actor_user_id=actor.id,
-        entity_type="print_job",
-        entity_id=job.id,
-        details={
+        now,
+        actor,
+        "print_job_submitted",
+        job,
+        {
             "member_id": member.id,
             "printer_id": printer.id,
             "title": title,
@@ -151,8 +173,7 @@ def send_job(
 
 def cancel(db: Session, now: datetime.datetime, actor: User, job: PrintJob) -> PrintJob:
     """LIB-PRT-12."""
-    if job.status != "queued":
-        raise Conflict("The print job is not queued", code="PRINT_JOB_NOT_QUEUED", details={"status": job.status})
+    require_queued(job)
     cancel_job(db, now, actor.id, job, None)
     return job
 
@@ -170,15 +191,28 @@ def release_job(
     check_inside: bool,
 ) -> PrintJob:
     """LIB-PRT-13 to LIB-PRT-18. Every check runs before the first change, so a refused job is left untouched."""
-    if job.status != "queued":
-        raise Conflict("The print job is not queued", code="PRINT_JOB_NOT_QUEUED", details={"status": job.status})
+    require_queued(job)
     member = db.get(Member, job.member_id)
     printer = db.get(Printer, job.printer_id)
     assert member is not None and printer is not None
-    if member.status == "passive":
-        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
-    if printer.status != "active":
-        raise Conflict("The printer is not available", code="PRINTER_UNAVAILABLE", details={"status": printer.status})
+    payment = _check_release(db, now, holidays, job, member, printer, check_inside=check_inside)
+    _apply_release(db, now, actor, job, member, printer, payment)
+    return job
+
+
+def _check_release(
+    db: Session,
+    now: datetime.datetime,
+    holidays: Container[datetime.date],
+    job: PrintJob,
+    member: Member,
+    printer: Printer,
+    *,
+    check_inside: bool,
+) -> Payment:
+    """Raise a ``Conflict`` if the job cannot be released now; otherwise return how its pages are paid."""
+    require_not_passive(member)
+    require_printer_active(printer)
     if not branch_open_now(db, now, holidays, printer.branch_id):
         raise Conflict("The branch is not open now", code="BRANCH_NOT_OPEN", details={"branch_id": printer.branch_id})
     if check_inside:
@@ -201,7 +235,12 @@ def release_job(
                 code="MEMBER_BLOCKED_BY_DEBT",
                 details={"amount": format_amount(payment.amount)},
             )
+    return payment
 
+
+def _apply_release(
+    db: Session, now: datetime.datetime, actor: User, job: PrintJob, member: Member, printer: Printer, payment: Payment
+) -> None:
     printer.paper_left -= job.sheets
     job.status = "printed"
     job.released_at = now
@@ -225,14 +264,13 @@ def release_job(
             print_job_id=job.id,
         )
         job.fee_id = fee.id
-    record(
+    _record_job_event(
         db,
-        at=now,
-        event="print_job_released",
-        actor_user_id=actor.id,
-        entity_type="print_job",
-        entity_id=job.id,
-        details={
+        now,
+        actor,
+        "print_job_released",
+        job,
+        {
             "member_id": member.id,
             "printer_id": printer.id,
             "sheets": job.sheets,
@@ -243,7 +281,6 @@ def release_job(
             "amount": format_amount(payment.amount),
         },
     )
-    return job
 
 
 def release_by_card(
@@ -278,42 +315,42 @@ def release_by_card(
 # --- failed prints -------------------------------------------------------------------------
 
 
+def _refund_fee(db: Session, now: datetime.datetime, actor: User, job: PrintJob) -> tuple[str, Decimal]:
+    """Waive an unpaid fee of the job. Returns ``("none" | "waived" | "kept", amount of refund pending)``."""
+    fee = db.get(Fee, job.fee_id) if job.fee_id is not None else None
+    if fee is None:
+        return "none", ZERO
+    if fee.status == "open" and fee.paid_amount == ZERO:
+        fee.status = "waived"
+        fee.waived_by = actor.id
+        fee.waived_at = now
+        fee.waive_reason = FAILED_WAIVE_REASON
+        return "waived", ZERO
+    return "kept", fee.paid_amount
+
+
 def fail_job(db: Session, now: datetime.datetime, actor: User, job: PrintJob, reason: str) -> PrintJob:
     """LIB-PRT-23 to LIB-PRT-26."""
-    if job.status != "printed":
-        raise Conflict("The print job is not printed", code="PRINT_JOB_NOT_PRINTED", details={"status": job.status})
+    require_printed(job)
     assert job.released_at is not None
     if now > job.released_at + FAIL_WINDOW:
         raise Conflict("The 24 hours for reporting a failed print have passed", code="FAIL_WINDOW_CLOSED")
     job.status = "failed"
     job.failed_reason = reason
-    fee_result = "none"
-    refund_pending = ZERO
-    fee = db.get(Fee, job.fee_id) if job.fee_id is not None else None
-    if fee is not None:
-        if fee.status == "open" and fee.paid_amount == ZERO:
-            fee.status = "waived"
-            fee.waived_by = actor.id
-            fee.waived_at = now
-            fee.waive_reason = FAILED_WAIVE_REASON
-            fee_result = "waived"
-        else:
-            refund_pending = fee.paid_amount
-            fee_result = "kept"
+    fee_result, refund_pending = _refund_fee(db, now, actor, job)
     # the free pages return to their month because only printed jobs count; the pack pages go back to their packs
     uses = db.scalars(sa.select(PrintJobPackUse).where(PrintJobPackUse.job_id == job.id))
     for use in list(uses):
         pack = db.get(PrintPack, use.pack_id)
         assert pack is not None
         pack.pages_left += use.pages
-    record(
+    _record_job_event(
         db,
-        at=now,
-        event="print_job_failed",
-        actor_user_id=actor.id,
-        entity_type="print_job",
-        entity_id=job.id,
-        details={
+        now,
+        actor,
+        "print_job_failed",
+        job,
+        {
             "member_id": job.member_id,
             "reason": reason,
             "fee_id": job.fee_id,

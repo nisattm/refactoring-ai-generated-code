@@ -10,13 +10,12 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.auth.models import User
-from lms.branches.models import Branch
 from lms.catalog.models import Book, Copy
 from lms.catalog.service import add_copy
 from lms.core.errors import Conflict, NotFound
 from lms.core.money import ZERO, format_amount
 from lms.donations import offers, usage
-from lms.donations.models import Donation, Donor, Receiving
+from lms.donations.models import Donation, DonationItem, Donor, Receiving
 from lms.donations.rules import LEVEL_RANK, level_of
 from lms.donations.schemas import (
     ReceiptDonorOut,
@@ -43,46 +42,7 @@ def receive(
 ) -> Donation:
     """LIB-DON-19 to LIB-DON-22, LIB-DON-28, LIB-DON-33."""
     items = {i.id: i for i in offers.items_of(db, donation.id)}
-    for index, entry in enumerate(entries):
-        if entry.item_id not in items:
-            raise NotFound(
-                f"item_id {entry.item_id} is not an item of this donation",
-                details={"field": f"items.{index}.item_id", "id": entry.item_id},
-            )
-    branch = db.get(Branch, donation.branch_id)
-    assert branch is not None
-    if not branch.is_active:  # LIB-BR-04
-        raise Conflict(
-            f"Branch {branch.code} is inactive",
-            code="BRANCH_INACTIVE",
-            details={"field": "branch_id", "id": branch.id},
-        )
-    if donation.status not in ("accepted", "partially_received"):
-        raise offers.invalid_status(donation, "receive")
-    for entry in entries:
-        item = items[entry.item_id]
-        if item.decision != "accepted":
-            raise Conflict(f"Item {item.id} is not accepted", code="ITEM_NOT_ACCEPTED", details={"item_id": item.id})
-    for entry in entries:
-        item = items[entry.item_id]
-        assert item.accepted_quantity is not None
-        if item.received_quantity + len(entry.barcodes) > item.accepted_quantity:
-            raise Conflict(
-                f"Item {item.id} would receive more than the accepted quantity",
-                code="RECEIVE_EXCEEDS_ACCEPTED",
-                details={
-                    "item_id": item.id,
-                    "accepted_quantity": item.accepted_quantity,
-                    "received_quantity": item.received_quantity,
-                    "requested": len(entry.barcodes),
-                },
-            )
-    barcodes = [b for entry in entries for b in entry.barcodes]
-    if len(set(barcodes)) != len(barcodes):
-        raise Conflict("A barcode is repeated in the request", details={"field": "barcodes"})
-    stored = db.scalars(sa.select(Copy.barcode).where(Copy.barcode.in_(barcodes))).first()
-    if stored is not None:
-        raise Conflict("A copy with this barcode already exists", details={"field": "barcodes", "value": stored})
+    _check_receivable(db, donation, items, entries)
 
     donor = db.get(Donor, donation.donor_id)
     assert donor is not None
@@ -162,6 +122,45 @@ def receive(
     return donation
 
 
+def _check_receivable(
+    db: Session, donation: Donation, items: dict[int, DonationItem], entries: list[ReceiveItemIn]
+) -> None:
+    """The checks of LIB-DON-19 to LIB-DON-22 in their order of precedence."""
+    for index, entry in enumerate(entries):
+        if entry.item_id not in items:
+            raise NotFound(
+                f"item_id {entry.item_id} is not an item of this donation",
+                details={"field": f"items.{index}.item_id", "id": entry.item_id},
+            )
+    offers.require_active_branch_of(db, donation)
+    if donation.status not in usage.PENDING_RECEIVE_STATUSES:
+        raise offers.invalid_status(donation, "receive")
+    for entry in entries:
+        item = items[entry.item_id]
+        if item.decision != "accepted":
+            raise Conflict(f"Item {item.id} is not accepted", code="ITEM_NOT_ACCEPTED", details={"item_id": item.id})
+    for entry in entries:
+        item = items[entry.item_id]
+        assert item.accepted_quantity is not None
+        if item.received_quantity + len(entry.barcodes) > item.accepted_quantity:
+            raise Conflict(
+                f"Item {item.id} would receive more than the accepted quantity",
+                code="RECEIVE_EXCEEDS_ACCEPTED",
+                details={
+                    "item_id": item.id,
+                    "accepted_quantity": item.accepted_quantity,
+                    "received_quantity": item.received_quantity,
+                    "requested": len(entry.barcodes),
+                },
+            )
+    barcodes = [b for entry in entries for b in entry.barcodes]
+    if len(set(barcodes)) != len(barcodes):
+        raise Conflict("A barcode is repeated in the request", details={"field": "barcodes"})
+    stored = db.scalars(sa.select(Copy.barcode).where(Copy.barcode.in_(barcodes))).first()
+    if stored is not None:
+        raise Conflict("A copy with this barcode already exists", details={"field": "barcodes", "value": stored})
+
+
 def receipt(db: Session, donation: Donation) -> ReceiptOut:
     """LIB-DON-29."""
     receivings = list(
@@ -218,7 +217,7 @@ def process(db: Session, now: datetime.datetime, actor: User) -> int:
                 donor.member_id,
                 "donation_expired",
                 f"Your donation {donation.id} expired because it was not received by "
-                f"{donation.expected_by.isoformat() if donation.expected_by is not None else 'the expected date'}.",
+                f"{offers.format_optional_date(donation.expected_by) or 'the expected date'}.",
                 donation_id=donation.id,
             )
     record(
