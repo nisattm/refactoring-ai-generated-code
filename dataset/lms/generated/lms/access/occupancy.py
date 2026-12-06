@@ -18,7 +18,13 @@ from lms.core.money import format_amount
 from lms.core.timeutil import format_datetime
 from lms.members.models import Member
 
-DEFAULTS: dict[str, Any] = {"capacity": None, "guest_entry": True, "day_passes": True, "day_pass_price": DEFAULT_DAY_PASS_PRICE}
+DEFAULTS: dict[str, Any] = {
+    "capacity": None,
+    "guest_entry": True,
+    "day_passes": True,
+    "day_pass_price": DEFAULT_DAY_PASS_PRICE,
+}
+SETTING_FIELDS = tuple(DEFAULTS)
 
 
 def settings_of(db: Session, branch_id: int) -> dict[str, Any]:
@@ -26,12 +32,11 @@ def settings_of(db: Session, branch_id: int) -> dict[str, Any]:
     row = db.get(AccessSettings, branch_id)
     if row is None:
         return dict(DEFAULTS)
-    return {
-        "capacity": row.capacity,
-        "guest_entry": row.guest_entry,
-        "day_passes": row.day_passes,
-        "day_pass_price": row.day_pass_price,
-    }
+    return {name: getattr(row, name) for name in SETTING_FIELDS}
+
+
+def _plain(values: dict[str, Any]) -> dict[str, Any]:
+    return {k: format_amount(v) if isinstance(v, Decimal) else v for k, v in values.items()}
 
 
 def settings_out(db: Session, branch_id: int) -> SettingsOut:
@@ -84,15 +89,9 @@ def update_settings(
     if row is None:
         row = AccessSettings(branch_id=branch_id)
         db.add(row)
-    row.capacity = new["capacity"]
-    row.guest_entry = new["guest_entry"]
-    row.day_passes = new["day_passes"]
-    row.day_pass_price = new["day_pass_price"]
+    for name in SETTING_FIELDS:
+        setattr(row, name, new[name])
     db.flush()
-
-    def plain(values: dict[str, Any]) -> dict[str, Any]:
-        return {k: format_amount(v) if isinstance(v, Decimal) else v for k, v in values.items()}
-
     record(
         db,
         at=now,
@@ -100,7 +99,7 @@ def update_settings(
         actor_user_id=actor.id,
         entity_type="access_settings",
         entity_id=branch_id,
-        details=changes(plain(old), plain(new)),
+        details=changes(_plain(old), _plain(new)),
     )
     return settings_out(db, branch_id)
 

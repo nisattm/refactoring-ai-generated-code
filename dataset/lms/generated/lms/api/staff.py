@@ -7,6 +7,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Path, Query, Request, Response
 
+from lms.api.common import now_of, patch_fields
 from lms.auth.deps import AdminOnly, AnyUser, CurrentPrincipal, StaffOnly
 from lms.branches.service import get_branch_or_404
 from lms.core.clock import local_now
@@ -81,7 +82,7 @@ def _shift_out(db: SessionDep, shift: Shift) -> ShiftOut:
 
 @router.post("/staff", response_model=StaffOut, status_code=201)
 def create_staff(body: StaffCreateIn, request: Request, db: SessionDep, admin: AdminOnly) -> StaffOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     profile = profiles.create_profile(
         db,
         now,
@@ -116,7 +117,7 @@ def get_own_staff(db: SessionDep, staff: StaffOnly) -> StaffOut:
 
 @router.post("/staff/process", response_model=ProcessOut)
 def process_staff(request: Request, db: SessionDep, admin: AdminOnly) -> ProcessOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     missed, auto = shift_service.process(db, now, admin.user)
     return ProcessOut(missed=missed, auto_checked_out=auto)
 
@@ -130,9 +131,9 @@ def get_staff(staff_id: StaffId, db: SessionDep, staff: StaffOnly) -> StaffOut:
 
 @router.patch("/staff/{staff_id}", response_model=StaffOut)
 def update_staff(staff_id: StaffId, body: StaffPatchIn, request: Request, db: SessionDep, admin: AdminOnly) -> StaffOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     profile = profiles.get_profile_or_404(db, staff_id)
-    fields = {name: getattr(body, name) for name in body.model_fields_set}
+    fields = patch_fields(body)
     if any(value is None for value in fields.values()):
         raise ValidationFailed(
             [{"field": name, "problem": "value must not be null"} for name, value in fields.items() if value is None]
@@ -166,7 +167,7 @@ def get_hours(branch_id: BranchId, db: SessionDep, _: AnyUser) -> HoursOut:
 
 @router.put("/branches/{branch_id}/hours", response_model=HoursOut)
 def put_hours(branch_id: BranchId, body: HoursIn, request: Request, db: SessionDep, admin: AdminOnly) -> HoursOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     branch = get_branch_or_404(db, branch_id)
     return hours_service.set_hours(db, now, admin.user, branch, body.opens_at, body.closes_at, body.min_staff)
 
@@ -183,7 +184,7 @@ def add_closure(
 
 @router.delete("/closures/{closure_id}", status_code=204)
 def remove_closure(closure_id: ClosureId, request: Request, db: SessionDep, admin: AdminOnly) -> Response:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     closure = db.get(Closure, closure_id)
     if closure is None:
         raise NotFound(f"Closure {closure_id} does not exist", details={"resource": "closure", "id": closure_id})
@@ -300,7 +301,7 @@ def update_shift(shift_id: ShiftId, body: ShiftPatchIn, request: Request, db: Se
     settings = request.app.state.settings
     now = local_now(settings.clock)
     shift = shift_service.get_shift_or_404(db, shift_id)
-    fields = {name: getattr(body, name) for name in body.model_fields_set}
+    fields = patch_fields(body)
     if any(value is None for value in fields.values()):
         raise ValidationFailed(
             [{"field": name, "problem": "value must not be null"} for name, value in fields.items() if value is None]
@@ -310,7 +311,7 @@ def update_shift(shift_id: ShiftId, body: ShiftPatchIn, request: Request, db: Se
 
 @router.post("/shifts/{shift_id}/cancel", response_model=ShiftOut)
 def cancel_shift(shift_id: ShiftId, request: Request, db: SessionDep, admin: AdminOnly) -> ShiftOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     shift = shift_service.get_shift_or_404(db, shift_id)
     return _shift_out(db, shift_service.cancel_by_request(db, now, admin.user, shift))
 
@@ -325,14 +326,14 @@ def _own_shift(db: SessionDep, shift_id: int, staff: StaffOnly) -> Shift:
 
 @router.post("/shifts/{shift_id}/check-in", response_model=ShiftOut)
 def check_in(shift_id: ShiftId, request: Request, db: SessionDep, staff: StaffOnly) -> ShiftOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     shift = _own_shift(db, shift_id, staff)
     return _shift_out(db, shift_service.check_in(db, now, staff.user, shift))
 
 
 @router.post("/shifts/{shift_id}/check-out", response_model=ShiftOut)
 def check_out(shift_id: ShiftId, request: Request, db: SessionDep, staff: StaffOnly) -> ShiftOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     shift = _own_shift(db, shift_id, staff)
     return _shift_out(db, shift_service.check_out(db, now, staff.user, shift))
 
@@ -412,7 +413,7 @@ def reject_leave(
 
 @router.post("/leave-requests/{leave_id}/cancel", response_model=LeaveOut)
 def cancel_leave(leave_id: LeaveId, request: Request, db: SessionDep, staff: StaffOnly) -> LeaveOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     leave = leave_service.get_leave_or_404(db, leave_id)
     own = profiles.profile_of_user(db, staff.user.id)
     is_owner = own is not None and own.id == leave.staff_id

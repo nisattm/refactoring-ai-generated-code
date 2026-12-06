@@ -35,12 +35,22 @@ def audience_members(db: Session, announcement: Announcement) -> list[Member]:
     return [m for m in db.scalars(stmt) if is_for(announcement, m)]
 
 
-def live_stmt(now: datetime.datetime) -> sa.Select[tuple[Announcement]]:
-    return sa.select(Announcement).where(
+def not_expired_clause(now: datetime.datetime) -> sa.ColumnElement[bool]:
+    """SQL form of "has no expiry or expires after ``now``"."""
+    return sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now)
+
+
+def live_clause(now: datetime.datetime) -> sa.ColumnElement[bool]:
+    """SQL form of ``Announcement.is_live``."""
+    return sa.and_(
         Announcement.status == "published",
         Announcement.publish_at <= now,
-        sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
+        not_expired_clause(now),
     )
+
+
+def live_stmt(now: datetime.datetime) -> sa.Select[tuple[Announcement]]:
+    return sa.select(Announcement).where(live_clause(now))
 
 
 def live_for_member(db: Session, now: datetime.datetime, member: Member) -> list[Announcement]:
@@ -56,6 +66,16 @@ def read_ids(db: Session, member_id: int) -> set[int]:
 # --- hooks --------------------------------------------------------------------------------------
 
 
+def open_thread_count(db: Session, member_id: int) -> int:
+    """The number of threads of the member that are not ``closed``."""
+    return (
+        db.scalar(
+            sa.select(sa.func.count()).select_from(Thread).where(Thread.member_id == member_id, Thread.status != "closed")
+        )
+        or 0
+    )
+
+
 def branch_has_open_items(db: Session, branch_id: int, now: datetime.datetime) -> bool:
     """LIB-MSG-34: a thread that is not ``closed`` or a ``published`` announcement that is live or scheduled."""
     thread = sa.select(Thread.id).where(Thread.branch_id == branch_id, Thread.status != "closed")
@@ -64,7 +84,7 @@ def branch_has_open_items(db: Session, branch_id: int, now: datetime.datetime) -
     announcement = sa.select(Announcement.id).where(
         Announcement.branch_id == branch_id,
         Announcement.status == "published",
-        sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
+        not_expired_clause(now),
     )
     return db.scalar(announcement.limit(1)) is not None
 
@@ -108,9 +128,6 @@ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> Messa
     if member is not None:
         seen = read_ids(db, member_id)
         unread_announcements = sum(1 for a in live_for_member(db, now, member) if a.id not in seen)
-    open_threads = db.scalar(
-        sa.select(sa.func.count()).select_from(Thread).where(Thread.member_id == member_id, Thread.status != "closed")
-    )
     unread_replies = db.scalar(
         sa.select(sa.func.count())
         .select_from(Message)
@@ -123,5 +140,7 @@ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> Messa
         )
     )
     return MessagesSummaryOut(
-        unread_announcements=unread_announcements, open_threads=open_threads or 0, unread_replies=unread_replies or 0
+        unread_announcements=unread_announcements,
+        open_threads=open_thread_count(db, member_id),
+        unread_replies=unread_replies or 0,
     )
