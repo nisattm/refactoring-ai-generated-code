@@ -10,11 +10,10 @@ from decimal import ROUND_HALF_UP, Decimal
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import record
-from lms.catalog.models import Book
 from lms.core.clock import LOCAL_TZ
 from lms.core.money import ZERO, format_amount
-from lms.programs.models import BOOK_SOURCES, Entry, Participation, Program
+from lms.programs.lookups import book_titles, leave_participation
+from lms.programs.models import BOOK_SOURCES, COUNTED_STATUSES, Entry, Participation, Program
 from lms.programs.schemas import ProgramReportOut, ProgramSummaryOut, TopBookOut
 
 TOP_BOOKS = 3
@@ -34,22 +33,7 @@ def on_member_deactivated(db: Session, now: datetime.datetime, actor_user_id: in
         .order_by(Participation.id)
     ).all()
     for participation in active:
-        participation.status = "left"
-        participation.left_at = now
-        participation.leave_reason = "member_deactivated"
-        record(
-            db,
-            at=now,
-            event="program_left",
-            actor_user_id=actor_user_id,
-            entity_type="program_participation",
-            entity_id=participation.id,
-            details={
-                "program_id": participation.program_id,
-                "member_id": member_id,
-                "leave_reason": "member_deactivated",
-            },
-        )
+        leave_participation(db, now, actor_user_id, participation, "member_deactivated")
     db.flush()
 
 
@@ -94,13 +78,18 @@ def report_stmt(first: datetime.date, last: datetime.date) -> sa.Select[tuple[Pr
     )
 
 
+def _completion_rate(completed: int, counted: int) -> str:
+    """Percentage of completed participations with one decimal place."""
+    if not counted:
+        return "0.0"
+    rate = (Decimal(completed) * 100 / Decimal(counted)).quantize(Decimal("0.1"), ROUND_HALF_UP)
+    return format(rate, "f")
+
+
 def report_out(db: Session, program: Program) -> ProgramReportOut:
     participations = db.scalars(sa.select(Participation).where(Participation.program_id == program.id)).all()
-    counted = [p for p in participations if p.status in ("active", "completed")]
+    counted = [p for p in participations if p.status in COUNTED_STATUSES]
     completed = sum(1 for p in counted if p.status == "completed")
-    rate = "0.0"
-    if counted:
-        rate = format((Decimal(completed) * 100 / Decimal(len(counted))).quantize(Decimal("0.1"), ROUND_HALF_UP), "f")
     per_book = db.execute(
         sa.select(Entry.book_id, sa.func.count())
         .join(Participation, Participation.id == Entry.participation_id)
@@ -108,7 +97,7 @@ def report_out(db: Session, program: Program) -> ProgramReportOut:
         .group_by(Entry.book_id)
     ).all()
     top = sorted(per_book, key=lambda row: (-row[1], row[0]))[:TOP_BOOKS]
-    titles = {book_id: title for book_id, title in db.execute(sa.select(Book.id, Book.title).where(Book.id.in_([b for b, _ in top]))).all()} if top else {}
+    titles = book_titles(db, (book_id for book_id, _ in top))
     waived = sum((p.reward_waived for p in participations), ZERO)
     return ProgramReportOut(
         program_id=program.id,
@@ -116,7 +105,7 @@ def report_out(db: Session, program: Program) -> ProgramReportOut:
         status=program.status,
         participants=len(counted),
         completed=completed,
-        completion_rate=rate,
+        completion_rate=_completion_rate(completed, len(counted)),
         books_counted=sum(count for _, count in per_book),
         points=sum(p.points for p in participations),
         rewards_waived=format_amount(waived),

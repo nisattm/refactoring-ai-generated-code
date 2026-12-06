@@ -65,6 +65,11 @@ def occupancy(db: Session, branch_id: int) -> int:
     return members + visitors
 
 
+def _plain(values: dict[str, Any]) -> dict[str, Any]:
+    """Settings values as they are written to the audit log."""
+    return {k: format_amount(v) if isinstance(v, Decimal) else v for k, v in values.items()}
+
+
 def update_settings(
     db: Session, now: datetime.datetime, actor: User, branch_id: int, fields: dict[str, Any]
 ) -> SettingsOut:
@@ -90,9 +95,6 @@ def update_settings(
     row.day_pass_price = new["day_pass_price"]
     db.flush()
 
-    def plain(values: dict[str, Any]) -> dict[str, Any]:
-        return {k: format_amount(v) if isinstance(v, Decimal) else v for k, v in values.items()}
-
     record(
         db,
         at=now,
@@ -100,7 +102,7 @@ def update_settings(
         actor_user_id=actor.id,
         entity_type="access_settings",
         entity_id=branch_id,
-        details=changes(plain(old), plain(new)),
+        details=changes(_plain(old), _plain(new)),
     )
     return settings_out(db, branch_id)
 
