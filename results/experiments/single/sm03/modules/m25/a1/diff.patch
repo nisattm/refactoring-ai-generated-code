@@ -1,0 +1,265 @@
+diff --git a/lms/suggestions/arrival.py b/lms/suggestions/arrival.py
+index 1f2871d..fa2ef13 100644
+--- a/lms/suggestions/arrival.py
++++ b/lms/suggestions/arrival.py
+@@ -29,8 +29,8 @@ def create_reservations(
+ ) -> None:
+     """LIB-SUG-33: the member, then each supporter with ``reserve_on_arrival`` (in support order), reserve the book
+     for pickup at the branch of the suggestion. A person for whom LIB-RES-02 fails is skipped."""
+-    people = [suggestion.member_id]
+-    people += [s.member_id for s in supporters_of(db, suggestion.id) if s.reserve_on_arrival]
++    supporters = supporters_of(db, suggestion.id)
++    people = [suggestion.member_id, *(s.member_id for s in supporters if s.reserve_on_arrival)]
+     for member_id in people:
+         try:
+             create_reservation(
+diff --git a/lms/suggestions/ordering.py b/lms/suggestions/ordering.py
+index dc3bdf5..470acbc 100644
+--- a/lms/suggestions/ordering.py
++++ b/lms/suggestions/ordering.py
+@@ -20,7 +20,7 @@ from lms.purchasing.schemas import LineIn
+ from lms.suggestions import rules
+ from lms.suggestions.models import Suggestion
+ from lms.suggestions.schemas import ProcessOut
+-from lms.suggestions.service import invalid_status
++from lms.suggestions.service import check_branch_active, invalid_status
+ 
+ MAX_LINE_QUANTITY = 100
+ 
+@@ -47,10 +47,7 @@ def order(
+             raise reference_not_found("suggestion_ids", suggestion_id)
+     suggestions = [found[i] for i in suggestion_ids]
+ 
+-    if not branch.is_active:  # LIB-BR-04: before all other 409 checks
+-        raise Conflict(
+-            f"Branch {branch.code} is inactive", code="BRANCH_INACTIVE", details={"field": "branch_id", "id": branch.id}
+-        )
++    check_branch_active(branch)  # LIB-BR-04: before all other 409 checks
+     if not supplier.is_active:
+         raise Conflict("The supplier is inactive", code="SUPPLIER_INACTIVE", details={"id": supplier.id})
+     for suggestion in suggestions:
+@@ -72,7 +69,9 @@ def order(
+         assert suggestion.book_id is not None and suggestion.quantity is not None
+         assert suggestion.estimated_price is not None
+         quantities[suggestion.book_id] += suggestion.quantity
+-        prices[suggestion.book_id] = max(prices.get(suggestion.book_id, suggestion.estimated_price), suggestion.estimated_price)
++        prices[suggestion.book_id] = max(
++            prices.get(suggestion.book_id, suggestion.estimated_price), suggestion.estimated_price
++        )
+     for book_id, quantity in quantities.items():
+         if quantity > MAX_LINE_QUANTITY:
+             raise BusinessRuleViolation(
+@@ -83,7 +82,8 @@ def order(
+     purchase_order = purchasing.create_order(
+         db, now, actor, supplier_id=supplier_id, branch_id=branch_id, lines=lines
+     )
+-    for suggestion in sorted(suggestions, key=lambda s: s.id):
++    by_id = sorted(suggestions, key=lambda s: s.id)
++    for suggestion in by_id:
+         suggestion.status = "ordered"
+         suggestion.ordered_at = now
+         suggestion.purchase_order_id = purchase_order.id
+@@ -97,7 +97,7 @@ def order(
+         entity_id=purchase_order.id,
+         details={"supplier_id": supplier_id, "branch_id": branch_id, "suggestion_ids": sorted(suggestion_ids)},
+     )
+-    for suggestion in sorted(suggestions, key=lambda s: s.id):
++    for suggestion in by_id:
+         notify_suggestion(
+             db,
+             now,
+diff --git a/lms/suggestions/reports.py b/lms/suggestions/reports.py
+index 26e53b0..288a294 100644
+--- a/lms/suggestions/reports.py
++++ b/lms/suggestions/reports.py
+@@ -3,6 +3,7 @@
+ from __future__ import annotations
+ 
+ import datetime
++from collections import Counter
+ from decimal import ROUND_HALF_UP, Decimal
+ 
+ import sqlalchemy as sa
+@@ -29,14 +30,9 @@ def suggestion_report(
+     def count(*statuses: str) -> int:
+         return sum(1 for s in suggestions if s.status in statuses)
+ 
+-    rejected = RejectedCountsOut(
+-        **{reason: sum(1 for s in suggestions if s.status == "rejected" and s.reject_reason == reason) for reason in REJECT_REASONS}
+-    )
+-    days = [
+-        (s.available_at.date() - s.submitted_at.date()).days
+-        for s in suggestions
+-        if s.available_at is not None
+-    ]
++    reasons = Counter(s.reject_reason for s in suggestions if s.status == "rejected")
++    rejected = RejectedCountsOut(**{reason: reasons[reason] for reason in REJECT_REASONS})
++    days = [(s.available_at.date() - s.submitted_at.date()).days for s in suggestions if s.available_at is not None]
+     average = None
+     if days:
+         mean = (Decimal(sum(days)) / Decimal(len(days))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+diff --git a/lms/suggestions/review.py b/lms/suggestions/review.py
+index 6cafccb..3abde44 100644
+--- a/lms/suggestions/review.py
++++ b/lms/suggestions/review.py
+@@ -13,12 +13,12 @@ from sqlalchemy.orm import Session
+ from lms.audit.service import changes, record
+ from lms.auth.models import User
+ from lms.catalog.models import Book
+-from lms.core.errors import Conflict, Forbidden, NotFound, ValidationFailed, reference_not_found
++from lms.core.errors import Conflict, Forbidden, ValidationFailed, reference_not_found
+ from lms.core.money import format_amount
+ from lms.notifications.service import notify_suggestion
+ from lms.suggestions import arrival, rules
+ from lms.suggestions.models import Suggestion, Support
+-from lms.suggestions.service import invalid_status, supporters_of
++from lms.suggestions.service import get_suggestion_or_404, invalid_status, supporters_of
+ 
+ LIBRARIAN_LIMIT = Decimal(rules.LIBRARIAN_LIMIT)
+ 
+@@ -163,11 +163,7 @@ def merge(
+     db: Session, now: datetime.datetime, actor: User, source: Suggestion, target_id: int
+ ) -> Suggestion:
+     """LIB-SUG-22."""
+-    target = db.get(Suggestion, target_id)
+-    if target is None:
+-        raise NotFound(
+-            f"Suggestion {target_id} does not exist", details={"resource": "suggestion", "id": target_id}
+-        )
++    target = get_suggestion_or_404(db, target_id)
+     if source.status != "submitted":
+         raise invalid_status(source, "merge")
+     if target.status not in ("submitted", "approved"):
+diff --git a/lms/suggestions/service.py b/lms/suggestions/service.py
+index e1edb4c..077e2dc 100644
+--- a/lms/suggestions/service.py
++++ b/lms/suggestions/service.py
+@@ -5,7 +5,8 @@ from __future__ import annotations
+ import dataclasses
+ import datetime
+ from collections import defaultdict
+-from typing import Any
++from collections.abc import Callable
++from typing import Any, TypeVar
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+@@ -24,6 +25,9 @@ from lms.members.models import Member
+ from lms.suggestions import rules
+ from lms.suggestions.models import OPEN_STATUSES, Suggestion, Support
+ from lms.suggestions.schemas import SuggestionOut, SupporterOut
++from lms.suggestions.usage import open_count, supported_count
++
++_T = TypeVar("_T")
+ 
+ # --- reading --------------------------------------------------------------------------------
+ 
+@@ -122,14 +126,14 @@ def to_outs(db: Session, suggestions: list[Suggestion], viewer: Viewer) -> list[
+             review_note=s.review_note,
+             book_id=s.book_id,
+             quantity=s.quantity,
+-            estimated_price=format_amount(s.estimated_price) if s.estimated_price is not None else None,
++            estimated_price=_optional(format_amount, s.estimated_price),
+             purchase_order_id=s.purchase_order_id,
+             merged_into_id=s.merged_into_id,
+             withdraw_reason=s.withdraw_reason,
+             submitted_at=format_datetime(s.submitted_at),
+-            reviewed_at=format_datetime(s.reviewed_at) if s.reviewed_at is not None else None,
+-            ordered_at=format_datetime(s.ordered_at) if s.ordered_at is not None else None,
+-            available_at=format_datetime(s.available_at) if s.available_at is not None else None,
++            reviewed_at=_optional(format_datetime, s.reviewed_at),
++            ordered_at=_optional(format_datetime, s.ordered_at),
++            available_at=_optional(format_datetime, s.available_at),
+             score=score,
+             supporters=supporters,
+         )
+@@ -145,6 +149,10 @@ def to_outs(db: Session, suggestions: list[Suggestion], viewer: Viewer) -> list[
+     return outs
+ 
+ 
++def _optional(fmt: Callable[[_T], str], value: _T | None) -> str | None:
++    return None if value is None else fmt(value)
++
++
+ def to_out(db: Session, suggestion: Suggestion, viewer: Viewer) -> SuggestionOut:
+     return to_outs(db, [suggestion], viewer)[0]
+ 
+@@ -265,7 +273,8 @@ def check_year(year: int | None, today: datetime.date) -> None:
+         raise ValidationFailed.single("publication_year", f"publication_year must be between {rules.MIN_YEAR} and {today.year}")
+ 
+ 
+-def _check_branch_active(branch: Branch) -> None:
++def check_branch_active(branch: Branch) -> None:
++    """LIB-BR-04."""
+     if not branch.is_active:
+         raise Conflict(
+             f"Branch {branch.code} is inactive",
+@@ -327,14 +336,9 @@ def suggest(
+ ) -> Suggestion:
+     """LIB-SUG-01, LIB-SUG-03."""
+     check_may_take_part(member)
+-    _check_branch_active(branch)
++    check_branch_active(branch)
+     limit = rules.OPEN_LIMITS[member.membership_type]
+-    open_count = db.scalar(
+-        sa.select(sa.func.count())
+-        .select_from(Suggestion)
+-        .where(Suggestion.member_id == member.id, Suggestion.status.in_(OPEN_STATUSES))
+-    )
+-    if (open_count or 0) >= limit:
++    if open_count(db, member.id) >= limit:
+         raise Conflict(
+             "The member has reached the limit of open suggestions",
+             code="SUGGESTION_LIMIT_REACHED",
+@@ -384,7 +388,7 @@ def update(
+     if suggestion.status != "submitted":
+         raise invalid_status(suggestion, "change")
+     if "branch_id" in fields and fields["branch_id"] != suggestion.branch_id:
+-        _check_branch_active(db.get(Branch, fields["branch_id"]))  # type: ignore[arg-type]
++        check_branch_active(db.get(Branch, fields["branch_id"]))  # type: ignore[arg-type]
+     isbn = fields.get("isbn")
+     if isbn is not None and isbn != suggestion.isbn:
+         _check_isbn_free(db, isbn, suggestion.id)
+@@ -451,13 +455,7 @@ def support(
+     )
+     if existing is not None:
+         raise Conflict("The member already supports this suggestion", code="ALREADY_SUPPORTED")
+-    supported = db.scalar(
+-        sa.select(sa.func.count())
+-        .select_from(Support)
+-        .join(Suggestion, Suggestion.id == Support.suggestion_id)
+-        .where(Support.member_id == member.id, Suggestion.status.in_(OPEN_STATUSES))
+-    )
+-    if (supported or 0) >= rules.SUPPORT_LIMIT:
++    if supported_count(db, member.id) >= rules.SUPPORT_LIMIT:
+         raise Conflict(
+             "The member has reached the limit of supported suggestions",
+             code="SUPPORT_LIMIT_REACHED",
+diff --git a/lms/suggestions/usage.py b/lms/suggestions/usage.py
+index 6a45b77..f3c7d23 100644
+--- a/lms/suggestions/usage.py
++++ b/lms/suggestions/usage.py
+@@ -61,18 +61,21 @@ def _back_to_approved(suggestion: Suggestion) -> None:
+     suggestion.ordered_at = None
+ 
+ 
++def _ordered_of(db: Session, order_id: int) -> sa.ScalarResult[Suggestion]:
++    stmt = sa.select(Suggestion).where(Suggestion.purchase_order_id == order_id, Suggestion.status == "ordered")
++    return db.scalars(stmt.order_by(Suggestion.id))
++
++
+ def on_order_lines_replaced(db: Session, order_id: int, book_ids: set[int]) -> None:
+     """LIB-SUG-29: suggestions of the draft order whose book is no longer in its lines go back to ``approved``."""
+-    stmt = sa.select(Suggestion).where(Suggestion.purchase_order_id == order_id, Suggestion.status == "ordered")
+-    for suggestion in db.scalars(stmt.order_by(Suggestion.id)):
++    for suggestion in _ordered_of(db, order_id):
+         if suggestion.book_id not in book_ids:
+             _back_to_approved(suggestion)
+ 
+ 
+ def on_order_cancelled(db: Session, order_id: int) -> None:
+     """LIB-SUG-29: the ``ordered`` suggestions of a cancelled order go back to ``approved``."""
+-    stmt = sa.select(Suggestion).where(Suggestion.purchase_order_id == order_id, Suggestion.status == "ordered")
+-    for suggestion in db.scalars(stmt.order_by(Suggestion.id)):
++    for suggestion in _ordered_of(db, order_id):
+         _back_to_approved(suggestion)
