@@ -6,7 +6,7 @@ import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, Field, StrictBool, StrictInt, field_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, StrictBool, StrictInt
 
 from lms.core.money import Money, format_amount
 from lms.core.schemas import RequestModel
@@ -47,6 +47,10 @@ def _check_cost(value: Decimal) -> Decimal:
     return value
 
 
+LoanDays = Annotated[Id | None, AfterValidator(_check_loan_days)]
+Cost = Annotated[Money, AfterValidator(_check_cost)]
+
+
 # --- resources -------------------------------------------------------------------------------
 
 
@@ -55,12 +59,7 @@ class ResourceCreateIn(RequestModel):
     title: Title
     provider: Provider
     book_id: Id | None = None
-    loan_days: Id | None = None
-
-    @field_validator("loan_days")
-    @classmethod
-    def _loan_days(cls, value: int | None) -> int | None:
-        return _check_loan_days(value)
+    loan_days: LoanDays = None
 
 
 class ResourcePatchIn(RequestModel):
@@ -69,13 +68,8 @@ class ResourcePatchIn(RequestModel):
     title: Title = None  # type: ignore[assignment]
     provider: Provider = None  # type: ignore[assignment]
     book_id: Id | None = None
-    loan_days: Id | None = None
+    loan_days: LoanDays = None
     is_active: StrictBool = None  # type: ignore[assignment]
-
-    @field_validator("loan_days")
-    @classmethod
-    def _loan_days(cls, value: int | None) -> int | None:
-        return _check_loan_days(value)
 
 
 class ResourceOut(BaseModel):
@@ -130,35 +124,20 @@ class LicenseCreateIn(RequestModel):
     copies: Id
     starts_on: DateValue
     ends_on: DateValue | None = None
-    cost: Money
+    cost: Cost
     order_id: Id | None = None
-
-    @field_validator("cost")
-    @classmethod
-    def _cost(cls, value: Decimal) -> Decimal:
-        return _check_cost(value)
 
 
 class LicensePatchIn(RequestModel):
     copies: Id = None  # type: ignore[assignment]
-    cost: Money = None  # type: ignore[assignment]
+    cost: Cost = None  # type: ignore[assignment]
     ends_on: DateValue | None = None
-
-    @field_validator("cost")
-    @classmethod
-    def _cost(cls, value: Decimal) -> Decimal:
-        return _check_cost(value)
 
 
 class LicenseRenewIn(RequestModel):
     ends_on: DateValue
-    cost: Money
+    cost: Cost
     order_id: Id | None = None
-
-    @field_validator("cost")
-    @classmethod
-    def _cost(cls, value: Decimal) -> Decimal:
-        return _check_cost(value)
 
 
 class LicenseOut(BaseModel):
