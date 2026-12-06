@@ -32,6 +32,14 @@ def _cost(value: Decimal) -> Decimal:
     return value
 
 
+def check_supplier_rule(provider: str, supplier_id: int | None) -> None:
+    """LIB-PRE-08: ``supplier_id`` is required for ``supplier`` and null for ``in_house``."""
+    if provider == "supplier" and supplier_id is None:
+        raise ValueError("supplier_id is required for a supplier job")
+    if provider == "in_house" and supplier_id is not None:
+        raise ValueError("supplier_id must be null for an in-house job")
+
+
 # --- budgets -------------------------------------------------------------------------------
 
 
@@ -93,14 +101,6 @@ class JobCreateIn(RequestModel):
     def _supplier(self) -> JobCreateIn:
         check_supplier_rule(self.provider, self.supplier_id)
         return self
-
-
-def check_supplier_rule(provider: str, supplier_id: int | None) -> None:
-    """LIB-PRE-08: ``supplier_id`` is required for ``supplier`` and null for ``in_house``."""
-    if provider == "supplier" and supplier_id is None:
-        raise ValueError("supplier_id is required for a supplier job")
-    if provider == "in_house" and supplier_id is not None:
-        raise ValueError("supplier_id must be null for an in-house job")
 
 
 class JobPatchIn(RequestModel):
