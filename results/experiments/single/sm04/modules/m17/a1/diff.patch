@@ -1,0 +1,394 @@
+diff --git a/lms/digital/holds.py b/lms/digital/holds.py
+index 5de5413..548600c 100644
+--- a/lms/digital/holds.py
++++ b/lms/digital/holds.py
+@@ -9,19 +9,15 @@ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+ from lms.auth.models import User
+-from lms.core.errors import NotFound
+ from lms.digital import state
+-from lms.digital.models import DigitalHold, DigitalLoan, DigitalResource
++from lms.digital.models import DigitalHold, DigitalResource
+ from lms.digital.queue import cancel_hold, move_queue
+ from lms.digital.rules import DIGITAL_RULES
+ from lms.members.models import Member
+ 
+ 
+ def get_hold_or_404(db: Session, hold_id: int) -> DigitalHold:
+-    hold = db.get(DigitalHold, hold_id)
+-    if hold is None:
+-        raise NotFound(f"Digital hold {hold_id} does not exist", details={"resource": "digital_hold", "id": hold_id})
+-    return hold
++    return state.get_or_404(db, DigitalHold, hold_id, "hold")
+ 
+ 
+ def place_hold(
+@@ -33,19 +29,9 @@ def place_hold(
+     member: Member,
+ ) -> DigitalHold:
+     """LIB-DIG-22, LIB-DIG-23."""
+-    if resource.kind != "ebook":
+-        raise state.error("WRONG_RESOURCE_KIND", "The resource is a database, not an e-book", kind=resource.kind)
++    state.require_ebook(resource)
+     state.check_member_and_resource(db, now, holidays, resource, member)
+-    already = db.scalar(
+-        sa.select(DigitalLoan.id)
+-        .where(
+-            DigitalLoan.member_id == member.id,
+-            DigitalLoan.resource_id == resource.id,
+-            DigitalLoan.status == "open",
+-            DigitalLoan.due_at > now,
+-        )
+-        .limit(1)
+-    )
++    already = state.open_loan_id(db, member.id, resource.id, now)
+     if already is not None:
+         raise state.error("ALREADY_BORROWED", "The member has already borrowed this e-book", loan_id=already)
+     if state.current_hold(db, member.id, resource.id, now) is not None:
+diff --git a/lms/digital/lending.py b/lms/digital/lending.py
+index 0c3ea7e..7b78da1 100644
+--- a/lms/digital/lending.py
++++ b/lms/digital/lending.py
+@@ -9,7 +9,6 @@ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+ from lms.auth.models import User
+-from lms.core.errors import NotFound
+ from lms.core.timeutil import format_datetime
+ from lms.digital import state
+ from lms.digital.models import DigitalLoan, DigitalResource
+@@ -19,10 +18,7 @@ from lms.members.models import Member
+ 
+ 
+ def get_loan_or_404(db: Session, loan_id: int) -> DigitalLoan:
+-    loan = db.get(DigitalLoan, loan_id)
+-    if loan is None:
+-        raise NotFound(f"Digital loan {loan_id} does not exist", details={"resource": "digital_loan", "id": loan_id})
+-    return loan
++    return state.get_or_404(db, DigitalLoan, loan_id, "loan")
+ 
+ 
+ def _loan_period(resource: DigitalResource) -> datetime.timedelta:
+@@ -38,19 +34,9 @@ def borrow(
+     member: Member,
+ ) -> DigitalLoan:
+     """LIB-DIG-15 to LIB-DIG-17."""
+-    if resource.kind != "ebook":
+-        raise state.error("WRONG_RESOURCE_KIND", "The resource is a database, not an e-book", kind=resource.kind)
++    state.require_ebook(resource)
+     state.check_member_and_resource(db, now, holidays, resource, member)
+-    already = db.scalar(
+-        sa.select(DigitalLoan.id)
+-        .where(
+-            DigitalLoan.member_id == member.id,
+-            DigitalLoan.resource_id == resource.id,
+-            DigitalLoan.status == "open",
+-            DigitalLoan.due_at > now,
+-        )
+-        .limit(1)
+-    )
++    already = state.open_loan_id(db, member.id, resource.id, now)
+     if already is not None:
+         raise state.error("ALREADY_BORROWED", "The member has already borrowed this e-book", loan_id=already)
+     limit = DIGITAL_RULES[member.membership_type].loans
+diff --git a/lms/digital/process.py b/lms/digital/process.py
+index 66dbeea..a567056 100644
+--- a/lms/digital/process.py
++++ b/lms/digital/process.py
+@@ -21,8 +21,7 @@ def _title(db: Session, resource_id: int) -> str:
+     return state.get_resource_or_404(db, resource_id).title
+ 
+ 
+-def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int, int, int]:
+-    """LIB-DIG-35: returns ``(expired_loans, expired_holds, holds_ready, due_soon_notices)``."""
++def _expire_loans(db: Session, now: datetime.datetime, actor: User) -> int:
+     finished = db.scalars(
+         sa.select(DigitalLoan)
+         .where(DigitalLoan.status == "open", DigitalLoan.due_at <= now)
+@@ -45,7 +44,10 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
+             digital_loan_id=loan.id,
+         )
+         expired_loans += 1
++    return expired_loans
++
+ 
++def _expire_holds(db: Session, now: datetime.datetime, actor: User) -> int:
+     lapsed = db.scalars(
+         sa.select(DigitalHold)
+         .where(DigitalHold.status == "ready", DigitalHold.ready_until < now)
+@@ -68,11 +70,15 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
+             digital_hold_id=hold.id,
+         )
+         expired_holds += 1
++    return expired_holds
++
++
++def _promote_holds(db: Session, now: datetime.datetime, actor: User) -> int:
++    active_resources = db.scalars(sa.select(DigitalResource).where(DigitalResource.is_active.is_(True)).order_by(DigitalResource.id))
++    return sum(move_queue(db, now, actor.id, resource) for resource in list(active_resources))
+ 
+-    holds_ready = 0
+-    for resource in list(db.scalars(sa.select(DigitalResource).where(DigitalResource.is_active.is_(True)).order_by(DigitalResource.id))):
+-        holds_ready += move_queue(db, now, actor.id, resource)
+ 
++def _notify_due_soon(db: Session, now: datetime.datetime) -> int:
+     due_soon = 0
+     soon = db.scalars(
+         sa.select(DigitalLoan)
+@@ -91,7 +97,15 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
+             digital_loan_id=loan.id,
+         )
+         due_soon += 1
++    return due_soon
+ 
++
++def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int, int, int]:
++    """LIB-DIG-35: returns ``(expired_loans, expired_holds, holds_ready, due_soon_notices)``."""
++    expired_loans = _expire_loans(db, now, actor)
++    expired_holds = _expire_holds(db, now, actor)
++    holds_ready = _promote_holds(db, now, actor)
++    due_soon = _notify_due_soon(db, now)
+     state.audit(
+         db, now, actor.id, "digital_processed", "digital", None,
+         expired_loans=expired_loans, expired_holds=expired_holds, holds_ready=holds_ready, due_soon_notices=due_soon,
+@@ -118,11 +132,12 @@ def on_member_deactivated(db: Session, now: datetime.datetime, actor_id: int | N
+     for hold in list(holds):
+         cancel_hold(db, now, actor_id, hold, "member_deactivated")
+         affected.add(hold.resource_id)
+-    for session in db.scalars(
++    sessions = db.scalars(
+         sa.select(DigitalSession).where(
+             DigitalSession.member_id == member_id, DigitalSession.closed_at.is_(None), DigitalSession.expires_at > now
+         )
+-    ):
++    )
++    for session in list(sessions):
+         session.closed_at = now
+     for resource_id in sorted(affected):
+         move_queue(db, now, actor_id, state.get_resource_or_404(db, resource_id))
+diff --git a/lms/digital/resources.py b/lms/digital/resources.py
+index 84d0ee6..b90e575 100644
+--- a/lms/digital/resources.py
++++ b/lms/digital/resources.py
+@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
+ from lms.audit.service import changes
+ from lms.auth.models import User
+ from lms.catalog.models import Book
+-from lms.core.errors import NotFound, ValidationFailed
++from lms.core.errors import ValidationFailed
+ from lms.core.text import normalize
+ from lms.digital import state
+ from lms.digital.models import DigitalHold, DigitalLicense, DigitalResource
+@@ -180,10 +180,7 @@ def calendar(db: Session, resource: DigitalResource, first: datetime.date, last:
+ 
+ 
+ def get_license_or_404(db: Session, license_id: int) -> DigitalLicense:
+-    lic = db.get(DigitalLicense, license_id)
+-    if lic is None:
+-        raise NotFound(f"Digital license {license_id} does not exist", details={"resource": "digital_license", "id": license_id})
+-    return lic
++    return state.get_or_404(db, DigitalLicense, license_id, "license")
+ 
+ 
+ def _copies_problem(resource: DigitalResource, copies: int) -> dict[str, str] | None:
+diff --git a/lms/digital/sessions.py b/lms/digital/sessions.py
+index a2474a2..ee2a043 100644
+--- a/lms/digital/sessions.py
++++ b/lms/digital/sessions.py
+@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
+ 
+ from lms.auth.models import User
+ from lms.core.clock import LOCAL_TZ
+-from lms.core.errors import NotFound
+ from lms.core.timeutil import format_datetime
+ from lms.digital import state
+ from lms.digital.models import DigitalResource, DigitalSession
+@@ -19,10 +18,7 @@ from lms.members.models import Member
+ 
+ 
+ def get_session_or_404(db: Session, session_id: int) -> DigitalSession:
+-    session = db.get(DigitalSession, session_id)
+-    if session is None:
+-        raise NotFound(f"Digital session {session_id} does not exist", details={"resource": "digital_session", "id": session_id})
+-    return session
++    return state.get_or_404(db, DigitalSession, session_id, "session")
+ 
+ 
+ def open_session(
+@@ -34,8 +30,7 @@ def open_session(
+     member: Member,
+ ) -> DigitalSession:
+     """LIB-DIG-28, LIB-DIG-30."""
+-    if resource.kind != "database":
+-        raise state.error("WRONG_RESOURCE_KIND", "The resource is an e-book, not a database", kind=resource.kind)
++    state.require_database(resource)
+     state.check_member_and_resource(db, now, holidays, resource, member)
+     own_open = [s for s in state.open_sessions(db, resource.id, now) if s.member_id == member.id]
+     if own_open:
+diff --git a/lms/digital/state.py b/lms/digital/state.py
+index 79fe9ba..9247c2d 100644
+--- a/lms/digital/state.py
++++ b/lms/digital/state.py
+@@ -23,13 +23,26 @@ def error(code: str, message: str, **details: Any) -> Conflict:
+     return Conflict(message, code=code, details=details)
+ 
+ 
++def get_or_404[T](db: Session, model: type[T], entity_id: int, name: str) -> T:
++    """Load a digital entity; ``name`` is its singular name (``resource``, ``license``, ``loan``, ...)."""
++    entity = db.get(model, entity_id)
++    if entity is None:
++        raise NotFound(f"Digital {name} {entity_id} does not exist", details={"resource": f"digital_{name}", "id": entity_id})
++    return entity
++
++
+ def get_resource_or_404(db: Session, resource_id: int) -> DigitalResource:
+-    resource = db.get(DigitalResource, resource_id)
+-    if resource is None:
+-        raise NotFound(
+-            f"Digital resource {resource_id} does not exist", details={"resource": "digital_resource", "id": resource_id}
+-        )
+-    return resource
++    return get_or_404(db, DigitalResource, resource_id, "resource")
++
++
++def require_ebook(resource: DigitalResource) -> None:
++    if resource.kind != "ebook":
++        raise error("WRONG_RESOURCE_KIND", "The resource is a database, not an e-book", kind=resource.kind)
++
++
++def require_database(resource: DigitalResource) -> None:
++    if resource.kind != "database":
++        raise error("WRONG_RESOURCE_KIND", "The resource is an e-book, not a database", kind=resource.kind)
+ 
+ 
+ def audit(
+@@ -60,28 +73,47 @@ def _count(db: Session, stmt: sa.Select[Any]) -> int:
+     return db.scalar(sa.select(sa.func.count()).select_from(stmt.subquery())) or 0
+ 
+ 
++# SQL counterparts of ``DigitalLoan.is_active``, ``DigitalHold.is_kept`` and ``DigitalSession.is_open``.
++
++
++def _loan_is_active(now: datetime.datetime) -> sa.ColumnElement[bool]:
++    return sa.and_(DigitalLoan.status == "open", DigitalLoan.due_at > now)
++
++
++def _hold_is_kept(now: datetime.datetime) -> sa.ColumnElement[bool]:
++    return sa.and_(DigitalHold.status == "ready", DigitalHold.ready_until >= now)
++
++
++def _hold_is_current(now: datetime.datetime) -> sa.ColumnElement[bool]:
++    """A ``waiting`` hold or a ``ready`` hold that is not lapsed."""
++    return sa.or_(DigitalHold.status == "waiting", _hold_is_kept(now))
++
++
++def _session_is_open(now: datetime.datetime) -> sa.ColumnElement[bool]:
++    return sa.and_(DigitalSession.closed_at.is_(None), DigitalSession.expires_at > now)
++
++
+ def active_loan_count(db: Session, resource_id: int, now: datetime.datetime) -> int:
+-    return _count(
+-        db,
+-        sa.select(DigitalLoan.id).where(
+-            DigitalLoan.resource_id == resource_id, DigitalLoan.status == "open", DigitalLoan.due_at > now
+-        ),
+-    )
++    return _count(db, sa.select(DigitalLoan.id).where(DigitalLoan.resource_id == resource_id, _loan_is_active(now)))
+ 
+ 
+ def kept_copy_count(db: Session, resource_id: int, now: datetime.datetime) -> int:
+-    return _count(
+-        db,
+-        sa.select(DigitalHold.id).where(
+-            DigitalHold.resource_id == resource_id, DigitalHold.status == "ready", DigitalHold.ready_until >= now
+-        ),
+-    )
++    return _count(db, sa.select(DigitalHold.id).where(DigitalHold.resource_id == resource_id, _hold_is_kept(now)))
+ 
+ 
+ def waiting_count(db: Session, resource_id: int) -> int:
+     return _count(db, sa.select(DigitalHold.id).where(DigitalHold.resource_id == resource_id, DigitalHold.status == "waiting"))
+ 
+ 
++def open_loan_id(db: Session, member_id: int, resource_id: int, now: datetime.datetime) -> int | None:
++    """Id of the member's active loan of the resource, if any."""
++    return db.scalar(
++        sa.select(DigitalLoan.id)
++        .where(DigitalLoan.member_id == member_id, DigitalLoan.resource_id == resource_id, _loan_is_active(now))
++        .limit(1)
++    )
++
++
+ def free_copies(db: Session, resource_id: int, now: datetime.datetime) -> int:
+     return max(
+         capacity_at(db, resource_id, now)
+@@ -93,9 +125,7 @@ def free_copies(db: Session, resource_id: int, now: datetime.datetime) -> int:
+ 
+ 
+ def open_sessions(db: Session, resource_id: int, now: datetime.datetime) -> list[DigitalSession]:
+-    stmt = sa.select(DigitalSession).where(
+-        DigitalSession.resource_id == resource_id, DigitalSession.closed_at.is_(None), DigitalSession.expires_at > now
+-    )
++    stmt = sa.select(DigitalSession).where(DigitalSession.resource_id == resource_id, _session_is_open(now))
+     return list(db.scalars(stmt.order_by(DigitalSession.expires_at, DigitalSession.id)))
+ 
+ 
+@@ -104,53 +134,29 @@ def free_seats(db: Session, resource_id: int, now: datetime.datetime) -> int:
+ 
+ 
+ def member_active_loans(db: Session, member_id: int, now: datetime.datetime) -> int:
+-    return _count(
+-        db,
+-        sa.select(DigitalLoan.id).where(
+-            DigitalLoan.member_id == member_id, DigitalLoan.status == "open", DigitalLoan.due_at > now
+-        ),
+-    )
++    return _count(db, sa.select(DigitalLoan.id).where(DigitalLoan.member_id == member_id, _loan_is_active(now)))
+ 
+ 
+ def member_open_sessions(db: Session, member_id: int, now: datetime.datetime) -> int:
+-    return _count(
+-        db,
+-        sa.select(DigitalSession.id).where(
+-            DigitalSession.member_id == member_id, DigitalSession.closed_at.is_(None), DigitalSession.expires_at > now
+-        ),
+-    )
++    return _count(db, sa.select(DigitalSession.id).where(DigitalSession.member_id == member_id, _session_is_open(now)))
+ 
+ 
+ def member_holds(db: Session, member_id: int, now: datetime.datetime) -> int:
+     """``waiting`` holds and ``ready`` holds that are not lapsed."""
+-    return _count(
+-        db,
+-        sa.select(DigitalHold.id).where(
+-            DigitalHold.member_id == member_id,
+-            sa.or_(
+-                DigitalHold.status == "waiting",
+-                sa.and_(DigitalHold.status == "ready", DigitalHold.ready_until >= now),
+-            ),
+-        ),
+-    )
++    return _count(db, sa.select(DigitalHold.id).where(DigitalHold.member_id == member_id, _hold_is_current(now)))
+ 
+ 
+ def current_hold(db: Session, member_id: int, resource_id: int, now: datetime.datetime) -> DigitalHold | None:
+     """The member's ``waiting`` hold or not lapsed ``ready`` hold of the resource."""
+     stmt = sa.select(DigitalHold).where(
+-        DigitalHold.member_id == member_id,
+-        DigitalHold.resource_id == resource_id,
+-        sa.or_(DigitalHold.status == "waiting", sa.and_(DigitalHold.status == "ready", DigitalHold.ready_until >= now)),
++        DigitalHold.member_id == member_id, DigitalHold.resource_id == resource_id, _hold_is_current(now)
+     )
+     return db.scalars(stmt.order_by(DigitalHold.id)).first()
+ 
+ 
+ def usable_ready_hold(db: Session, member_id: int, resource_id: int, now: datetime.datetime) -> DigitalHold | None:
+     stmt = sa.select(DigitalHold).where(
+-        DigitalHold.member_id == member_id,
+-        DigitalHold.resource_id == resource_id,
+-        DigitalHold.status == "ready",
+-        DigitalHold.ready_until >= now,
++        DigitalHold.member_id == member_id, DigitalHold.resource_id == resource_id, _hold_is_kept(now)
+     )
+     return db.scalars(stmt.order_by(DigitalHold.id)).first()

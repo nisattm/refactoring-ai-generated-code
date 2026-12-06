@@ -1,0 +1,682 @@
+diff --git a/lms/rooms/bookings.py b/lms/rooms/bookings.py
+index 172985e..cefbd6f 100644
+--- a/lms/rooms/bookings.py
++++ b/lms/rooms/bookings.py
+@@ -24,8 +24,10 @@ from lms.rooms.bans import apply_incident_ban
+ from lms.rooms.lifecycle import booking_label, cancel_booking, remove_participant
+ from lms.rooms.models import Room, RoomBooking, RoomBookingParticipant
+ from lms.rooms.queries import (
++    BOOKING_ORDER,
+     active_bookings_of_room,
+     bans_in_force,
++    bookings_where,
+     future_organized_count,
+     involving,
+     is_due_no_show,
+@@ -42,6 +44,7 @@ from lms.rooms.rules import (
+     ROOM_RULES,
+     format_hours,
+     minutes_between,
++    overlaps,
+     week_start,
+ )
+ from lms.rooms.schemas import format_time
+@@ -120,7 +123,58 @@ def _eligibility_problem(db: Session, member: Member, day: datetime.date) -> str
+     return None
+ 
+ 
+-def _check_participants(db: Session, room: Room, organizer_id: int, participants: list[Member], day: datetime.date) -> None:
++def _check_room_usable(db: Session, room: Room) -> None:
++    """The branch and the room must be active."""
++    branch = db.get(Branch, room.branch_id)
++    assert branch is not None
++    if not branch.is_active:
++        raise _error("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", id=branch.id)
++    if not room.is_active:
++        raise _error("ROOM_INACTIVE", "The room is inactive", id=room.id)
++
++
++def _check_slot(
++    db: Session,
++    now: datetime.datetime,
++    holidays: Container[datetime.date],
++    room: Room,
++    organizer: Member,
++    day: datetime.date,
++    start: datetime.time,
++    end: datetime.time,
++) -> None:
++    """The library is open, the interval is within the room hours and within the organizer's booking horizon."""
++    if not is_working_day(day, holidays) or has_closure_on(db, room.branch_id, day):
++        raise _error("ROOM_CLOSED", "The library is closed on this date")
++    if start < room.opens_at or end > room.closes_at:
++        raise _error(
++            "OUTSIDE_ROOM_HOURS",
++            "The interval is outside the opening hours of the room",
++            opens_at=format_time(room.opens_at),
++            closes_at=format_time(room.closes_at),
++        )
++    if datetime.datetime.combine(day, start, LOCAL_TZ) <= now:
++        raise _error("BOOKING_IN_PAST", "The booking starts in the past")
++    ahead = ROOM_RULES[organizer.membership_type].ahead_days
++    assert ahead is not None
++    latest = now.date() + datetime.timedelta(days=ahead)
++    if day > latest:
++        raise _error("BOOKING_TOO_FAR_AHEAD", "The date is too far ahead", latest_date=latest.isoformat())
++
++
++def _check_room_free(
++    db: Session, now: datetime.datetime, room: Room, day: datetime.date, start: datetime.time, end: datetime.time
++) -> None:
++    """No active booking and no event uses the room in the interval."""
++    for other in active_bookings_of_room(db, room.id, day, now):
++        if overlaps(start, end, other.start_time, other.end_time):
++            raise _error("ROOM_ALREADY_BOOKED", "The room is already booked", booking_id=other.id)
++    event = room_event_conflict(db, room.id, day, start, end)  # LIB-EVT-11
++    if event is not None:
++        raise _error("ROOM_ALREADY_BOOKED", "The room is used by an event", event_id=event.id)
++
++
++def _check_participants(db: Session, room: Room, participants: list[Member], day: datetime.date) -> None:
+     """LIB-ROOM-13 (a), (c), (d), (e); (b) is the existence check done before."""
+     if room.kind == "individual" and participants:
+         raise _error("PARTICIPANTS_NOT_ALLOWED", "An individual room cannot have participants")
+@@ -204,6 +258,20 @@ def _check_quotas(
+                 )
+ 
+ 
++def _record_booking_event(
++    db: Session, now: datetime.datetime, actor_id: int, event: str, booking_id: int | None, details: dict[str, Any]
++) -> None:
++    record(
++        db,
++        at=now,
++        event=event,
++        actor_user_id=actor_id,
++        entity_type="room_booking",
++        entity_id=booking_id,
++        details=details,
++    )
++
++
+ def _notify_added(db: Session, now: datetime.datetime, booking: RoomBooking, room: Room, member_ids: list[int]) -> None:
+     message = f"You were added to a room booking for {booking_label(room, booking)}."
+     for member_id in member_ids:
+@@ -234,37 +302,11 @@ def create_booking(
+     organizer = _member_or_404(db, "member_id", organizer_id)
+     participants = _participants_or_404(db, participant_ids)
+ 
+-    today = now.date()
+-    branch = db.get(Branch, room.branch_id)
+-    assert branch is not None
+-    if not branch.is_active:
+-        raise _error("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", id=branch.id)
+-    if not room.is_active:
+-        raise _error("ROOM_INACTIVE", "The room is inactive", id=room.id)
++    _check_room_usable(db, room)
+     _check_organizer(db, organizer, now, day, holidays)
+-    if not is_working_day(day, holidays) or has_closure_on(db, branch.id, day):
+-        raise _error("ROOM_CLOSED", "The library is closed on this date")
+-    if start < room.opens_at or end > room.closes_at:
+-        raise _error(
+-            "OUTSIDE_ROOM_HOURS",
+-            "The interval is outside the opening hours of the room",
+-            opens_at=format_time(room.opens_at),
+-            closes_at=format_time(room.closes_at),
+-        )
+-    if datetime.datetime.combine(day, start, LOCAL_TZ) <= now:
+-        raise _error("BOOKING_IN_PAST", "The booking starts in the past")
+-    ahead = ROOM_RULES[organizer.membership_type].ahead_days
+-    assert ahead is not None
+-    latest = today + datetime.timedelta(days=ahead)
+-    if day > latest:
+-        raise _error("BOOKING_TOO_FAR_AHEAD", "The date is too far ahead", latest_date=latest.isoformat())
+-    _check_participants(db, room, organizer.id, participants, day)
+-    for other in active_bookings_of_room(db, room.id, day, now):
+-        if other.start_time < end and start < other.end_time:
+-            raise _error("ROOM_ALREADY_BOOKED", "The room is already booked", booking_id=other.id)
+-    event = room_event_conflict(db, room.id, day, start, end)  # LIB-EVT-11
+-    if event is not None:
+-        raise _error("ROOM_ALREADY_BOOKED", "The room is used by an event", event_id=event.id)
++    _check_slot(db, now, holidays, room, organizer, day, start, end)
++    _check_participants(db, room, participants, day)
++    _check_room_free(db, now, room, day, start, end)
+     persons = [organizer, *participants]
+     _check_double_booking(db, now, [m.id for m in persons], day, start, end)
+     _check_quotas(db, now, persons, organizer.id, day, minutes_between(start, end))
+@@ -283,14 +325,13 @@ def create_booking(
+     )
+     db.add(booking)
+     db.flush()
+-    record(
++    _record_booking_event(
+         db,
+-        at=now,
+-        event="room_booking_created",
+-        actor_user_id=actor.id,
+-        entity_type="room_booking",
+-        entity_id=booking.id,
+-        details={
++        now,
++        actor.id,
++        "room_booking_created",
++        booking.id,
++        {
+             "room_id": room.id,
+             "member_id": organizer.id,
+             "participant_ids": booking.participant_ids,
+@@ -319,9 +360,7 @@ def update_booking(
+     old = {"participant_ids": booking.participant_ids, "purpose": booking.purpose}
+     added: list[int] = []
+     if new_ids is not None:
+-        organizer = db.get(Member, booking.member_id)
+-        assert organizer is not None
+-        _check_participants(db, room, organizer.id, members, booking.date)
++        _check_participants(db, room, members, booking.date)
+         added = sorted(set(new_ids) - set(booking.participant_ids))
+         if added:
+             added_members = [m for m in members if m.id in added]
+@@ -338,15 +377,7 @@ def update_booking(
+     db.flush()
+     diff = changes(old, {"participant_ids": booking.participant_ids, "purpose": booking.purpose})
+     if diff:
+-        record(
+-            db,
+-            at=now,
+-            event="room_booking_updated",
+-            actor_user_id=actor.id,
+-            entity_type="room_booking",
+-            entity_id=booking.id,
+-            details=diff,
+-        )
++        _record_booking_event(db, now, actor.id, "room_booking_updated", booking.id, diff)
+     _notify_added(db, now, booking, room, added)
+     return booking
+ 
+@@ -388,15 +419,7 @@ def check_in(db: Session, now: datetime.datetime, actor: User, booking: RoomBook
+         raise _error("CHECK_IN_TOO_LATE", "The booking is due as a no-show")
+     booking.status = "checked_in"
+     booking.checked_in_at = now
+-    record(
+-        db,
+-        at=now,
+-        event="room_checked_in",
+-        actor_user_id=actor.id,
+-        entity_type="room_booking",
+-        entity_id=booking.id,
+-        details={"member_id": booking.member_id},
+-    )
++    _record_booking_event(db, now, actor.id, "room_checked_in", booking.id, {"member_id": booking.member_id})
+     return booking
+ 
+ 
+@@ -416,14 +439,13 @@ def check_out(db: Session, now: datetime.datetime, actor: User, booking: RoomBoo
+     booking.end_time = new_end.timetz().replace(tzinfo=None)
+     booking.status = "completed"
+     booking.closed_at = now
+-    record(
++    _record_booking_event(
+         db,
+-        at=now,
+-        event="room_checked_out",
+-        actor_user_id=actor.id,
+-        entity_type="room_booking",
+-        entity_id=booking.id,
+-        details={"end_time": {"old": format_time(old_end.time()), "new": format_time(booking.end_time)}},
++        now,
++        actor.id,
++        "room_checked_out",
++        booking.id,
++        {"end_time": {"old": format_time(old_end.time()), "new": format_time(booking.end_time)}},
+     )
+     return booking
+ 
+@@ -433,12 +455,22 @@ def check_out(db: Session, now: datetime.datetime, actor: User, booking: RoomBoo
+ 
+ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int, int]:
+     """LIB-ROOM-28, LIB-ROOM-30, LIB-ROOM-31: returns ``(no_shows, completed, bans)``."""
+-    order = (RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
+-    candidates = db.scalars(
+-        sa.select(RoomBooking)
+-        .where(RoomBooking.status == "booked", RoomBooking.date <= now.date())
+-        .order_by(*order)
+-    ).all()
++    no_shows, bans = _mark_no_shows(db, now, actor)
++    completed = _complete_finished(db, now, actor)
++    _record_booking_event(
++        db,
++        now,
++        actor.id,
++        "room_bookings_processed",
++        None,
++        {"no_shows": no_shows, "completed": completed, "bans": bans},
++    )
++    return no_shows, completed, bans
++
++
++def _mark_no_shows(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]:
++    """LIB-ROOM-28, LIB-ROOM-31: returns ``(no_shows, bans)``."""
++    candidates = bookings_where(db, RoomBooking.status == "booked", RoomBooking.date <= now.date())
+     no_shows = bans = 0
+     for booking in candidates:
+         if booking.status != "booked" or not is_due_no_show(booking, now):
+@@ -447,14 +479,13 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
+         booking.status = "no_show"
+         booking.closed_at = now
+         no_shows += 1
+-        record(
++        _record_booking_event(
+             db,
+-            at=now,
+-            event="room_no_show",
+-            actor_user_id=actor.id,
+-            entity_type="room_booking",
+-            entity_id=booking.id,
+-            details={"member_id": booking.member_id, "room_id": room.id, "date": booking.date.isoformat()},
++            now,
++            actor.id,
++            "room_no_show",
++            booking.id,
++            {"member_id": booking.member_id, "room_id": room.id, "date": booking.date.isoformat()},
+         )
+         notify_room(
+             db,
+@@ -476,50 +507,27 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
+         )
+         if apply_incident_ban(db, now, actor.id, booking.member_id) is not None:
+             bans += 1
++    return no_shows, bans
++
+ 
++def _complete_finished(db: Session, now: datetime.datetime, actor: User) -> int:
++    """LIB-ROOM-30: ``checked_in`` bookings whose end has passed become ``completed``."""
+     completed = 0
+-    checked_in = db.scalars(
+-        sa.select(RoomBooking)
+-        .where(RoomBooking.status == "checked_in", RoomBooking.date <= now.date())
+-        .order_by(*order)
+-    ).all()
+-    for booking in checked_in:
++    for booking in bookings_where(db, RoomBooking.status == "checked_in", RoomBooking.date <= now.date()):
+         if now < booking.end_at:
+             continue
+         booking.status = "completed"
+         booking.closed_at = now
+         completed += 1
+-        record(
+-            db,
+-            at=now,
+-            event="room_booking_completed",
+-            actor_user_id=actor.id,
+-            entity_type="room_booking",
+-            entity_id=booking.id,
+-            details={"member_id": booking.member_id},
+-        )
+-    record(
+-        db,
+-        at=now,
+-        event="room_bookings_processed",
+-        actor_user_id=actor.id,
+-        entity_type="room_booking",
+-        entity_id=None,
+-        details={"no_shows": no_shows, "completed": completed, "bans": bans},
+-    )
+-    return no_shows, completed, bans
++        _record_booking_event(db, now, actor.id, "room_booking_completed", booking.id, {"member_id": booking.member_id})
++    return completed
+ 
+ 
+ def run_reminders(db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date]) -> int:
+     """LIB-ROOM-42."""
+     next_day = add_working_days(now.date(), 1, holidays)
+-    bookings = db.scalars(
+-        sa.select(RoomBooking)
+-        .where(RoomBooking.status == "booked", RoomBooking.date == next_day)
+-        .order_by(RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
+-    ).all()
+     count = 0
+-    for booking in bookings:
++    for booking in bookings_where(db, RoomBooking.status == "booked", RoomBooking.date == next_day):
+         room = room_of(db, booking)
+         message = f"Reminder: you have a room booking for {booking_label(room, booking)}."
+         for member_id in booking.person_ids:
+@@ -527,15 +535,7 @@ def run_reminders(db: Session, now: datetime.datetime, actor: User, holidays: Co
+                 continue
+             notify_room(db, now, member_id, "room_reminder", message, room_booking_id=booking.id)
+             count += 1
+-    record(
+-        db,
+-        at=now,
+-        event="room_reminders_run",
+-        actor_user_id=actor.id,
+-        entity_type="room_booking",
+-        entity_id=None,
+-        details={"room_reminders": count},
+-    )
++    _record_booking_event(db, now, actor.id, "room_reminders_run", None, {"room_reminders": count})
+     return count
+ 
+ 
+@@ -552,7 +552,7 @@ def booking_list_stmt(
+     last: datetime.date | None = None,
+ ) -> sa.Select[tuple[RoomBooking]]:
+     """LIB-ROOM-18."""
+-    stmt = sa.select(RoomBooking).order_by(RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
++    stmt = sa.select(RoomBooking).order_by(*BOOKING_ORDER)
+     if person_id is not None:
+         stmt = stmt.where(involving([person_id]))
+     if status is not None:
+diff --git a/lms/rooms/lifecycle.py b/lms/rooms/lifecycle.py
+index 86fa0ce..232e68e 100644
+--- a/lms/rooms/lifecycle.py
++++ b/lms/rooms/lifecycle.py
+@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
+ from lms.audit.service import record
+ from lms.notifications.service import notify_room
+ from lms.rooms.models import Room, RoomBooking
+-from lms.rooms.queries import involving, is_due_no_show, room_of
++from lms.rooms.queries import bookings_where, involving, is_due_no_show, room_of
+ from lms.rooms.rules import SYSTEM_CANCEL_REASONS
+ from lms.rooms.schemas import format_time
+ 
+@@ -77,12 +77,7 @@ def remove_participant(
+ 
+ 
+ def _booked_bookings(db: Session, *conditions: sa.ColumnElement[bool]) -> list[RoomBooking]:
+-    stmt = (
+-        sa.select(RoomBooking)
+-        .where(RoomBooking.status == "booked", *conditions)
+-        .order_by(RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
+-    )
+-    return list(db.scalars(stmt))
++    return bookings_where(db, RoomBooking.status == "booked", *conditions)
+ 
+ 
+ def release_member(
+diff --git a/lms/rooms/queries.py b/lms/rooms/queries.py
+index 73ec9e2..c83c00d 100644
+--- a/lms/rooms/queries.py
++++ b/lms/rooms/queries.py
+@@ -9,7 +9,9 @@ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+ from lms.rooms.models import Room, RoomBan, RoomBooking, RoomBookingParticipant
+-from lms.rooms.rules import ACTIVE_STATUSES, NO_SHOW_GRACE, QUOTA_STATUSES
++from lms.rooms.rules import ACTIVE_STATUSES, NO_SHOW_GRACE, QUOTA_STATUSES, overlaps
++
++BOOKING_ORDER = (RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
+ 
+ 
+ def is_due_no_show(booking: RoomBooking, now: datetime.datetime) -> bool:
+@@ -39,7 +41,12 @@ def is_person(booking: RoomBooking, member_id: int) -> bool:
+ 
+ def bookings_on(db: Session, day: datetime.date, statuses: Iterable[str] = ACTIVE_STATUSES) -> list[RoomBooking]:
+     stmt = sa.select(RoomBooking).where(RoomBooking.date == day, RoomBooking.status.in_(tuple(statuses)))
+-    return list(db.scalars(stmt.order_by(RoomBooking.date, RoomBooking.start_time, RoomBooking.id)))
++    return list(db.scalars(stmt.order_by(*BOOKING_ORDER)))
++
++
++def bookings_where(db: Session, *conditions: sa.ColumnElement[bool]) -> list[RoomBooking]:
++    """Bookings matching all ``conditions``, ordered by date, start time and id."""
++    return list(db.scalars(sa.select(RoomBooking).where(*conditions).order_by(*BOOKING_ORDER)))
+ 
+ 
+ def active_bookings_of_room(
+@@ -52,11 +59,6 @@ def active_bookings_of_room(
+     return [b for b in db.scalars(stmt) if is_active(b, now)]
+ 
+ 
+-def overlaps(a_start: datetime.time, a_end: datetime.time, b_start: datetime.time, b_end: datetime.time) -> bool:
+-    """LIB-ROOM-14: bookings that only touch do not overlap."""
+-    return a_start < b_end and b_start < a_end
+-
+-
+ def overlapping_active_of_members(
+     db: Session,
+     member_ids: Iterable[int],
+@@ -88,22 +90,55 @@ def quota_minutes(db: Session, member_id: int, first: datetime.date, last: datet
+     return sum(b.duration_minutes for b in db.scalars(stmt))
+ 
+ 
+-def future_organized_count(db: Session, member_id: int, now: datetime.datetime) -> int:
+-    """Active bookings with a start after now in which the member is the organizer."""
++def count_upcoming_active(db: Session, now: datetime.datetime, *conditions: sa.ColumnElement[bool]) -> int:
++    """Active bookings with a start after now that match all ``conditions``."""
+     stmt = sa.select(RoomBooking).where(
+-        RoomBooking.member_id == member_id,
+-        RoomBooking.status.in_(ACTIVE_STATUSES),
+-        RoomBooking.date >= now.date(),
++        RoomBooking.status.in_(ACTIVE_STATUSES), RoomBooking.date >= now.date(), *conditions
+     )
+     return sum(1 for b in db.scalars(stmt) if b.start_at > now and is_active(b, now))
+ 
+ 
++def future_organized_count(db: Session, member_id: int, now: datetime.datetime) -> int:
++    """Active bookings with a start after now in which the member is the organizer."""
++    return count_upcoming_active(db, now, RoomBooking.member_id == member_id)
++
++
++def upcoming_person_count(db: Session, member_id: int, now: datetime.datetime) -> int:
++    """Active bookings with a start after now in which the member is a person (organizer or participant)."""
++    return count_upcoming_active(db, now, involving([member_id]))
++
++
+ def bans_in_force(db: Session, member_id: int, *days: datetime.date) -> list[RoomBan]:
+     """Bans of the member in force on at least one of ``days`` (LIB-ROOM-12 step 6)."""
+     bans = db.scalars(sa.select(RoomBan).where(RoomBan.member_id == member_id, RoomBan.lifted_at.is_(None)))
+     return [ban for ban in bans if any(ban.in_force_on(d) for d in days)]
+ 
+ 
++def filter_rooms(
++    db: Session,
++    *,
++    branch_id: int | None = None,
++    kind: str | None = None,
++    is_active: bool | None = None,
++    min_capacity: int | None = None,
++    features: list[str] | None = None,
++) -> list[Room]:
++    """LIB-ROOM-03: rooms ordered by branch and code."""
++    stmt = sa.select(Room).order_by(Room.branch_id, Room.code, Room.id)
++    if branch_id is not None:
++        stmt = stmt.where(Room.branch_id == branch_id)
++    if kind is not None:
++        stmt = stmt.where(Room.kind == kind)
++    if is_active is not None:
++        stmt = stmt.where(Room.is_active == is_active)
++    if min_capacity is not None:
++        stmt = stmt.where(Room.capacity >= min_capacity)
++    rooms = list(db.scalars(stmt))
++    if features:
++        rooms = [r for r in rooms if all(f in r.features for f in features)]
++    return rooms
++
++
+ def room_of(db: Session, booking: RoomBooking) -> Room:
+     room = db.get(Room, booking.room_id)
+     assert room is not None
+diff --git a/lms/rooms/rooms.py b/lms/rooms/rooms.py
+index b06fcf2..9a6b231 100644
+--- a/lms/rooms/rooms.py
++++ b/lms/rooms/rooms.py
+@@ -19,8 +19,8 @@ from lms.core.errors import Conflict, NotFound, ValidationFailed
+ from lms.events.queries import events_using_room
+ from lms.rooms.lifecycle import cancel_booking
+ from lms.rooms.models import Room, RoomBooking
+-from lms.rooms.queries import bookings_on, is_active, is_person
+-from lms.rooms.rules import ACTIVE_STATUSES
++from lms.rooms.queries import bookings_on, bookings_where, filter_rooms, is_active, is_person
++from lms.rooms.rules import ACTIVE_STATUSES, overlaps
+ from lms.rooms.schemas import (
+     AvailabilityOut,
+     SlotOut,
+@@ -166,17 +166,19 @@ def update_room(db: Session, now: datetime.datetime, actor: User, room: Room, fi
+             db, at=now, event="room_updated", actor_user_id=actor.id, entity_type="room", entity_id=room.id, details=diff
+         )
+     if deactivating:
+-        stmt = (
+-            sa.select(RoomBooking)
+-            .where(RoomBooking.room_id == room.id, RoomBooking.status == "booked", RoomBooking.date >= now.date())
+-            .order_by(RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
+-        )
+-        for booking in list(db.scalars(stmt)):
+-            if booking.start_at > now:
+-                cancel_booking(db, now, actor.id, booking, "room_closed")
++        _cancel_future_bookings(db, now, actor, room)
+     return room
+ 
+ 
++def _cancel_future_bookings(db: Session, now: datetime.datetime, actor: User, room: Room) -> None:
++    """LIB-ROOM-06: a deactivated room cancels its ``booked`` bookings that start after now."""
++    for booking in bookings_where(
++        db, RoomBooking.room_id == room.id, RoomBooking.status == "booked", RoomBooking.date >= now.date()
++    ):
++        if booking.start_at > now:
++            cancel_booking(db, now, actor.id, booking, "room_closed")
++
++
+ # --- availability ---------------------------------------------------------------------
+ 
+ 
+@@ -217,7 +219,7 @@ def availability(
+     slots: list[SlotOut] = []
+     for start, end in _slots(room):
+         booking = next((b for b in active if b.start_time <= start and end <= b.end_time), None)
+-        in_event = any(e.start_time < end and start < e.end_time for e in events)
++        in_event = any(overlaps(e.start_time, e.end_time, start, end) for e in events)
+         shown = booking is not None and (staff or (member_id is not None and is_person(booking, member_id)))
+         slots.append(
+             SlotOut(
+@@ -230,31 +232,6 @@ def availability(
+     return AvailabilityOut(room_id=room.id, date=day.isoformat(), open=True, slots=slots)
+ 
+ 
+-def filter_rooms(
+-    db: Session,
+-    *,
+-    branch_id: int | None = None,
+-    kind: str | None = None,
+-    is_active: bool | None = None,
+-    min_capacity: int | None = None,
+-    features: list[str] | None = None,
+-) -> list[Room]:
+-    """LIB-ROOM-03: rooms ordered by branch and code."""
+-    stmt = sa.select(Room).order_by(Room.branch_id, Room.code, Room.id)
+-    if branch_id is not None:
+-        stmt = stmt.where(Room.branch_id == branch_id)
+-    if kind is not None:
+-        stmt = stmt.where(Room.kind == kind)
+-    if is_active is not None:
+-        stmt = stmt.where(Room.is_active == is_active)
+-    if min_capacity is not None:
+-        stmt = stmt.where(Room.capacity >= min_capacity)
+-    rooms = list(db.scalars(stmt))
+-    if features:
+-        rooms = [r for r in rooms if all(f in r.features for f in features)]
+-    return rooms
+-
+-
+ def free_rooms(
+     db: Session,
+     now: datetime.datetime,
+@@ -275,9 +252,9 @@ def free_rooms(
+             continue
+         if start < room.opens_at or end > room.closes_at:
+             continue
+-        if any(b.start_time < end and start < b.end_time for b in busy[room.id]):
++        if any(overlaps(b.start_time, b.end_time, start, end) for b in busy[room.id]):
+             continue
+-        if any(e.start_time < end and start < e.end_time for e in events_using_room(db, room.id, day)):
++        if any(overlaps(e.start_time, e.end_time, start, end) for e in events_using_room(db, room.id, day)):
+             continue
+         result.append(room)
+     return result
+diff --git a/lms/rooms/rules.py b/lms/rooms/rules.py
+index 1d0e67b..a1568f6 100644
+--- a/lms/rooms/rules.py
++++ b/lms/rooms/rules.py
+@@ -48,5 +48,14 @@ def week_start(day: datetime.date) -> datetime.date:
+     return day - datetime.timedelta(days=day.weekday())
+ 
+ 
++def minutes_of(value: datetime.time) -> int:
++    return value.hour * 60 + value.minute
++
++
+ def minutes_between(start: datetime.time, end: datetime.time) -> int:
+-    return (end.hour * 60 + end.minute) - (start.hour * 60 + start.minute)
++    return minutes_of(end) - minutes_of(start)
++
++
++def overlaps(a_start: datetime.time, a_end: datetime.time, b_start: datetime.time, b_end: datetime.time) -> bool:
++    """LIB-ROOM-14: bookings that only touch do not overlap."""
++    return a_start < b_end and b_start < a_end
+diff --git a/lms/rooms/schemas.py b/lms/rooms/schemas.py
+index 28ccf74..3a4c34f 100644
+--- a/lms/rooms/schemas.py
++++ b/lms/rooms/schemas.py
+@@ -19,6 +19,7 @@ from pydantic import (
+ from lms.core.schemas import RequestModel
+ from lms.core.timeutil import format_datetime, parse_date
+ from lms.rooms.models import Room, RoomBan, RoomBooking
++from lms.rooms.rules import minutes_of
+ 
+ RoomKind = Literal["individual", "group"]
+ BookingStatus = Literal["booked", "checked_in", "completed", "cancelled", "no_show"]
+@@ -57,10 +58,6 @@ DateValue = Annotated[datetime.date, BeforeValidator(parse_date_value)]
+ Id = StrictInt
+ 
+ 
+-def minutes_of(value: datetime.time) -> int:
+-    return value.hour * 60 + value.minute
+-
+-
+ def normalize_features(values: list[str]) -> list[str]:
+     unknown = [v for v in values if v not in FEATURES]
+     if unknown:
+diff --git a/lms/rooms/usage.py b/lms/rooms/usage.py
+index b8c6ce9..f9ed749 100644
+--- a/lms/rooms/usage.py
++++ b/lms/rooms/usage.py
+@@ -11,23 +11,19 @@ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+ from lms.core.calendar import is_working_day
+-from lms.rooms.models import Room, RoomBooking
+-from lms.rooms.queries import bans_in_force, involving, is_active, quota_minutes
+-from lms.rooms.rules import ACTIVE_STATUSES, format_hours, minutes_between, week_start
++from lms.rooms.models import RoomBooking
++from lms.rooms.queries import bans_in_force, filter_rooms, quota_minutes, upcoming_person_count
++from lms.rooms.rules import format_hours, minutes_between, week_start
+ from lms.rooms.schemas import RoomSummaryOut, RoomUsageOut
+ 
+ 
+ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> RoomSummaryOut:
+     today = now.date()
+-    stmt = sa.select(RoomBooking).where(
+-        RoomBooking.status.in_(ACTIVE_STATUSES), RoomBooking.date >= today, involving([member_id])
+-    )
+-    upcoming = sum(1 for b in db.scalars(stmt) if b.start_at > now and is_active(b, now))
+     bans = bans_in_force(db, member_id, today)
+     first = week_start(today)
+     minutes = quota_minutes(db, member_id, first, first + datetime.timedelta(days=6))
+     return RoomSummaryOut(
+-        upcoming_bookings=upcoming,
++        upcoming_bookings=upcoming_person_count(db, member_id, now),
+         banned_until=max(b.ends_on for b in bans).isoformat() if bans else None,
+         hours_this_week=format_hours(minutes),
+     )
+@@ -50,12 +46,7 @@ def room_usage(
+     kind: str | None = None,
+ ) -> list[RoomUsageOut]:
+     """One item per room, ordered by branch and code."""
+-    stmt = sa.select(Room).order_by(Room.branch_id, Room.code, Room.id)
+-    if branch_id is not None:
+-        stmt = stmt.where(Room.branch_id == branch_id)
+-    if kind is not None:
+-        stmt = stmt.where(Room.kind == kind)
+-    rooms = list(db.scalars(stmt))
++    rooms = filter_rooms(db, branch_id=branch_id, kind=kind)
+     working_days = sum(
+         1 for offset in range((last - first).days + 1) if is_working_day(first + datetime.timedelta(days=offset), holidays)
+     )
