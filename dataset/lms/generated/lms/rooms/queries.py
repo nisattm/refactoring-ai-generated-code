@@ -9,7 +9,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.rooms.models import Room, RoomBan, RoomBooking, RoomBookingParticipant
-from lms.rooms.rules import ACTIVE_STATUSES, NO_SHOW_GRACE, QUOTA_STATUSES
+from lms.rooms.rules import ACTIVE_STATUSES, NO_SHOW_GRACE, QUOTA_STATUSES, overlaps
 
 
 def is_due_no_show(booking: RoomBooking, now: datetime.datetime) -> bool:
@@ -52,9 +52,14 @@ def active_bookings_of_room(
     return [b for b in db.scalars(stmt) if is_active(b, now)]
 
 
-def overlaps(a_start: datetime.time, a_end: datetime.time, b_start: datetime.time, b_end: datetime.time) -> bool:
-    """LIB-ROOM-14: bookings that only touch do not overlap."""
-    return a_start < b_end and b_start < a_end
+def rooms_stmt(*, branch_id: int | None = None, kind: str | None = None) -> sa.Select[tuple[Room]]:
+    """Rooms ordered by branch and code (LIB-ROOM-03), optionally of one branch and kind."""
+    stmt = sa.select(Room).order_by(Room.branch_id, Room.code, Room.id)
+    if branch_id is not None:
+        stmt = stmt.where(Room.branch_id == branch_id)
+    if kind is not None:
+        stmt = stmt.where(Room.kind == kind)
+    return stmt
 
 
 def overlapping_active_of_members(

@@ -7,6 +7,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Body, Path, Request, Response
 from pydantic import BaseModel
 
+from lms.api.common import now_of
 from lms.audit import exporter
 from lms.audit.importer import import_data
 from lms.auth.deps import AdminOnly
@@ -34,7 +35,7 @@ def import_dataset(
 
 @router.get("/export")
 def export_all(request: Request, db: SessionDep, admin: AdminOnly) -> dict[str, Any]:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     document = exporter.build_document(db)
     exporter.record_export(db, now, admin.user.id, "all")
     return document
@@ -46,7 +47,7 @@ def export_csv(
 ) -> Response:
     if entity not in exporter.CSV_ENTITIES:
         raise NotFound(f"Unknown entity {entity}", details={"resource": "entity", "entity": entity})
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     text = exporter.build_csv(db, entity)
     exporter.record_export(db, now, admin.user.id, entity)
     return Response(content=text.encode("utf-8"), media_type=CSV_TYPE)

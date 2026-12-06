@@ -39,8 +39,11 @@ def _date(value: object) -> object:
 DateField = Annotated[datetime.date, BeforeValidator(_date)]
 
 
-def _isbn(value: str) -> str:
-    return normalize_isbn(value)
+def check_barcode(value: str) -> str:
+    value = value.upper()
+    if not _BARCODE_RE.match(value):
+        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
+    return value
 
 
 def _unique_authors(value: list[int]) -> list[int]:
@@ -94,26 +97,35 @@ class PublisherOut(BaseModel):
 # --- books ------------------------------------------------------------------------
 
 
+# Field checks shared by the create and the patch model of a book.
 class _BookChecks:
     @field_validator("isbn", check_fields=False)
     @classmethod
-    def _isbn(cls, value: str) -> str:
-        return _isbn(value)
+    def _check_isbn(cls, value: str) -> str:
+        return normalize_isbn(value)
 
     @field_validator("author_ids", check_fields=False)
     @classmethod
-    def _authors(cls, value: list[int]) -> list[int]:
+    def _check_authors(cls, value: list[int]) -> list[int]:
         return _unique_authors(value)
 
     @field_validator("language", check_fields=False)
     @classmethod
-    def _language(cls, value: str) -> str:
+    def _check_language(cls, value: str) -> str:
         return _language(value)
 
     @field_validator("classification", check_fields=False)
     @classmethod
-    def _classification(cls, value: str) -> str:
+    def _check_classification(cls, value: str) -> str:
         return _classification(value)
+
+
+# Price range check shared by the create and the patch model of a copy.
+class _PriceCheck:
+    @field_validator("price", check_fields=False)
+    @classmethod
+    def _check_price(cls, value: Decimal) -> Decimal:
+        return _price(value)
 
 
 class BookCreateIn(_BookChecks, RequestModel):
@@ -165,7 +177,7 @@ class BookOut(BaseModel):
 # --- copies -----------------------------------------------------------------------
 
 
-class CopyCreateIn(RequestModel):
+class CopyCreateIn(_PriceCheck, RequestModel):
     barcode: str
     home_branch_id: StrictInt
     price: Money
@@ -177,34 +189,17 @@ class CopyCreateIn(RequestModel):
     def _barcode(cls, value: str) -> str:
         return check_barcode(value)
 
-    @field_validator("price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _price(value)
 
-
-class CopyPatchIn(RequestModel):
+class CopyPatchIn(_PriceCheck, RequestModel):
     """Any subset of the fields. Only ``shelf_location`` may be ``null``."""
 
     price: Money = None  # type: ignore[assignment]
     shelf_location: ShelfLocation | None = None
     home_branch_id: StrictInt = None  # type: ignore[assignment]
 
-    @field_validator("price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _price(value)
-
 
 class WithdrawIn(RequestModel):
     reason: Annotated[str, Field(min_length=5, max_length=500)]
-
-
-def check_barcode(value: str) -> str:
-    value = value.upper()
-    if not _BARCODE_RE.match(value):
-        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
-    return value
 
 
 class CopyOut(BaseModel):
@@ -246,5 +241,3 @@ def copy_out(copy: Copy) -> CopyOut:
         open_job_id=open_job_id(session, copy.id) if session is not None else None,
         missing_since=copy.missing_since.isoformat() if copy.missing_since is not None else None,
     )
-
-

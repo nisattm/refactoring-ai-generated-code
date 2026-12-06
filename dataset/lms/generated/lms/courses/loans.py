@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Container
-from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -14,11 +13,12 @@ from lms.auth.models import User
 from lms.branches.models import Branch
 from lms.catalog.models import Book, Copy
 from lms.catalog.status import set_status
-from lms.core.errors import Conflict, NotFound, reference_not_found
+from lms.core.errors import NotFound, reference_not_found
 from lms.core.money import format_amount
 from lms.core.timeutil import format_datetime
 from lms.courses import accrual
 from lms.courses.courses import is_enrolled
+from lms.courses.errors import business_error, loan_not_open, resource_not_found
 from lms.courses.models import Course, ReadingListItem, ReserveLoan
 from lms.courses.reserve import refresh_item_status
 from lms.courses.rules import (
@@ -33,30 +33,29 @@ from lms.equipment.rules import desk_open
 from lms.fines import service as fines
 from lms.loans.models import Loan
 from lms.members.models import Member
-from lms.staff.schedule import load_schedule
-
-
-def _error(code: str, message: str, **details: Any) -> Conflict:
-    return Conflict(message, code=code, details=details)
+from lms.staff.schedule import BranchSchedule, load_schedule
 
 
 def get_loan_or_404(db: Session, loan_id: int) -> ReserveLoan:
     loan = db.get(ReserveLoan, loan_id)
     if loan is None:
-        raise NotFound(f"Reserve loan {loan_id} does not exist", details={"resource": "reserve_loan", "id": loan_id})
+        raise resource_not_found("Reserve loan", "reserve_loan", loan_id)
     return loan
 
 
-def to_out(db: Session, loan: ReserveLoan, now: datetime.datetime) -> ReserveLoanOut:
-    title = (
-        db.scalar(
-            sa.select(Book.title)
-            .join(ReadingListItem, ReadingListItem.book_id == Book.id)
-            .where(ReadingListItem.id == loan.item_id)
-        )
-        or ""
+def loan_labels(db: Session, loan: ReserveLoan) -> tuple[str, str]:
+    """The book title of the loan's item and the code of its course (empty when missing)."""
+    title = db.scalar(
+        sa.select(Book.title)
+        .join(ReadingListItem, ReadingListItem.book_id == Book.id)
+        .where(ReadingListItem.id == loan.item_id)
     )
-    code = db.scalar(sa.select(Course.code).where(Course.id == loan.course_id)) or ""
+    code = db.scalar(sa.select(Course.code).where(Course.id == loan.course_id))
+    return title or "", code or ""
+
+
+def to_out(db: Session, loan: ReserveLoan, now: datetime.datetime) -> ReserveLoanOut:
+    title, code = loan_labels(db, loan)
     return ReserveLoanOut(
         id=loan.id,
         copy_id=loan.copy_id,
@@ -98,6 +97,61 @@ def _has_overdue_book_loan(db: Session, member_id: int, today: datetime.date) ->
     return db.scalar(stmt.limit(1)) is not None
 
 
+def _check_course_open_for_lending(
+    db: Session,
+    now: datetime.datetime,
+    holidays: Container[datetime.date],
+    course: Course,
+) -> BranchSchedule:
+    """The course is running and the reserve desk is open; returns the desk's schedule."""
+    if not course.is_running_on(now.date()):
+        raise business_error("COURSE_NOT_RUNNING", "The course is not running today", status=course.status)
+    schedule = load_schedule(db, course.branch_id)
+    if not desk_open(now, holidays, schedule):
+        raise business_error("RESERVE_DESK_CLOSED", "The reserve desk is closed", branch_id=course.branch_id)
+    return schedule
+
+
+def _check_member_may_borrow(
+    db: Session,
+    now: datetime.datetime,
+    holidays: Container[datetime.date],
+    member: Member,
+    course: Course,
+) -> None:
+    today = now.date()
+    if member.status == "passive":
+        raise business_error("MEMBER_PASSIVE", "The member is passive")
+    if today > member.valid_until:
+        raise business_error("MEMBERSHIP_EXPIRED", "The membership has expired")
+    if member.id != course.instructor_id and not is_enrolled(db, course.id, member.id):
+        raise business_error("NOT_ENROLLED", "The member is not enrolled in the course and does not teach it")
+    if _has_overdue_book_loan(db, member.id, today) or accrual.count_overdue(db, member.id, now) > 0:
+        raise business_error("MEMBER_HAS_OVERDUE", "The member has an overdue loan")
+    debt = fines.outstanding_fees(db, member.id) + fines.accrued_late_fees(db, member.id, now, holidays)
+    if debt >= DEBT_BLOCK:
+        raise business_error("MEMBER_BLOCKED_BY_DEBT", "The member's debt is too high", total_debt=format_amount(debt))
+
+
+def _check_within_loan_limits(db: Session, member: Member, item: ReadingListItem) -> None:
+    same_item = sa.select(ReserveLoan.id).where(
+        ReserveLoan.member_id == member.id, ReserveLoan.item_id == item.id, ReserveLoan.status == "open"
+    )
+    if db.scalar(same_item.limit(1)) is not None:
+        raise business_error("ALREADY_BORROWED", "The member already borrows a copy of this item", item_id=item.id)
+    limit = RESERVE_LOAN_LIMITS[member.membership_type]
+    if accrual.count_open(db, member.id) >= limit:
+        raise business_error("RESERVE_LOAN_LIMIT_REACHED", "The reserve loan limit is reached", limit=limit)
+
+
+def _check_copy_free(db: Session, copy: Copy) -> None:
+    current = db.scalar(sa.select(ReserveLoan).where(ReserveLoan.copy_id == copy.id, ReserveLoan.status == "open"))
+    if current is not None:
+        raise business_error(
+            "COPY_ON_RESERVE_LOAN", "The copy is on a reserve loan", due_at=format_datetime(current.due_at)
+        )
+
+
 def lend(
     db: Session,
     now: datetime.datetime,
@@ -114,40 +168,14 @@ def lend(
     copy = _find_copy(db, copy_id, barcode)
 
     if copy.status != "on_reserve":
-        raise _error("COPY_NOT_ON_RESERVE", f"The copy has status {copy.status}", status=copy.status)
+        raise business_error("COPY_NOT_ON_RESERVE", f"The copy has status {copy.status}", status=copy.status)
     course = db.get(Course, copy.reserve_course_id)
     item = db.get(ReadingListItem, copy.reserve_item_id)
     assert course is not None and item is not None
-    today = now.date()
-    if not course.is_running_on(today):
-        raise _error("COURSE_NOT_RUNNING", "The course is not running today", status=course.status)
-    schedule = load_schedule(db, course.branch_id)
-    if not desk_open(now, holidays, schedule):
-        raise _error("RESERVE_DESK_CLOSED", "The reserve desk is closed", branch_id=course.branch_id)
-    if member.status == "passive":
-        raise _error("MEMBER_PASSIVE", "The member is passive")
-    if today > member.valid_until:
-        raise _error("MEMBERSHIP_EXPIRED", "The membership has expired")
-    if member.id != course.instructor_id and not is_enrolled(db, course.id, member.id):
-        raise _error("NOT_ENROLLED", "The member is not enrolled in the course and does not teach it")
-    if _has_overdue_book_loan(db, member.id, today) or accrual.count_overdue(db, member.id, now) > 0:
-        raise _error("MEMBER_HAS_OVERDUE", "The member has an overdue loan")
-    debt = fines.outstanding_fees(db, member.id) + fines.accrued_late_fees(db, member.id, now, holidays)
-    if debt >= DEBT_BLOCK:
-        raise _error("MEMBER_BLOCKED_BY_DEBT", "The member's debt is too high", total_debt=format_amount(debt))
-    same_item = sa.select(ReserveLoan.id).where(
-        ReserveLoan.member_id == member.id, ReserveLoan.item_id == item.id, ReserveLoan.status == "open"
-    )
-    if db.scalar(same_item.limit(1)) is not None:
-        raise _error("ALREADY_BORROWED", "The member already borrows a copy of this item", item_id=item.id)
-    limit = RESERVE_LOAN_LIMITS[member.membership_type]
-    if accrual.count_open(db, member.id) >= limit:
-        raise _error("RESERVE_LOAN_LIMIT_REACHED", "The reserve loan limit is reached", limit=limit)
-    current = db.scalar(sa.select(ReserveLoan).where(ReserveLoan.copy_id == copy.id, ReserveLoan.status == "open"))
-    if current is not None:
-        raise _error(
-            "COPY_ON_RESERVE_LOAN", "The copy is on a reserve loan", due_at=_iso(current.due_at)
-        )
+    schedule = _check_course_open_for_lending(db, now, holidays, course)
+    _check_member_may_borrow(db, now, holidays, member, course)
+    _check_within_loan_limits(db, member, item)
+    _check_copy_free(db, copy)
 
     loan = ReserveLoan(
         copy_id=copy.id,
@@ -175,32 +203,16 @@ def lend(
             "copy_id": copy.id,
             "item_id": item.id,
             "course_id": course.id,
-            "due_at": _iso(loan.due_at),
+            "due_at": format_datetime(loan.due_at),
         },
     )
     return loan
 
 
-def _iso(value: datetime.datetime) -> str:
-    return format_datetime(value)
-
-
 # --- LIB-CRS-27 ---------------------------------------------------------------------------------
 
 
-def renew(
-    db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date], loan: ReserveLoan
-) -> ReserveLoan:
-    if loan.status != "open":
-        raise _error("RESERVE_LOAN_NOT_OPEN", "The reserve loan is not open", status=loan.status)
-    if loan.renewed:
-        raise _error("RENEWAL_LIMIT_REACHED", "The reserve loan was renewed already")
-    if accrual.is_overdue(loan, now):
-        raise _error("LOAN_OVERDUE", "The reserve loan is overdue", due_at=_iso(loan.due_at))
-    course = db.get(Course, loan.course_id)
-    assert course is not None
-    if not course.is_running_on(now.date()):
-        raise _error("COURSE_NOT_RUNNING", "The course is not running today", status=course.status)
+def _has_other_free_copy(db: Session, loan: ReserveLoan) -> bool:
     on_loan = sa.select(ReserveLoan.id).where(ReserveLoan.copy_id == Copy.id, ReserveLoan.status == "open")
     other = db.scalar(
         sa.select(Copy.id)
@@ -212,8 +224,24 @@ def renew(
         )
         .limit(1)
     )
-    if other is None:
-        raise _error("RESERVE_IN_DEMAND", "No other copy of the item is free", item_id=loan.item_id)
+    return other is not None
+
+
+def renew(
+    db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date], loan: ReserveLoan
+) -> ReserveLoan:
+    if loan.status != "open":
+        raise loan_not_open(loan)
+    if loan.renewed:
+        raise business_error("RENEWAL_LIMIT_REACHED", "The reserve loan was renewed already")
+    if accrual.is_overdue(loan, now):
+        raise business_error("LOAN_OVERDUE", "The reserve loan is overdue", due_at=format_datetime(loan.due_at))
+    course = db.get(Course, loan.course_id)
+    assert course is not None
+    if not course.is_running_on(now.date()):
+        raise business_error("COURSE_NOT_RUNNING", "The course is not running today", status=course.status)
+    if not _has_other_free_copy(db, loan):
+        raise business_error("RESERVE_IN_DEMAND", "No other copy of the item is free", item_id=loan.item_id)
     old_due = loan.due_at
     loan.due_at = due_at_for(now, loan.loan_period, load_schedule(db, course.branch_id), holidays)
     loan.renewed = True
@@ -224,7 +252,10 @@ def renew(
         actor_user_id=actor.id,
         entity_type="reserve_loan",
         entity_id=loan.id,
-        details={"member_id": loan.member_id, "due_at": {"old": _iso(old_due), "new": _iso(loan.due_at)}},
+        details={
+            "member_id": loan.member_id,
+            "due_at": {"old": format_datetime(old_due), "new": format_datetime(loan.due_at)},
+        },
     )
     return loan
 
@@ -242,6 +273,18 @@ def _late_fee(db: Session, now: datetime.datetime, actor: User, loan: ReserveLoa
         loan.fee_id = fee.id
 
 
+def _record_closing(db: Session, now: datetime.datetime, actor: User, event: str, loan: ReserveLoan) -> None:
+    record(
+        db,
+        at=now,
+        event=event,
+        actor_user_id=actor.id,
+        entity_type="reserve_loan",
+        entity_id=loan.id,
+        details={"member_id": loan.member_id, "copy_id": loan.copy_id, "late_minutes": loan.late_minutes},
+    )
+
+
 def return_loan(
     db: Session, now: datetime.datetime, actor: User, loan: ReserveLoan, branch_id: int
 ) -> ReserveLoan:
@@ -249,25 +292,17 @@ def return_loan(
     if branch is None:
         raise reference_not_found("branch_id", branch_id)
     if loan.status != "open":
-        raise _error("RESERVE_LOAN_NOT_OPEN", "The reserve loan is not open", status=loan.status)
+        raise loan_not_open(loan)
     course = db.get(Course, loan.course_id)
     assert course is not None
     if branch_id != course.branch_id:
-        raise _error(
+        raise business_error(
             "RESERVE_RETURN_WRONG_BRANCH", "The copy belongs to the reserve desk of another branch", branch_id=course.branch_id
         )
     loan.status = "returned"
     loan.returned_at = now
     loan.late_minutes = late_minutes_between(loan.due_at, now)
-    record(
-        db,
-        at=now,
-        event="reserve_loan_returned",
-        actor_user_id=actor.id,
-        entity_type="reserve_loan",
-        entity_id=loan.id,
-        details={"member_id": loan.member_id, "copy_id": loan.copy_id, "late_minutes": loan.late_minutes},
-    )
+    _record_closing(db, now, actor, "reserve_loan_returned", loan)
     _late_fee(db, now, actor, loan)
     return loan
 
@@ -277,7 +312,7 @@ def return_loan(
 
 def report_lost(db: Session, now: datetime.datetime, actor: User, loan: ReserveLoan) -> ReserveLoan:
     if loan.status != "open":
-        raise _error("RESERVE_LOAN_NOT_OPEN", "The reserve loan is not open", status=loan.status)
+        raise loan_not_open(loan)
     copy = db.get(Copy, loan.copy_id)
     assert copy is not None
     loan.status = "lost"
@@ -290,15 +325,7 @@ def report_lost(db: Session, now: datetime.datetime, actor: User, loan: ReserveL
     db.flush()
     if item is not None:
         refresh_item_status(db, item)
-    record(
-        db,
-        at=now,
-        event="reserve_loan_lost",
-        actor_user_id=actor.id,
-        entity_type="reserve_loan",
-        entity_id=loan.id,
-        details={"member_id": loan.member_id, "copy_id": loan.copy_id, "late_minutes": loan.late_minutes},
-    )
+    _record_closing(db, now, actor, "reserve_loan_lost", loan)
     _late_fee(db, now, actor, loan)
     fines.create_fee(
         db, now, actor, member_id=loan.member_id, loan_id=None, kind="reserve_lost", amount=copy.price,
