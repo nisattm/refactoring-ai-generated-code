@@ -9,56 +9,56 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.auth.models import User
+from lms.events import queries
 from lms.events.bans import apply_no_show_ban
 from lms.events.lifecycle import event_label, mark_cancelled
-from lms.events.models import Event, EventRegistration
+from lms.events.models import Event
 from lms.events.rules import REMINDER_WINDOW
 from lms.notifications.service import event_reminder_sent, notify_event
 
 
-def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int, int, int]:
-    """Returns ``(completed_events, no_shows, bans, reminders)``."""
-    ended = [
-        e
-        for e in db.scalars(
-            sa.select(Event)
-            .where(Event.status == "published", Event.date <= now.date())
-            .order_by(Event.date, Event.start_time, Event.id)
-        )
-        if e.end_at < now
-    ]
+def _ended_events(db: Session, now: datetime.datetime) -> list[Event]:
+    stmt = (
+        sa.select(Event)
+        .where(Event.status == "published", Event.date <= now.date())
+        .order_by(Event.date, Event.start_time, Event.id)
+    )
+    return [e for e in db.scalars(stmt) if e.end_at < now]
+
+
+def _complete_events(
+    db: Session, now: datetime.datetime, actor: User, ended: list[Event]
+) -> tuple[int, list[int]]:
+    """Complete the ended events: registered members become no-shows, waiting ones are cancelled.
+
+    Returns the number of no-shows and the ids of the members who got one (in order of first occurrence)."""
     no_shows = 0
     members: list[int] = []
     for event in ended:
         event.status = "completed"
-        registrations = db.scalars(
-            sa.select(EventRegistration)
-            .where(EventRegistration.event_id == event.id, EventRegistration.status.in_(("registered", "waitlisted")))
-            .order_by(EventRegistration.id)
-        ).all()
-        for reg in registrations:
-            if reg.status == "registered":
-                reg.status = "no_show"
-                no_shows += 1
-                if reg.member_id not in members:
-                    members.append(reg.member_id)
-                record(
-                    db,
-                    at=now,
-                    event="event_no_show",
-                    actor_user_id=actor.id,
-                    entity_type="event_registration",
-                    entity_id=reg.id,
-                    details={"event_id": event.id, "member_id": reg.member_id},
-                )
-            else:
+        for reg in queries.active_registrations(db, event.id):
+            if reg.status != "registered":
                 mark_cancelled(db, now, actor, reg, "event_cancelled")
-    db.flush()
+                continue
+            reg.status = "no_show"
+            no_shows += 1
+            if reg.member_id not in members:
+                members.append(reg.member_id)
+            record(
+                db,
+                at=now,
+                event="event_no_show",
+                actor_user_id=actor.id,
+                entity_type="event_registration",
+                entity_id=reg.id,
+                details={"event_id": event.id, "member_id": reg.member_id},
+            )
+    return no_shows, members
 
-    bans = sum(1 for member_id in members if apply_no_show_ban(db, now, actor, member_id) is not None)
 
-    reminders = 0
-    soon = db.scalars(
+def _send_reminders(db: Session, now: datetime.datetime) -> int:
+    """Remind the registered members of events starting within the reminder window; returns the number sent."""
+    stmt = (
         sa.select(Event)
         .where(
             Event.status == "published",
@@ -66,16 +66,12 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
             Event.date <= (now + REMINDER_WINDOW).date(),
         )
         .order_by(Event.date, Event.start_time, Event.id)
-    ).all()
-    for event in soon:
+    )
+    reminders = 0
+    for event in db.scalars(stmt).all():
         if not now < event.start_at <= now + REMINDER_WINDOW:
             continue
-        registrations = db.scalars(
-            sa.select(EventRegistration)
-            .where(EventRegistration.event_id == event.id, EventRegistration.status == "registered")
-            .order_by(EventRegistration.id)
-        ).all()
-        for reg in registrations:
+        for reg in queries.registered_registrations(db, event.id):
             if event_reminder_sent(db, reg.id):
                 continue
             notify_event(
@@ -88,6 +84,17 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
                 event_registration_id=reg.id,
             )
             reminders += 1
+    return reminders
+
+
+def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int, int, int]:
+    """Returns ``(completed_events, no_shows, bans, reminders)``."""
+    ended = _ended_events(db, now)
+    no_shows, members = _complete_events(db, now, actor, ended)
+    db.flush()
+
+    bans = sum(1 for member_id in members if apply_no_show_ban(db, now, actor, member_id) is not None)
+    reminders = _send_reminders(db, now)
 
     record(
         db,

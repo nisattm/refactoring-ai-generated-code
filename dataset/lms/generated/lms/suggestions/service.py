@@ -10,7 +10,7 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import changes, record
+from lms.audit.service import changes
 from lms.auth.models import User
 from lms.branches.models import Branch
 from lms.catalog.isbn import normalize_isbn
@@ -21,7 +21,8 @@ from lms.core.money import format_amount
 from lms.core.text import normalize
 from lms.core.timeutil import format_datetime
 from lms.members.models import Member
-from lms.suggestions import rules
+from lms.suggestions import rules, usage
+from lms.suggestions.journal import record_suggestion_event
 from lms.suggestions.models import OPEN_STATUSES, Suggestion, Support
 from lms.suggestions.schemas import SuggestionOut, SupporterOut
 
@@ -44,12 +45,14 @@ class Viewer:
 STAFF = Viewer()
 
 
+def suggestion_not_found(suggestion_id: int) -> NotFound:
+    return NotFound(f"Suggestion {suggestion_id} does not exist", details={"resource": "suggestion", "id": suggestion_id})
+
+
 def get_suggestion_or_404(db: Session, suggestion_id: int) -> Suggestion:
     suggestion = db.get(Suggestion, suggestion_id)
     if suggestion is None:
-        raise NotFound(
-            f"Suggestion {suggestion_id} does not exist", details={"resource": "suggestion", "id": suggestion_id}
-        )
+        raise suggestion_not_found(suggestion_id)
     return suggestion
 
 
@@ -95,53 +98,71 @@ def stats(db: Session, suggestions: list[Suggestion]) -> dict[int, tuple[int, in
     return {i: (score[i], count[i]) for i in ids}
 
 
-def to_outs(db: Session, suggestions: list[Suggestion], viewer: Viewer) -> list[SuggestionOut]:
-    figures = stats(db, suggestions)
-    supported: set[int] = set()
-    if not viewer.is_staff and suggestions:
-        supported = set(
-            db.scalars(
-                sa.select(Support.suggestion_id).where(
-                    Support.member_id == viewer.member_id, Support.suggestion_id.in_([s.id for s in suggestions])
-                )
+def _supported_ids(db: Session, suggestions: list[Suggestion], viewer: Viewer) -> set[int]:
+    """The ids among ``suggestions`` that the member behind ``viewer`` supports."""
+    if viewer.is_staff or not suggestions:
+        return set()
+    return set(
+        db.scalars(
+            sa.select(Support.suggestion_id).where(
+                Support.member_id == viewer.member_id, Support.suggestion_id.in_([s.id for s in suggestions])
             )
         )
+    )
+
+
+def _format_optional_datetime(value: datetime.datetime | None) -> str | None:
+    return format_datetime(value) if value is not None else None
+
+
+def _common_fields(suggestion: Suggestion, score: int, supporters: int) -> dict[str, Any]:
+    """The fields of ``SuggestionOut`` that every reader sees."""
+    return dict(
+        id=suggestion.id,
+        title=suggestion.title,
+        author_text=suggestion.author_text,
+        isbn=suggestion.isbn,
+        publication_year=suggestion.publication_year,
+        reason=suggestion.reason,
+        branch_id=suggestion.branch_id,
+        status=suggestion.status,
+        reject_reason=suggestion.reject_reason,
+        review_note=suggestion.review_note,
+        book_id=suggestion.book_id,
+        quantity=suggestion.quantity,
+        estimated_price=format_amount(suggestion.estimated_price) if suggestion.estimated_price is not None else None,
+        purchase_order_id=suggestion.purchase_order_id,
+        merged_into_id=suggestion.merged_into_id,
+        withdraw_reason=suggestion.withdraw_reason,
+        submitted_at=format_datetime(suggestion.submitted_at),
+        reviewed_at=_format_optional_datetime(suggestion.reviewed_at),
+        ordered_at=_format_optional_datetime(suggestion.ordered_at),
+        available_at=_format_optional_datetime(suggestion.available_at),
+        score=score,
+        supporters=supporters,
+    )
+
+
+def _viewer_fields(suggestion: Suggestion, viewer: Viewer, supported: set[int]) -> dict[str, Any]:
+    """The fields that depend on who reads; the ones a reader must not see stay unset."""
+    if viewer.is_staff:
+        return {"member_id": suggestion.member_id}
+    mine = suggestion.member_id == viewer.member_id
+    fields: dict[str, Any] = {}
+    if mine and not viewer.hide_member_id:
+        fields["member_id"] = suggestion.member_id
+    fields["mine"] = mine
+    fields["supported_by_me"] = suggestion.id in supported
+    return fields
+
+
+def to_outs(db: Session, suggestions: list[Suggestion], viewer: Viewer) -> list[SuggestionOut]:
+    figures = stats(db, suggestions)
+    supported = _supported_ids(db, suggestions, viewer)
     outs = []
     for s in suggestions:
         score, supporters = figures[s.id]
-        fields: dict[str, Any] = dict(
-            id=s.id,
-            title=s.title,
-            author_text=s.author_text,
-            isbn=s.isbn,
-            publication_year=s.publication_year,
-            reason=s.reason,
-            branch_id=s.branch_id,
-            status=s.status,
-            reject_reason=s.reject_reason,
-            review_note=s.review_note,
-            book_id=s.book_id,
-            quantity=s.quantity,
-            estimated_price=format_amount(s.estimated_price) if s.estimated_price is not None else None,
-            purchase_order_id=s.purchase_order_id,
-            merged_into_id=s.merged_into_id,
-            withdraw_reason=s.withdraw_reason,
-            submitted_at=format_datetime(s.submitted_at),
-            reviewed_at=format_datetime(s.reviewed_at) if s.reviewed_at is not None else None,
-            ordered_at=format_datetime(s.ordered_at) if s.ordered_at is not None else None,
-            available_at=format_datetime(s.available_at) if s.available_at is not None else None,
-            score=score,
-            supporters=supporters,
-        )
-        if viewer.is_staff:
-            fields["member_id"] = s.member_id
-        else:
-            mine = s.member_id == viewer.member_id
-            if mine and not viewer.hide_member_id:
-                fields["member_id"] = s.member_id
-            fields["mine"] = mine
-            fields["supported_by_me"] = s.id in supported
-        outs.append(SuggestionOut(**fields))
+        outs.append(SuggestionOut(**_common_fields(s, score, supporters), **_viewer_fields(s, viewer, supported)))
     return outs
 
 
@@ -265,7 +286,7 @@ def check_year(year: int | None, today: datetime.date) -> None:
         raise ValidationFailed.single("publication_year", f"publication_year must be between {rules.MIN_YEAR} and {today.year}")
 
 
-def _check_branch_active(branch: Branch) -> None:
+def check_branch_active(branch: Branch) -> None:
     if not branch.is_active:
         raise Conflict(
             f"Branch {branch.code} is inactive",
@@ -327,14 +348,9 @@ def suggest(
 ) -> Suggestion:
     """LIB-SUG-01, LIB-SUG-03."""
     check_may_take_part(member)
-    _check_branch_active(branch)
+    check_branch_active(branch)
     limit = rules.OPEN_LIMITS[member.membership_type]
-    open_count = db.scalar(
-        sa.select(sa.func.count())
-        .select_from(Suggestion)
-        .where(Suggestion.member_id == member.id, Suggestion.status.in_(OPEN_STATUSES))
-    )
-    if (open_count or 0) >= limit:
+    if usage.open_count(db, member.id) >= limit:
         raise Conflict(
             "The member has reached the limit of open suggestions",
             code="SUGGESTION_LIMIT_REACHED",
@@ -357,14 +373,13 @@ def suggest(
     )
     db.add(suggestion)
     db.flush()
-    record(
+    record_suggestion_event(
         db,
-        at=now,
-        event="suggestion_submitted",
-        actor_user_id=actor.id,
-        entity_type="suggestion",
-        entity_id=suggestion.id,
-        details={
+        now,
+        actor.id,
+        "suggestion_submitted",
+        suggestion.id,
+        {
             "member_id": member.id,
             "title": title,
             "author_text": author_text,
@@ -384,7 +399,7 @@ def update(
     if suggestion.status != "submitted":
         raise invalid_status(suggestion, "change")
     if "branch_id" in fields and fields["branch_id"] != suggestion.branch_id:
-        _check_branch_active(db.get(Branch, fields["branch_id"]))  # type: ignore[arg-type]
+        check_branch_active(db.get(Branch, fields["branch_id"]))  # type: ignore[arg-type]
     isbn = fields.get("isbn")
     if isbn is not None and isbn != suggestion.isbn:
         _check_isbn_free(db, isbn, suggestion.id)
@@ -392,15 +407,7 @@ def update(
     for name, value in fields.items():
         setattr(suggestion, name, value)
     if diff:
-        record(
-            db,
-            at=now,
-            event="suggestion_updated",
-            actor_user_id=actor.id,
-            entity_type="suggestion",
-            entity_id=suggestion.id,
-            details=diff,
-        )
+        record_suggestion_event(db, now, actor.id, "suggestion_updated", suggestion.id, diff)
     return suggestion
 
 
@@ -410,10 +417,8 @@ def withdraw(db: Session, now: datetime.datetime, actor: User, suggestion: Sugge
     if suggestion.status not in allowed:
         raise invalid_status(suggestion, "withdraw")
     if by_member:
-        supporters = db.scalar(
-            sa.select(sa.func.count()).select_from(Support).where(Support.suggestion_id == suggestion.id)
-        )
-        if (supporters or 0) >= rules.SUPPORTERS_TO_KEEP:
+        supporters = usage.supporter_count(db, suggestion.id)
+        if supporters >= rules.SUPPORTERS_TO_KEEP:
             raise Conflict(
                 "The suggestion has too many supporters to be withdrawn by the member",
                 code="SUGGESTION_HAS_SUPPORTERS",
@@ -422,14 +427,13 @@ def withdraw(db: Session, now: datetime.datetime, actor: User, suggestion: Sugge
     old = suggestion.status
     suggestion.status = "withdrawn"
     suggestion.withdraw_reason = "member_request"
-    record(
+    record_suggestion_event(
         db,
-        at=now,
-        event="suggestion_withdrawn",
-        actor_user_id=actor.id,
-        entity_type="suggestion",
-        entity_id=suggestion.id,
-        details={"status": {"old": old, "new": "withdrawn"}, "withdraw_reason": "member_request"},
+        now,
+        actor.id,
+        "suggestion_withdrawn",
+        suggestion.id,
+        {"status": {"old": old, "new": "withdrawn"}, "withdraw_reason": "member_request"},
     )
     return suggestion
 
@@ -451,13 +455,7 @@ def support(
     )
     if existing is not None:
         raise Conflict("The member already supports this suggestion", code="ALREADY_SUPPORTED")
-    supported = db.scalar(
-        sa.select(sa.func.count())
-        .select_from(Support)
-        .join(Suggestion, Suggestion.id == Support.suggestion_id)
-        .where(Support.member_id == member.id, Suggestion.status.in_(OPEN_STATUSES))
-    )
-    if (supported or 0) >= rules.SUPPORT_LIMIT:
+    if usage.supported_count(db, member.id) >= rules.SUPPORT_LIMIT:
         raise Conflict(
             "The member has reached the limit of supported suggestions",
             code="SUPPORT_LIMIT_REACHED",
@@ -468,14 +466,13 @@ def support(
     )
     db.add(row)
     db.flush()
-    record(
+    record_suggestion_event(
         db,
-        at=now,
-        event="suggestion_supported",
-        actor_user_id=actor.id,
-        entity_type="suggestion",
-        entity_id=suggestion.id,
-        details={"member_id": member.id, "reserve_on_arrival": reserve_on_arrival},
+        now,
+        actor.id,
+        "suggestion_supported",
+        suggestion.id,
+        {"member_id": member.id, "reserve_on_arrival": reserve_on_arrival},
     )
     return row
 
@@ -494,14 +491,8 @@ def remove_support(db: Session, now: datetime.datetime, actor: User, member: Mem
         raise invalid_status(suggestion, "stop supporting")
     db.delete(row)
     db.flush()
-    record(
-        db,
-        at=now,
-        event="suggestion_support_removed",
-        actor_user_id=actor.id,
-        entity_type="suggestion",
-        entity_id=suggestion.id,
-        details={"member_id": member.id},
+    record_suggestion_event(
+        db, now, actor.id, "suggestion_support_removed", suggestion.id, {"member_id": member.id}
     )
 
 

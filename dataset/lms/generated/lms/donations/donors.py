@@ -16,7 +16,7 @@ from lms.core.text import normalize
 from lms.core.timeutil import format_datetime
 from lms.donations import usage
 from lms.donations.models import Donation, Donor, Receiving
-from lms.donations.rules import LEVEL_RANK, level_of
+from lms.donations.rules import LEVEL_RANK, Level, level_of
 from lms.donations.schemas import DonorOut, HistoryOut, WallDonorOut, WallOut, YearOut
 from lms.members.models import Member
 
@@ -49,14 +49,28 @@ def to_out(db: Session, now: datetime.datetime, donor: Donor) -> DonorOut:
     return donor_out(donor, usage.donor_year_value(db, donor.id, now.year))
 
 
-def _check_email_free(db: Session, email: str | None, *, own_id: int | None = None) -> None:
-    if email is None:
-        return
+def _email_taken(db: Session, email: str, *, own_id: int | None = None) -> bool:
     stmt = sa.select(Donor.id).where(Donor.email_key == normalize(email))
     if own_id is not None:
         stmt = stmt.where(Donor.id != own_id)
-    if db.scalar(stmt) is not None:
+    return db.scalar(stmt) is not None
+
+
+def _check_email_free(db: Session, email: str | None, *, own_id: int | None = None) -> None:
+    if email is not None and _email_taken(db, email, own_id=own_id):
         raise Conflict("A donor with this e-mail address already exists", details={"field": "email"})
+
+
+def _record_created(db: Session, now: datetime.datetime, actor: User, donor: Donor) -> None:
+    record(
+        db,
+        at=now,
+        event="donor_created",
+        actor_user_id=actor.id,
+        entity_type="donor",
+        entity_id=donor.id,
+        details={"kind": donor.kind, "name": donor.name, "member_id": donor.member_id, "anonymous": donor.anonymous},
+    )
 
 
 def _snapshot(donor: Donor) -> dict[str, Any]:
@@ -118,15 +132,7 @@ def create_donor(db: Session, now: datetime.datetime, actor: User, data: dict[st
         member_id=member_id,
         anonymous=data.get("anonymous", False),
     )
-    record(
-        db,
-        at=now,
-        event="donor_created",
-        actor_user_id=actor.id,
-        entity_type="donor",
-        entity_id=donor.id,
-        details={"kind": donor.kind, "name": donor.name, "member_id": member_id, "anonymous": donor.anonymous},
-    )
+    _record_created(db, now, actor, donor)
     return donor
 
 
@@ -135,28 +141,17 @@ def member_donor(db: Session, now: datetime.datetime, actor: User, member: Membe
     donor = usage.donor_of_member(db, member.id)
     if donor is not None:
         return donor
-    email = member.email
-    if db.scalar(sa.select(Donor.id).where(Donor.email_key == normalize(email))) is not None:
-        email = None
     donor = new_donor(
         db,
         now,
         kind="person",
         name=member.full_name,
-        email=email,
+        email=None if _email_taken(db, member.email) else member.email,
         phone=None,
         member_id=member.id,
         anonymous=False,
     )
-    record(
-        db,
-        at=now,
-        event="donor_created",
-        actor_user_id=actor.id,
-        entity_type="donor",
-        entity_id=donor.id,
-        details={"kind": "person", "name": donor.name, "member_id": member.id, "anonymous": False},
-    )
+    _record_created(db, now, actor, donor)
     return donor
 
 
@@ -295,7 +290,7 @@ def history(db: Session, donor: Donor) -> HistoryOut:
 def wall(db: Session, year: int) -> WallOut:
     """LIB-DON-34, LIB-DON-40."""
     values = usage.year_values(db, year)
-    shown: list[tuple[int, str, int, WallDonorOut]] = []
+    shown: list[tuple[Donor, Level]] = []
     anonymous = 0
     donors = db.scalars(sa.select(Donor).where(Donor.id.in_(list(values)), Donor.merged_into_id.is_(None)))
     for donor in donors:
@@ -305,6 +300,10 @@ def wall(db: Session, year: int) -> WallOut:
         if donor.anonymous:
             anonymous += 1
         else:
-            shown.append((-LEVEL_RANK[level], donor.name_key, donor.id, WallDonorOut(name=donor.name, level=level)))
-    shown.sort(key=lambda row: row[:3])
-    return WallOut(year=year, donors=[row[3] for row in shown], anonymous_count=anonymous)
+            shown.append((donor, level))
+    shown.sort(key=lambda row: (-LEVEL_RANK[row[1]], row[0].name_key, row[0].id))
+    return WallOut(
+        year=year,
+        donors=[WallDonorOut(name=donor.name, level=level) for donor, level in shown],
+        anonymous_count=anonymous,
+    )

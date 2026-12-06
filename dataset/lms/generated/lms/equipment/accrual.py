@@ -16,10 +16,15 @@ from lms.equipment.models import EquipmentItem, EquipmentLoan
 from lms.equipment.rules import GRACE, late_fee_amount, late_hours_between
 
 
+def overdue_clause(now: datetime.datetime) -> sa.ColumnElement[bool]:
+    """SQL condition: the loan is open and past its due time plus the grace period (LIB-EQ-16)."""
+    return sa.and_(EquipmentLoan.status == "open", EquipmentLoan.due_at < now - GRACE)
+
+
 def overdue_open_loans(db: Session, member_id: int, now: datetime.datetime) -> list[EquipmentLoan]:
     stmt = (
         sa.select(EquipmentLoan)
-        .where(EquipmentLoan.member_id == member_id, EquipmentLoan.status == "open", EquipmentLoan.due_at < now - GRACE)
+        .where(EquipmentLoan.member_id == member_id, overdue_clause(now))
         .order_by(EquipmentLoan.id)
     )
     return list(db.scalars(stmt))
@@ -41,6 +46,6 @@ def accrued_equipment_late_fees(db: Session, member_id: int, now: datetime.datet
 
 def count_overdue(db: Session, member_id: int, now: datetime.datetime) -> int:
     stmt = sa.select(sa.func.count()).select_from(EquipmentLoan).where(
-        EquipmentLoan.member_id == member_id, EquipmentLoan.status == "open", EquipmentLoan.due_at < now - GRACE
+        EquipmentLoan.member_id == member_id, overdue_clause(now)
     )
     return db.scalar(stmt) or 0

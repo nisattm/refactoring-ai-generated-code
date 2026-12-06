@@ -13,6 +13,7 @@ from lms.audit.service import changes, record
 from lms.auth.models import User
 from lms.branches.models import Branch
 from lms.catalog.models import Book
+from lms.catalog.release import release_copy
 from lms.catalog.service import add_copy
 from lms.core.errors import Conflict, NotFound, reference_not_found
 from lms.core.money import format_amount
@@ -24,7 +25,51 @@ from lms.purchasing.models import PurchaseOrder, PurchaseOrderLine, Supplier
 from lms.purchasing.schemas import LineIn, OrderOut, ReceiveLineIn, order_out
 from lms.suggestions import arrival as suggestion_arrival
 from lms.suggestions import usage as suggestion_usage
-from lms.catalog.release import release_copy
+
+# Order statuses (stored in ``PurchaseOrder.status``).
+DRAFT = "draft"
+ORDERED = "ordered"
+PARTIALLY_RECEIVED = "partially_received"
+RECEIVED = "received"
+CANCELLED = "cancelled"
+
+_RECEIVABLE = (ORDERED, PARTIALLY_RECEIVED)
+_CANCELLABLE = (DRAFT, ORDERED)
+
+# --- audit ----------------------------------------------------------------------
+
+
+def _audit(
+    db: Session,
+    now: datetime.datetime,
+    actor: User,
+    event: str,
+    entity_type: str,
+    entity_id: int,
+    details: dict[str, Any],
+) -> None:
+    record(
+        db,
+        at=now,
+        event=event,
+        actor_user_id=actor.id,
+        entity_type=entity_type,
+        entity_id=entity_id,
+        details=details,
+    )
+
+
+def _audit_supplier(
+    db: Session, now: datetime.datetime, actor: User, event: str, supplier: Supplier, details: dict[str, Any]
+) -> None:
+    _audit(db, now, actor, event, "supplier", supplier.id, details)
+
+
+def _audit_order(
+    db: Session, now: datetime.datetime, actor: User, event: str, order: PurchaseOrder, details: dict[str, Any]
+) -> None:
+    _audit(db, now, actor, event, "purchase_order", order.id, details)
+
 
 # --- suppliers ------------------------------------------------------------------
 
@@ -44,6 +89,13 @@ def _check_unique_name(db: Session, name: str, *, own_id: int | None = None) -> 
         raise Conflict("A supplier with this name already exists", details={"field": "name"})
 
 
+def _check_no_open_jobs(db: Session, supplier: Supplier) -> None:
+    """LIB-PRE-32: a supplier with open repair jobs cannot be deactivated."""
+    job_ids = open_job_ids_of_supplier(db, supplier.id)
+    if job_ids:
+        raise Conflict("The supplier has open repair jobs", code="SUPPLIER_HAS_JOBS", details={"job_ids": job_ids})
+
+
 def create_supplier(
     db: Session, now: datetime.datetime, actor: User, *, name: str, email: str | None, phone: str | None
 ) -> Supplier:
@@ -52,15 +104,7 @@ def create_supplier(
     supplier = Supplier(name=name, name_key=normalize(name), email=email, phone=phone, is_active=True)
     db.add(supplier)
     db.flush()
-    record(
-        db,
-        at=now,
-        event="supplier_created",
-        actor_user_id=actor.id,
-        entity_type="supplier",
-        entity_id=supplier.id,
-        details={"name": name, "email": email, "phone": phone},
-    )
+    _audit_supplier(db, now, actor, "supplier_created", supplier, {"name": name, "email": email, "phone": phone})
     return supplier
 
 
@@ -68,12 +112,8 @@ def update_supplier(
     db: Session, now: datetime.datetime, actor: User, supplier: Supplier, fields: dict[str, Any]
 ) -> Supplier:
     """LIB-PUR-01. ``fields`` holds only the fields present in the request."""
-    if fields.get("is_active") is False:  # LIB-PRE-32
-        job_ids = open_job_ids_of_supplier(db, supplier.id)
-        if job_ids:
-            raise Conflict(
-                "The supplier has open repair jobs", code="SUPPLIER_HAS_JOBS", details={"job_ids": job_ids}
-            )
+    if fields.get("is_active") is False:
+        _check_no_open_jobs(db, supplier)
     if "name" in fields:
         _check_unique_name(db, fields["name"], own_id=supplier.id)
     diff = changes({name: getattr(supplier, name) for name in fields}, fields)
@@ -82,15 +122,7 @@ def update_supplier(
     if "name" in fields:
         supplier.name_key = normalize(supplier.name)
     if diff:
-        record(
-            db,
-            at=now,
-            event="supplier_updated",
-            actor_user_id=actor.id,
-            entity_type="supplier",
-            entity_id=supplier.id,
-            details=diff,
-        )
+        _audit_supplier(db, now, actor, "supplier_updated", supplier, diff)
     return supplier
 
 
@@ -129,12 +161,27 @@ def order_response(db: Session, order: PurchaseOrder) -> OrderOut:
     return order_out(order, order_lines(db, order.id), suggestion_usage.order_suggestion_ids(db, order.id))
 
 
-def _invalid_status(order: PurchaseOrder, action: str) -> Conflict:
-    return Conflict(
-        f"Purchase order {order.id} has status {order.status}: {action} is not allowed",
-        code="INVALID_ORDER_STATUS",
-        details={"id": order.id, "status": order.status},
-    )
+def _require_status(order: PurchaseOrder, allowed: tuple[str, ...], action: str) -> None:
+    if order.status not in allowed:
+        raise Conflict(
+            f"Purchase order {order.id} has status {order.status}: {action} is not allowed",
+            code="INVALID_ORDER_STATUS",
+            details={"id": order.id, "status": order.status},
+        )
+
+
+def _require_supplier(db: Session, supplier_id: int) -> Supplier:
+    supplier = db.get(Supplier, supplier_id)
+    if supplier is None:
+        raise reference_not_found("supplier_id", supplier_id)
+    return supplier
+
+
+def _require_branch(db: Session, branch_id: int) -> Branch:
+    branch = db.get(Branch, branch_id)
+    if branch is None:
+        raise reference_not_found("branch_id", branch_id)
+    return branch
 
 
 def _require_books(db: Session, lines: list[LineIn]) -> None:
@@ -187,80 +234,63 @@ def create_order(
     lines: list[LineIn],
 ) -> PurchaseOrder:
     """LIB-PUR-02."""
-    supplier = db.get(Supplier, supplier_id)
-    if supplier is None:
-        raise reference_not_found("supplier_id", supplier_id)
-    branch = db.get(Branch, branch_id)
-    if branch is None:
-        raise reference_not_found("branch_id", branch_id)
+    supplier = _require_supplier(db, supplier_id)
+    branch = _require_branch(db, branch_id)
     _require_books(db, lines)
     _check_branch_active(branch, "branch_id")  # LIB-BR-04: before all other 409 checks
     _check_supplier_active(supplier)
 
-    order = PurchaseOrder(
-        supplier_id=supplier_id, branch_id=branch_id, status="draft", created_by=actor.id, created_at=now
-    )
+    order = PurchaseOrder(supplier_id=supplier_id, branch_id=branch_id, status=DRAFT, created_by=actor.id, created_at=now)
     db.add(order)
     db.flush()
     _add_lines(db, order, lines)
-    record(
+    _audit_order(
         db,
-        at=now,
-        event="purchase_order_created",
-        actor_user_id=actor.id,
-        entity_type="purchase_order",
-        entity_id=order.id,
-        details={"supplier_id": supplier_id, "branch_id": branch_id, "lines": _lines_details(lines)},
+        now,
+        actor,
+        "purchase_order_created",
+        order,
+        {"supplier_id": supplier_id, "branch_id": branch_id, "lines": _lines_details(lines)},
     )
     return order
+
+
+def _replace_lines(db: Session, order: PurchaseOrder, new_lines: list[LineIn]) -> dict[str, Any] | None:
+    """Replace the lines of ``order``; return the audit entry for ``lines`` or ``None`` if nothing changed."""
+    old = _lines_details(order_lines(db, order.id))
+    new = _lines_details(new_lines)
+    db.execute(sa.delete(PurchaseOrderLine).where(PurchaseOrderLine.order_id == order.id))
+    db.flush()
+    _add_lines(db, order, new_lines)
+    suggestion_usage.on_order_lines_replaced(db, order.id, {ln.book_id for ln in new_lines})  # LIB-SUG-29
+    return {"old": old, "new": new} if old != new else None
 
 
 def update_order(
     db: Session, now: datetime.datetime, actor: User, order: PurchaseOrder, fields: dict[str, Any]
 ) -> PurchaseOrder:
     """LIB-PUR-03. ``fields`` holds only the fields present in the request."""
-    supplier = branch = None
-    if "supplier_id" in fields:
-        supplier = db.get(Supplier, fields["supplier_id"])
-        if supplier is None:
-            raise reference_not_found("supplier_id", fields["supplier_id"])
-    if "branch_id" in fields:
-        branch = db.get(Branch, fields["branch_id"])
-        if branch is None:
-            raise reference_not_found("branch_id", fields["branch_id"])
+    supplier = _require_supplier(db, fields["supplier_id"]) if "supplier_id" in fields else None
+    branch = _require_branch(db, fields["branch_id"]) if "branch_id" in fields else None
     if "lines" in fields:
         _require_books(db, fields["lines"])
     if branch is not None:
         _check_branch_active(branch, "branch_id")  # LIB-BR-04: before all other 409 checks
-    if order.status != "draft":
-        raise _invalid_status(order, "editing")
+    _require_status(order, (DRAFT,), "editing")
     if supplier is not None:
         _check_supplier_active(supplier)
 
-    diff: dict[str, dict[str, Any]] = {}
+    diff: dict[str, Any] = {}
     for name in ("supplier_id", "branch_id"):
         if name in fields:
             diff.update(changes({name: getattr(order, name)}, {name: fields[name]}))
             setattr(order, name, fields[name])
     if "lines" in fields:
-        old = _lines_details(order_lines(db, order.id))
-        new = _lines_details(fields["lines"])
-        if old != new:
-            diff["lines"] = {"old": old, "new": new}
-        db.execute(sa.delete(PurchaseOrderLine).where(PurchaseOrderLine.order_id == order.id))
-        db.flush()
-        _add_lines(db, order, fields["lines"])
-        suggestion_usage.on_order_lines_replaced(db, order.id, {ln.book_id for ln in fields["lines"]})  # LIB-SUG-29
+        lines_diff = _replace_lines(db, order, fields["lines"])
+        if lines_diff is not None:
+            diff["lines"] = lines_diff
     if diff:
-        record(
-            db,
-            at=now,
-            event="purchase_order_updated",
-            actor_user_id=actor.id,
-            entity_type="purchase_order",
-            entity_id=order.id,
-            details=diff,
-        )
+        _audit_order(db, now, actor, "purchase_order_updated", order, diff)
     return order
 
 
@@ -269,8 +299,7 @@ def update_order(
 
 def submit_order(db: Session, now: datetime.datetime, actor: User, order: PurchaseOrder) -> PurchaseOrder:
     """LIB-PUR-04."""
-    if order.status != "draft":
-        raise _invalid_status(order, "submit")
+    _require_status(order, (DRAFT,), "submit")
     lines = order_lines(db, order.id)
     if not lines:
         raise Conflict("The purchase order has no lines", code="ORDER_EMPTY", details={"id": order.id})
@@ -281,24 +310,22 @@ def submit_order(db: Session, now: datetime.datetime, actor: User, order: Purcha
             code="DONATION_PENDING",
             details={"book_ids": pending},
         )
-    order.status = "ordered"
+    order.status = ORDERED
     order.ordered_on = now.date()
-    record(
+    _audit_order(
         db,
-        at=now,
-        event="purchase_order_submitted",
-        actor_user_id=actor.id,
-        entity_type="purchase_order",
-        entity_id=order.id,
-        details={"ordered_on": order.ordered_on.isoformat(), "lines": len(lines)},
+        now,
+        actor,
+        "purchase_order_submitted",
+        order,
+        {"ordered_on": order.ordered_on.isoformat(), "lines": len(lines)},
     )
     return order
 
 
 def cancel_order(db: Session, now: datetime.datetime, actor: User, order: PurchaseOrder) -> PurchaseOrder:
     """LIB-PUR-05."""
-    if order.status not in ("draft", "ordered"):
-        raise _invalid_status(order, "cancel")
+    _require_status(order, _CANCELLABLE, "cancel")
     if db.scalar(sa.select(DigitalLicense.id).where(DigitalLicense.order_id == order.id).limit(1)) is not None:
         raise Conflict(  # LIB-DIG-06
             f"Purchase order {order.id} is referenced by a digital license",
@@ -306,18 +333,89 @@ def cancel_order(db: Session, now: datetime.datetime, actor: User, order: Purcha
             details={"id": order.id},
         )
     old = order.status
-    order.status = "cancelled"
+    order.status = CANCELLED
     suggestion_usage.on_order_cancelled(db, order.id)  # LIB-SUG-29
-    record(
-        db,
-        at=now,
-        event="purchase_order_cancelled",
-        actor_user_id=actor.id,
-        entity_type="purchase_order",
-        entity_id=order.id,
-        details={"status": {"old": old, "new": "cancelled"}},
-    )
+    _audit_order(db, now, actor, "purchase_order_cancelled", order, {"status": {"old": old, "new": CANCELLED}})
     return order
+
+
+# --- orders: receiving ------------------------------------------------------------
+
+
+def _require_order_lines(
+    order_lines_by_id: dict[int, PurchaseOrderLine], request_lines: list[ReceiveLineIn]
+) -> None:
+    for index, received in enumerate(request_lines):
+        if received.line_id not in order_lines_by_id:
+            raise NotFound(
+                f"line_id {received.line_id} is not a line of this order",
+                details={"field": f"lines[{index}].line_id", "id": received.line_id},
+            )
+
+
+def _check_quantities(order_lines_by_id: dict[int, PurchaseOrderLine], request_lines: list[ReceiveLineIn]) -> None:
+    for received in request_lines:
+        line = order_lines_by_id[received.line_id]
+        if line.received_quantity + len(received.barcodes) > line.quantity:
+            raise Conflict(
+                f"Line {line.id} would receive more than the ordered quantity",
+                code="RECEIVE_EXCEEDS_ORDERED",
+                details={
+                    "line_id": line.id,
+                    "quantity": line.quantity,
+                    "received_quantity": line.received_quantity,
+                    "requested": len(received.barcodes),
+                },
+            )
+
+
+def _check_barcodes_distinct(request_lines: list[ReceiveLineIn]) -> None:
+    seen: set[str] = set()
+    for received in request_lines:
+        for barcode in received.barcodes:
+            if barcode in seen:
+                raise Conflict("The barcode is repeated in the request", details={"field": "barcodes", "value": barcode})
+            seen.add(barcode)
+
+
+def _receive_line(
+    db: Session,
+    now: datetime.datetime,
+    actor: User,
+    holidays: Container[datetime.date],
+    order: PurchaseOrder,
+    line: PurchaseOrderLine,
+    barcodes: list[str],
+) -> list[dict[str, Any]]:
+    """Create one copy per barcode for ``line``; return their audit entries."""
+    book = db.get(Book, line.book_id)
+    assert book is not None
+    # LIB-SUG-30: the suggestions of the order become available before the new copies are released.
+    arriving = suggestion_usage.has_ordered(db, order.id, line.book_id)
+    copies = [
+        add_copy(
+            db,
+            now,
+            actor,
+            book,
+            barcode=barcode,
+            home_branch_id=order.branch_id,
+            price=line.unit_price,
+            acquired_on=now.date(),
+            shelf_location=None,
+            holidays=holidays,
+            release=not arriving,
+        )
+        for barcode in barcodes
+    ]
+    if arriving:
+        suggestion_arrival.make_available(db, now, actor, holidays, order.id, line.book_id, [c.id for c in copies])
+        for copy in copies:
+            release_copy(db, copy, now, holidays, actor.id)
+    line.received_quantity += len(barcodes)
+    return [
+        {"line_id": line.id, "copy_id": copy.id, "barcode": barcode} for copy, barcode in zip(copies, barcodes, strict=True)
+    ]
 
 
 def receive_order(
@@ -330,81 +428,27 @@ def receive_order(
 ) -> PurchaseOrder:
     """LIB-PUR-06 to LIB-PUR-08."""
     lines = {line.id: line for line in order_lines(db, order.id)}
-    for index, received in enumerate(request_lines):
-        if received.line_id not in lines:
-            raise NotFound(
-                f"line_id {received.line_id} is not a line of this order",
-                details={"field": f"lines[{index}].line_id", "id": received.line_id},
-            )
-    branch = db.get(Branch, order.branch_id)
-    assert branch is not None
+    _require_order_lines(lines, request_lines)
+    branch = _require_branch(db, order.branch_id)
     _check_branch_active(branch, "branch_id")  # LIB-BR-04: before all other 409 checks
-    if order.status not in ("ordered", "partially_received"):
-        raise _invalid_status(order, "receive")
+    _require_status(order, _RECEIVABLE, "receive")
+    _check_quantities(lines, request_lines)
+    _check_barcodes_distinct(request_lines)
 
-    for received in request_lines:
-        line = lines[received.line_id]
-        if line.received_quantity + len(received.barcodes) > line.quantity:
-            raise Conflict(
-                f"Line {line.id} would receive more than the ordered quantity",
-                code="RECEIVE_EXCEEDS_ORDERED",
-                details={
-                    "line_id": line.id,
-                    "quantity": line.quantity,
-                    "received_quantity": line.received_quantity,
-                    "requested": len(received.barcodes),
-                },
-            )
-    seen: set[str] = set()
-    for received in request_lines:
-        for barcode in received.barcodes:
-            if barcode in seen:
-                raise Conflict("The barcode is repeated in the request", details={"field": "barcodes", "value": barcode})
-            seen.add(barcode)
-
-    today = now.date()
     new_copies: list[dict[str, Any]] = []
     for received in request_lines:
-        line = lines[received.line_id]
-        book = db.get(Book, line.book_id)
-        assert book is not None
-        # LIB-SUG-30: the suggestions of the order become available before the new copies are released.
-        arriving = suggestion_usage.has_ordered(db, order.id, line.book_id)
-        line_copies = []
-        for barcode in received.barcodes:
-            copy = add_copy(
-                db,
-                now,
-                actor,
-                book,
-                barcode=barcode,
-                home_branch_id=order.branch_id,
-                price=line.unit_price,
-                acquired_on=today,
-                shelf_location=None,
-                holidays=holidays,
-                release=not arriving,
-            )
-            line_copies.append(copy)
-            new_copies.append({"line_id": line.id, "copy_id": copy.id, "barcode": barcode})
-        if arriving:
-            suggestion_arrival.make_available(
-                db, now, actor, holidays, order.id, line.book_id, [c.id for c in line_copies]
-            )
-            for copy in line_copies:
-                release_copy(db, copy, now, holidays, actor.id)
-        line.received_quantity += len(received.barcodes)
+        new_copies += _receive_line(db, now, actor, holidays, order, lines[received.line_id], received.barcodes)
 
     old = order.status
-    order.status = "received" if all(ln.received_quantity == ln.quantity for ln in lines.values()) else "partially_received"
-    record(
+    fully_received = all(ln.received_quantity == ln.quantity for ln in lines.values())
+    order.status = RECEIVED if fully_received else PARTIALLY_RECEIVED
+    _audit_order(
         db,
-        at=now,
-        event="purchase_order_received",
-        actor_user_id=actor.id,
-        entity_type="purchase_order",
-        entity_id=order.id,
-        details={"copies": new_copies, "status": {"old": old, "new": order.status}},
+        now,
+        actor,
+        "purchase_order_received",
+        order,
+        {"copies": new_copies, "status": {"old": old, "new": order.status}},
     )
     return order
 

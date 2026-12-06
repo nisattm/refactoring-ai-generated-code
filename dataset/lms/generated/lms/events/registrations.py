@@ -4,16 +4,16 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Container
-from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.auth.models import User
-from lms.core.errors import Conflict, NotFound
+from lms.core.errors import NotFound
 from lms.core.money import format_amount
 from lms.events import queries
+from lms.events.errors import rule_violation as _error
 from lms.events.lifecycle import issue_fee, mark_cancelled, promote_waiting, waive_fee
 from lms.events.models import Event, EventRegistration
 from lms.events.rules import (
@@ -25,13 +25,9 @@ from lms.events.rules import (
     WAIVE_TIMELY,
 )
 from lms.events.schemas import RegistrationOut, registration_out
-from lms.programs import entries as program_entries
 from lms.fines import service as fines
 from lms.members.models import Member
-
-
-def _error(code: str, message: str, **details: Any) -> Conflict:
-    return Conflict(message, code=code, details=details)
+from lms.programs import entries as program_entries
 
 
 def get_registration_or_404(db: Session, registration_id: int) -> EventRegistration:
@@ -81,29 +77,8 @@ def _check_member(
         raise _error("MEMBER_BLOCKED_BY_DEBT", "The member's debt blocks registrations", total_debt=format_amount(debt))
 
 
-def register(
-    db: Session,
-    now: datetime.datetime,
-    holidays: Container[datetime.date],
-    actor: User,
-    event: Event,
-    member: Member,
-) -> EventRegistration:
-    """LIB-EVT-19 to LIB-EVT-21."""
-    if event.status != "published":
-        raise _error("EVENT_NOT_OPEN", "The event is not open for registration", status=event.status)
-    if now >= event.start_at - REGISTRATION_CLOSES_BEFORE:
-        raise _error("REGISTRATION_CLOSED", "Registration closes 1 hour before the start")
-    _check_member(db, now, holidays, event, member)
-
-    if db.scalar(
-        sa.select(EventRegistration.id).where(
-            EventRegistration.event_id == event.id,
-            EventRegistration.member_id == member.id,
-            EventRegistration.status.in_(("registered", "waitlisted")),
-        )
-    ):
-        raise _error("ALREADY_REGISTERED", "The member is already registered for this event")
+def _check_member_schedule(db: Session, now: datetime.datetime, event: Event, member: Member) -> None:
+    """The member's other registrations must not overlap the event and must stay within the limit."""
     upcoming = queries.active_upcoming_registrations(db, member.id, now)
     clashing = sorted(
         e.id
@@ -118,11 +93,36 @@ def register(
     limit = EVENT_RULES[member.membership_type].limit
     if len(upcoming) >= limit:
         raise _error("EVENT_REGISTRATION_LIMIT_REACHED", "The registration limit is reached", limit=limit)
+
+
+def _check_places(db: Session, event: Event) -> bool:
+    """Whether the event is full (the registration goes to the waiting list); raises if the waiting list is full."""
     registered = queries.count_with_status(db, event.id, "registered")
     waitlisted = queries.count_with_status(db, event.id, "waitlisted")
     full = registered >= event.capacity
     if full and waitlisted >= event.capacity:
         raise _error("WAITLIST_FULL", "The waiting list is full")
+    return full
+
+
+def register(
+    db: Session,
+    now: datetime.datetime,
+    holidays: Container[datetime.date],
+    actor: User,
+    event: Event,
+    member: Member,
+) -> EventRegistration:
+    """LIB-EVT-19 to LIB-EVT-21."""
+    if event.status != "published":
+        raise _error("EVENT_NOT_OPEN", "The event is not open for registration", status=event.status)
+    if now >= event.start_at - REGISTRATION_CLOSES_BEFORE:
+        raise _error("REGISTRATION_CLOSED", "Registration closes 1 hour before the start")
+    _check_member(db, now, holidays, event, member)
+    if queries.has_active_registration(db, event.id, member.id):
+        raise _error("ALREADY_REGISTERED", "The member is already registered for this event")
+    _check_member_schedule(db, now, event, member)
+    full = _check_places(db, event)
 
     reg = EventRegistration(
         event_id=event.id,
