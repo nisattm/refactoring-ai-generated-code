@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+import datetime
+from typing import Annotated
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Path, Query, Request
-from pydantic import BaseModel
 
-from lms.auth.deps import AdminOnly, CurrentPrincipal, Principal, StaffOnly
-from lms.core.clock import local_now
+from lms.api import _common
+from lms.auth.deps import AdminOnly, CurrentPrincipal, StaffOnly
 from lms.core.db import SessionDep
-from lms.core.errors import Forbidden, ValidationFailed, reference_not_found
-from lms.core.pagination import Page, PageDep, paginate, paginate_sequence
-from lms.core.text import normalize
+from lms.core.pagination import Page, PageDep, paginate
 from lms.ill import outgoing as outgoing_service
 from lms.ill import partners
 from lms.ill import requests as request_service
@@ -47,20 +45,12 @@ RequestId = Annotated[int, Path(ge=1)]
 OutgoingId = Annotated[int, Path(ge=1)]
 MemberId = Annotated[int, Path(ge=1)]
 
-
-def _fields_of(body: BaseModel) -> dict[str, Any]:
-    """The parsed values of a request body (``model_dump`` would serialize amounts to strings)."""
-    return {name: getattr(body, name) for name in type(body).model_fields}
+# LIB-AUTH-25: a member may only address their own interlibrary requests.
+OWN_REQUESTS_ONLY = "Only your own interlibrary requests can be accessed"
 
 
-def _own_or_staff(principal: Principal, member_id: int) -> None:
-    """LIB-AUTH-25."""
-    if principal.user.role == "member" and principal.user.member_id != member_id:
-        raise Forbidden("Only your own interlibrary requests can be accessed")
-
-
-def _out(request: IllRequest, now) -> RequestOut:  # noqa: ANN001
-    return request_out(request, now.date())
+def _out(ill_request: IllRequest, now: datetime.datetime) -> RequestOut:
+    return request_out(ill_request, now.date())
 
 
 # --- partners ---------------------------------------------------------------------
@@ -68,8 +58,8 @@ def _out(request: IllRequest, now) -> RequestOut:  # noqa: ANN001
 
 @router.post("/ill-partners", response_model=PartnerOut, status_code=201)
 def create_partner(body: PartnerCreateIn, request: Request, db: SessionDep, admin: AdminOnly) -> PartnerOut:
-    now = local_now(request.app.state.settings.clock)
-    return partners.to_out(db, partners.create_partner(db, now, admin.user, **_fields_of(body)))
+    now = _common.now(request)
+    return partners.to_out(db, partners.create_partner(db, now, admin.user, **_common.all_fields(body)))
 
 
 @router.get("/ill-partners", response_model=Page[PartnerOut])
@@ -80,17 +70,11 @@ def list_partners(
     is_active: Annotated[bool | None, Query()] = None,
     q: Annotated[str | None, Query()] = None,
 ) -> Page[PartnerOut]:
-    stmt = sa.select(IllPartner).order_by(IllPartner.code, IllPartner.id)
-    if is_active is not None:
-        stmt = stmt.where(IllPartner.is_active == is_active)
-    needle = normalize(q.strip()) if q is not None else ""
-    if not needle:
-        return paginate(db, stmt, page, lambda p: partners.to_out(db, p))
-    # Case-insensitive matching follows LIB-COM-30, which SQLite cannot do for Turkish letters.
-    found = [p for p in db.scalars(stmt) if partners.matches(p, needle)]
-    result = paginate_sequence(found, page)
-    return Page[PartnerOut](
-        items=[partners.to_out(db, p) for p in result.items], page=page.page, page_size=page.page_size, total=result.total
+    stmt = _common.where_equal(
+        sa.select(IllPartner).order_by(IllPartner.code, IllPartner.id), (IllPartner.is_active, is_active)
+    )
+    return _common.search_page(
+        db, stmt, page, q, partners.matches, lambda p: partners.to_out(db, p), page_type=Page[PartnerOut]
     )
 
 
@@ -103,8 +87,8 @@ def get_partner(partner_id: PartnerId, db: SessionDep, _: StaffOnly) -> PartnerO
 def update_partner(
     partner_id: PartnerId, body: PartnerPatchIn, request: Request, db: SessionDep, admin: AdminOnly
 ) -> PartnerOut:
-    now = local_now(request.app.state.settings.clock)
-    fields = {name: getattr(body, name) for name in body.model_fields_set}
+    now = _common.now(request)
+    fields = _common.patch_fields(body)
     partner = partners.get_partner_or_404(db, partner_id)
     return partners.to_out(db, partners.update_partner(db, now, admin.user, partner, fields))
 
@@ -113,22 +97,17 @@ def update_partner(
 
 
 @router.post("/ill-requests", response_model=RequestOut, status_code=201)
-def create_request(body: RequestCreateIn, request: Request, db: SessionDep, principal: CurrentPrincipal) -> RequestOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
-    if principal.user.role == "member":
-        if body.member_id is not None:
-            raise ValidationFailed.single("member_id", "member_id must not be sent by a member")
-        member_id = principal.user.member_id
-        if member_id is None:
-            raise Forbidden("The authenticated user has no member record")
-    else:
-        if body.member_id is None:
-            raise ValidationFailed.single("member_id", "member_id is required")
-        member_id = body.member_id
-    member = db.get(Member, member_id)
-    if member is None:
-        raise reference_not_found("member_id", member_id)
+def create_request(
+    body: RequestCreateIn, request: Request, db: SessionDep, principal: CurrentPrincipal
+) -> RequestOut:
+    settings, now = _common.settings_and_now(request)
+    member_id = _common.resolve_member_id(
+        principal,
+        body.member_id,
+        member_sent="member_id must not be sent by a member",
+        staff_missing="member_id is required",
+    )
+    member = _common.get_or_reference_error(db, Member, member_id, "member_id")
     created = request_service.create_request(
         db, now, principal.user, settings.holidays, member, title=body.title, author=body.author, isbn=body.isbn
     )
@@ -146,7 +125,7 @@ def list_requests(
     overdue: Annotated[bool | None, Query()] = None,
     member_id: Annotated[int | None, Query()] = None,
 ) -> Page[RequestOut]:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     stmt = request_service.request_list_stmt(
         now.date(), member_id=member_id, status=status, partner_id=partner_id, overdue=overdue
     )
@@ -154,10 +133,12 @@ def list_requests(
 
 
 @router.get("/ill-requests/{request_id}", response_model=RequestOut)
-def get_request(request_id: RequestId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> RequestOut:
-    now = local_now(request.app.state.settings.clock)
+def get_request(
+    request_id: RequestId, request: Request, db: SessionDep, principal: CurrentPrincipal
+) -> RequestOut:
+    now = _common.now(request)
     found = request_service.get_request_or_404(db, request_id)
-    _own_or_staff(principal, found.member_id)
+    _common.own_or_staff(principal, found.member_id, OWN_REQUESTS_ONLY)
     return _out(found, now)
 
 
@@ -172,9 +153,9 @@ def list_member_requests(
     partner_id: Annotated[int | None, Query()] = None,
     overdue: Annotated[bool | None, Query()] = None,
 ) -> Page[RequestOut]:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     member = get_member_or_404(db, member_id)
-    _own_or_staff(principal, member.id)
+    _common.own_or_staff(principal, member.id, OWN_REQUESTS_ONLY)
     stmt = request_service.request_list_stmt(
         now.date(), member_id=member.id, status=status, partner_id=partner_id, overdue=overdue
     )
@@ -182,8 +163,10 @@ def list_member_requests(
 
 
 @router.post("/ill-requests/{request_id}/send", response_model=RequestOut)
-def send_request(request_id: RequestId, body: SendIn, request: Request, db: SessionDep, staff: StaffOnly) -> RequestOut:
-    now = local_now(request.app.state.settings.clock)
+def send_request(
+    request_id: RequestId, body: SendIn, request: Request, db: SessionDep, staff: StaffOnly
+) -> RequestOut:
+    now = _common.now(request)
     found = request_service.get_request_or_404(db, request_id)
     return _out(request_service.send(db, now, staff.user, found, body.partner_id), now)
 
@@ -192,7 +175,7 @@ def send_request(request_id: RequestId, body: SendIn, request: Request, db: Sess
 def reject_request(
     request_id: RequestId, body: RejectIn, request: Request, db: SessionDep, staff: StaffOnly
 ) -> RequestOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     found = request_service.get_request_or_404(db, request_id)
     return _out(request_service.reject(db, now, staff.user, found, body.reason), now)
 
@@ -201,11 +184,14 @@ def reject_request(
 def receive_request(
     request_id: RequestId, body: ReceiveIn, request: Request, db: SessionDep, staff: StaffOnly
 ) -> RequestOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+    settings, now = _common.settings_and_now(request)
     found = request_service.get_request_or_404(db, request_id)
     received = request_service.receive(
-        db, now, staff.user, settings.holidays, found,
+        db,
+        now,
+        staff.user,
+        settings.holidays,
+        found,
         partner_due_on=body.partner_due_on,
         replacement_cost=body.replacement_cost,
         pickup_branch_id=body.pickup_branch_id,
@@ -215,8 +201,7 @@ def receive_request(
 
 @router.post("/ill-requests/{request_id}/collect", response_model=RequestOut)
 def collect_request(request_id: RequestId, request: Request, db: SessionDep, staff: StaffOnly) -> RequestOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+    settings, now = _common.settings_and_now(request)
     found = request_service.get_request_or_404(db, request_id)
     return _out(request_service.collect(db, now, staff.user, settings.holidays, found), now)
 
@@ -225,21 +210,21 @@ def collect_request(request_id: RequestId, request: Request, db: SessionDep, sta
 def return_request(
     request_id: RequestId, body: BranchIn, request: Request, db: SessionDep, staff: StaffOnly
 ) -> RequestOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     found = request_service.get_request_or_404(db, request_id)
     return _out(request_service.return_request(db, now, staff.user, found, body.branch_id), now)
 
 
 @router.post("/ill-requests/{request_id}/close", response_model=RequestOut)
 def close_request(request_id: RequestId, request: Request, db: SessionDep, staff: StaffOnly) -> RequestOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     found = request_service.get_request_or_404(db, request_id)
     return _out(request_service.close(db, now, staff.user, found), now)
 
 
 @router.post("/ill-requests/{request_id}/report-lost", response_model=RequestOut)
 def report_request_lost(request_id: RequestId, request: Request, db: SessionDep, staff: StaffOnly) -> RequestOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     found = request_service.get_request_or_404(db, request_id)
     return _out(request_service.report_lost(db, now, staff.user, found), now)
 
@@ -248,8 +233,7 @@ def report_request_lost(request_id: RequestId, request: Request, db: SessionDep,
 def renewal_answer(
     request_id: RequestId, body: RenewalAnswerIn, request: Request, db: SessionDep, staff: StaffOnly
 ) -> RequestOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+    settings, now = _common.settings_and_now(request)
     found = request_service.get_request_or_404(db, request_id)
     answered = request_service.renewal_answer(
         db, now, staff.user, settings.holidays, found, approved=body.approved, partner_due_on=body.partner_due_on
@@ -261,10 +245,10 @@ def renewal_answer(
 def cancel_request(
     request_id: RequestId, request: Request, db: SessionDep, principal: CurrentPrincipal
 ) -> RequestOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     found = request_service.get_request_or_404(db, request_id)
-    _own_or_staff(principal, found.member_id)
-    reason = "member_request" if principal.user.role == "member" else "staff_request"
+    _common.own_or_staff(principal, found.member_id, OWN_REQUESTS_ONLY)
+    reason = "member_request" if _common.is_member(principal) else "staff_request"
     return _out(request_service.cancel(db, now, principal.user, found, reason=reason), now)
 
 
@@ -272,15 +256,15 @@ def cancel_request(
 def renewal_request(
     request_id: RequestId, request: Request, db: SessionDep, principal: CurrentPrincipal
 ) -> RequestOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     found = request_service.get_request_or_404(db, request_id)
-    _own_or_staff(principal, found.member_id)
+    _common.own_or_staff(principal, found.member_id, OWN_REQUESTS_ONLY)
     return _out(request_service.renewal_request(db, now, principal.user, found), now)
 
 
 @router.post("/ill/process", response_model=ProcessOut)
 def process(request: Request, db: SessionDep, staff: StaffOnly) -> ProcessOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     uncollected, overdue_outgoing = request_service.process(db, now, staff.user)
     return ProcessOut(uncollected=uncollected, overdue_outgoing=overdue_outgoing)
 
@@ -290,7 +274,7 @@ def process(request: Request, db: SessionDep, staff: StaffOnly) -> ProcessOut:
 
 @router.post("/ill-outgoing", response_model=OutgoingOut, status_code=201)
 def create_outgoing(body: OutgoingCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> OutgoingOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     created = outgoing_service.create_outgoing(db, now, staff.user, partner_id=body.partner_id, book_id=body.book_id)
     return outgoing_service.to_out(db, created, now.date())
 
@@ -305,14 +289,14 @@ def list_outgoing(
     partner_id: Annotated[int | None, Query()] = None,
     overdue: Annotated[bool | None, Query()] = None,
 ) -> Page[OutgoingOut]:
-    today = local_now(request.app.state.settings.clock).date()
+    today = _common.now(request).date()
     stmt = outgoing_service.outgoing_list_stmt(today, status=status, partner_id=partner_id, overdue=overdue)
     return paginate(db, stmt, page, lambda o: outgoing_service.to_out(db, o, today))
 
 
 @router.get("/ill-outgoing/{outgoing_id}", response_model=OutgoingOut)
 def get_outgoing(outgoing_id: OutgoingId, request: Request, db: SessionDep, _: StaffOnly) -> OutgoingOut:
-    today = local_now(request.app.state.settings.clock).date()
+    today = _common.now(request).date()
     return outgoing_service.to_out(db, outgoing_service.get_outgoing_or_404(db, outgoing_id), today)
 
 
@@ -320,14 +304,14 @@ def get_outgoing(outgoing_id: OutgoingId, request: Request, db: SessionDep, _: S
 def ship_outgoing(
     outgoing_id: OutgoingId, body: ShipIn, request: Request, db: SessionDep, staff: StaffOnly
 ) -> OutgoingOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     found = outgoing_service.get_outgoing_or_404(db, outgoing_id)
     return outgoing_service.to_out(db, outgoing_service.ship(db, now, staff.user, found, body.copy_id), now.date())
 
 
 @router.post("/ill-outgoing/{outgoing_id}/decline", response_model=OutgoingOut)
 def decline_outgoing(outgoing_id: OutgoingId, request: Request, db: SessionDep, staff: StaffOnly) -> OutgoingOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     found = outgoing_service.get_outgoing_or_404(db, outgoing_id)
     return outgoing_service.to_out(db, outgoing_service.decline(db, now, staff.user, found), now.date())
 
@@ -336,8 +320,7 @@ def decline_outgoing(outgoing_id: OutgoingId, request: Request, db: SessionDep, 
 def outgoing_returned(
     outgoing_id: OutgoingId, body: BranchIn, request: Request, db: SessionDep, staff: StaffOnly
 ) -> OutgoingOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+    settings, now = _common.settings_and_now(request)
     found = outgoing_service.get_outgoing_or_404(db, outgoing_id)
     done = outgoing_service.returned(db, now, staff.user, settings.holidays, found, body.branch_id)
     return outgoing_service.to_out(db, done, now.date())
@@ -347,6 +330,6 @@ def outgoing_returned(
 def outgoing_report_lost(
     outgoing_id: OutgoingId, request: Request, db: SessionDep, staff: StaffOnly
 ) -> OutgoingOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     found = outgoing_service.get_outgoing_or_404(db, outgoing_id)
     return outgoing_service.to_out(db, outgoing_service.report_lost(db, now, staff.user, found), now.date())
