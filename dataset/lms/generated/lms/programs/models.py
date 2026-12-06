@@ -14,6 +14,8 @@ from lms.core.timeutil import TZDateTime
 
 LEVELS = ("none", "bronze", "silver", "gold")
 BOOK_SOURCES = ("loan", "manual")
+# Participations that count towards the figures, the ranking and the places of a program.
+COUNTED_STATUSES = ("active", "completed")
 
 
 class Program(Base):
@@ -73,6 +75,11 @@ class Participation(Base):
     completion_no: Mapped[int | None] = mapped_column(default=None)
     top_level: Mapped[str] = mapped_column(sa.String(6), default="none")
     reminded_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
+
+    def mark_left(self, now: datetime.datetime, reason: str) -> None:
+        self.status = "left"
+        self.left_at = now
+        self.leave_reason = reason
 
 
 class Entry(Base):

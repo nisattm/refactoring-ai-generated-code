@@ -10,11 +10,10 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.branches.models import Branch
-from lms.core.clock import LOCAL_TZ
 from lms.core.money import ZERO, format_amount
 from lms.donations import usage
 from lms.donations.models import Donation, DonationItem, Donor, Receiving
-from lms.donations.rules import level_of
+from lms.donations.rules import day_start, level_of
 from lms.donations.schemas import (
     DECLINE_REASONS,
     DeclinedOut,
@@ -25,8 +24,8 @@ from lms.donations.schemas import (
 
 def donation_report(db: Session, first: datetime.date, last: datetime.date) -> list[DonationReportOut]:
     """LIB-DON-43: one row per branch with a donation offered in the range, ordered by branch code."""
-    start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
-    end = datetime.datetime.combine(last + datetime.timedelta(days=1), datetime.time.min, LOCAL_TZ)
+    start = day_start(first)
+    end = day_start(last + datetime.timedelta(days=1))
     rows = db.execute(
         sa.select(Donation.id, Donation.branch_id, Branch.code)
         .join(Branch, Branch.id == Donation.branch_id)
@@ -78,7 +77,7 @@ def donor_report(db: Session, year: int) -> list[DonorReportOut]:
     for donor_id, count in db.execute(
         sa.select(Donation.donor_id, Receiving.copies)
         .join(Donation, Donation.id == Receiving.donation_id)
-        .where(Receiving.received_on >= datetime.date(year, 1, 1), Receiving.received_on <= datetime.date(year, 12, 31))
+        .where(usage.received_in_year(year))
     ):
         copies[donor_id] += count
     donors = db.scalars(sa.select(Donor).where(Donor.id.in_(list(values)))).all()
