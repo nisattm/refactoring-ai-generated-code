@@ -16,7 +16,7 @@ from lms.core.errors import Conflict, NotFound, ValidationFailed
 from lms.core.money import format_amount
 from lms.core.text import normalize
 from lms.notifications.service import notify_program
-from lms.programs.models import Participation, Program, ProgramBook
+from lms.programs.models import COUNTED_STATUSES, Participation, Program, ProgramBook
 from lms.programs.rules import MAX_DAYS, MIN_DAYS
 from lms.programs.schemas import ProgramOut, program_out
 
@@ -43,7 +43,7 @@ def counts(db: Session, program_id: int) -> tuple[int, int]:
     """``(participants, completed)``: ``active`` and ``completed`` participations, and the completed ones."""
     rows = db.execute(
         sa.select(Participation.status, sa.func.count())
-        .where(Participation.program_id == program_id, Participation.status.in_(("active", "completed")))
+        .where(Participation.program_id == program_id, Participation.status.in_(COUNTED_STATUSES))
         .group_by(Participation.status)
     ).all()
     by_status = {status: n for status, n in rows}
@@ -80,11 +80,16 @@ def check_branch(db: Session, branch_id: int | None) -> Branch | None:
     return branch
 
 
-def check_name_free(db: Session, name: str, *, except_id: int | None = None) -> None:
+def _name_taken(db: Session, name: str, *, except_id: int | None = None) -> bool:
+    """LIB-COM-30: names are unique among the programs that are not ``cancelled``."""
     stmt = sa.select(Program.id).where(Program.name_key == normalize(name), Program.status != "cancelled")
     if except_id is not None:
         stmt = stmt.where(Program.id != except_id)
-    if db.scalar(stmt.limit(1)) is not None:
+    return db.scalar(stmt.limit(1)) is not None
+
+
+def check_name_free(db: Session, name: str, *, except_id: int | None = None) -> None:
+    if _name_taken(db, name, except_id=except_id):
         raise Conflict("A program with this name exists", code="CONFLICT", details={"field": "name"})
 
 
@@ -122,33 +127,37 @@ def create_program(db: Session, now: datetime.datetime, actor: User, data: dict[
     return program
 
 
+def _check_published_change(db: Session, today: datetime.date, program: Program, fields: dict[str, Any]) -> None:
+    """LIB-RDP-02: only some fields change on a published program, and only within limits."""
+    locked = [name for name in fields if name not in PUBLISHED_FIELDS]
+    if locked:
+        raise Conflict(
+            "Only description, ends_on and max_participants can change on a published program",
+            code="PROGRAM_PUBLISHED",
+            details={"fields": locked},
+        )
+    ends_on = fields.get("ends_on")
+    if ends_on is not None and (ends_on < today or ends_on < program.ends_on):
+        raise ValidationFailed.single("ends_on", "ends_on must not be earlier than today or the current ends_on")
+    limit = fields.get("max_participants")
+    if limit is not None:
+        participants, _ = counts(db, program.id)
+        if limit < participants:
+            raise Conflict(
+                "max_participants is below the number of participants",
+                code="PARTICIPANTS_ABOVE_LIMIT",
+                details={"participants": participants},
+            )
+
+
 def update_program(
     db: Session, now: datetime.datetime, actor: User, program: Program, fields: dict[str, Any]
 ) -> Program:
     """LIB-RDP-02."""
     if program.status in ("closed", "cancelled"):
         raise _status_error(program)
-    today = now.date()
     if program.status == "published":
-        locked = [name for name in fields if name not in PUBLISHED_FIELDS]
-        if locked:
-            raise Conflict(
-                "Only description, ends_on and max_participants can change on a published program",
-                code="PROGRAM_PUBLISHED",
-                details={"fields": locked},
-            )
-        ends_on = fields.get("ends_on")
-        if ends_on is not None and (ends_on < today or ends_on < program.ends_on):
-            raise ValidationFailed.single("ends_on", "ends_on must not be earlier than today or the current ends_on")
-        limit = fields.get("max_participants")
-        if limit is not None:
-            participants, _ = counts(db, program.id)
-            if limit < participants:
-                raise Conflict(
-                    "max_participants is below the number of participants",
-                    code="PARTICIPANTS_ABOVE_LIMIT",
-                    details={"participants": participants},
-                )
+        _check_published_change(db, now.date(), program, fields)
     check_span(fields.get("starts_on", program.starts_on), fields.get("ends_on", program.ends_on))
     if "branch_id" in fields and fields["branch_id"] != program.branch_id:
         check_branch(db, fields["branch_id"])
@@ -219,9 +228,7 @@ def cancel(db: Session, now: datetime.datetime, actor: User, program: Program) -
         .order_by(Participation.id)
     ).all()
     for participation in active:
-        participation.status = "left"
-        participation.left_at = now
-        participation.leave_reason = "program_cancelled"
+        participation.mark_left(now, "program_cancelled")
         notify_program(
             db,
             now,
@@ -255,10 +262,8 @@ def featured_books(db: Session, program_id: int) -> list[tuple[int, str]]:
     return sorted(((book_id, title) for book_id, title in rows), key=lambda row: (normalize(row[1]), row[0]))
 
 
-def set_books(
-    db: Session, now: datetime.datetime, actor: User, program: Program, book_ids: list[int]
-) -> list[tuple[int, str]]:
-    """LIB-RDP-08."""
+def _book_problems(db: Session, book_ids: list[int]) -> list[dict[str, str]]:
+    """The validation problems of a list of featured book ids: duplicates and unknown books."""
     problems = []
     if len(set(book_ids)) != len(book_ids):
         problems.append({"field": "book_ids", "problem": "book_ids must be distinct"})
@@ -266,6 +271,14 @@ def set_books(
     for index, book_id in enumerate(book_ids):
         if book_id not in known:
             problems.append({"field": f"book_ids.{index}", "problem": f"book {book_id} does not exist"})
+    return problems
+
+
+def set_books(
+    db: Session, now: datetime.datetime, actor: User, program: Program, book_ids: list[int]
+) -> list[tuple[int, str]]:
+    """LIB-RDP-08."""
+    problems = _book_problems(db, book_ids)
     if problems:
         raise ValidationFailed(problems)
     if program.status not in ("draft", "published"):
@@ -292,9 +305,7 @@ def set_books(
 def _copy_name(db: Session, name: str) -> str:
     candidate = f"{name} (copy)"
     n = 1
-    while db.scalar(
-        sa.select(Program.id).where(Program.name_key == normalize(candidate), Program.status != "cancelled").limit(1)
-    ):
+    while _name_taken(db, candidate):
         n += 1
         candidate = f"{name} (copy {n})"
     return candidate
@@ -321,15 +332,12 @@ def copy_program(
     )
     db.add(program)
     db.flush()
-    for book_id in db.scalars(select_books(source.id)):
+    source_books = sa.select(ProgramBook.book_id).where(ProgramBook.program_id == source.id).order_by(ProgramBook.book_id)
+    for book_id in db.scalars(source_books):
         db.add(ProgramBook(program_id=program.id, book_id=book_id))
     db.flush()
     _created(db, now, actor, program, copied_from=source.id)
     return program
-
-
-def select_books(program_id: int) -> sa.Select[tuple[int]]:
-    return sa.select(ProgramBook.book_id).where(ProgramBook.program_id == program_id).order_by(ProgramBook.book_id)
 
 
 # --- reading ------------------------------------------------------------------------------------

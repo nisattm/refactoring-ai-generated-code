@@ -10,15 +10,16 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import changes, record
+from lms.audit.service import changes
 from lms.auth.models import User
 from lms.catalog.models import Book
-from lms.core.errors import Conflict, Forbidden, NotFound, ValidationFailed, reference_not_found
+from lms.core.errors import Conflict, Forbidden, ValidationFailed, reference_not_found
 from lms.core.money import format_amount
 from lms.notifications.service import notify_suggestion
 from lms.suggestions import arrival, rules
-from lms.suggestions.models import Suggestion, Support
-from lms.suggestions.service import invalid_status, supporters_of
+from lms.suggestions.journal import record_suggestion_event
+from lms.suggestions.models import UNDECIDED_STATUSES, Suggestion, Support
+from lms.suggestions.service import invalid_status, suggestion_not_found, supporters_of
 
 LIBRARIAN_LIMIT = Decimal(rules.LIBRARIAN_LIMIT)
 
@@ -55,14 +56,13 @@ def approve(
     suggestion.quantity = quantity
     suggestion.estimated_price = estimated_price
     suggestion.review_note = review_note
-    record(
+    record_suggestion_event(
         db,
-        at=now,
-        event="suggestion_approved",
-        actor_user_id=actor.id,
-        entity_type="suggestion",
-        entity_id=suggestion.id,
-        details={
+        now,
+        actor.id,
+        "suggestion_approved",
+        suggestion.id,
+        {
             "book_id": book.id,
             "quantity": quantity,
             "estimated_price": format_amount(estimated_price),
@@ -95,15 +95,7 @@ def change_approval(
         setattr(suggestion, name, value)
     if "estimated_price" in diff:
         diff["estimated_price"] = {k: format_amount(v) for k, v in diff["estimated_price"].items()}
-    record(
-        db,
-        at=now,
-        event="suggestion_approval_changed",
-        actor_user_id=actor.id,
-        entity_type="suggestion",
-        entity_id=suggestion.id,
-        details=diff,
-    )
+    record_suggestion_event(db, now, actor.id, "suggestion_approval_changed", suggestion.id, diff)
     return suggestion
 
 
@@ -124,21 +116,20 @@ def reject(
             raise ValidationFailed.single("book_id", "book_id is required when the reason is already_owned")
         if db.get(Book, book_id) is None:
             raise reference_not_found("book_id", book_id)
-    if suggestion.status not in ("submitted", "approved"):
+    if suggestion.status not in UNDECIDED_STATUSES:
         raise invalid_status(suggestion, "reject")
     old = suggestion.status
     suggestion.status = "rejected"
     suggestion.reject_reason = reject_reason
     suggestion.review_note = review_note
     suggestion.reviewed_at = now
-    record(
+    record_suggestion_event(
         db,
-        at=now,
-        event="suggestion_rejected",
-        actor_user_id=actor.id,
-        entity_type="suggestion",
-        entity_id=suggestion.id,
-        details={
+        now,
+        actor.id,
+        "suggestion_rejected",
+        suggestion.id,
+        {
             "status": {"old": old, "new": "rejected"},
             "reject_reason": reject_reason,
             "review_note": review_note,
@@ -159,18 +150,14 @@ def reject(
     return suggestion
 
 
-def merge(
-    db: Session, now: datetime.datetime, actor: User, source: Suggestion, target_id: int
-) -> Suggestion:
+def merge(db: Session, now: datetime.datetime, actor: User, source: Suggestion, target_id: int) -> Suggestion:
     """LIB-SUG-22."""
     target = db.get(Suggestion, target_id)
     if target is None:
-        raise NotFound(
-            f"Suggestion {target_id} does not exist", details={"resource": "suggestion", "id": target_id}
-        )
+        raise suggestion_not_found(target_id)
     if source.status != "submitted":
         raise invalid_status(source, "merge")
-    if target.status not in ("submitted", "approved"):
+    if target.status not in UNDECIDED_STATUSES:
         raise invalid_status(target, "merge into")
     existing = {s.member_id for s in supporters_of(db, target.id)} | {target.member_id}
     moving = [(source.member_id, True)] + [(s.member_id, s.reserve_on_arrival) for s in supporters_of(db, source.id)]
@@ -183,13 +170,5 @@ def merge(
     source.status = "merged"
     source.merged_into_id = target.id
     db.flush()
-    record(
-        db,
-        at=now,
-        event="suggestion_merged",
-        actor_user_id=actor.id,
-        entity_type="suggestion",
-        entity_id=source.id,
-        details={"into_suggestion_id": target.id},
-    )
+    record_suggestion_event(db, now, actor.id, "suggestion_merged", source.id, {"into_suggestion_id": target.id})
     return target
