@@ -858,7 +858,7 @@ class MultiAgentModuleHooks:
         prompt = fill_module_prompt(common.load_prompt(run.prompts / MODULE_PROMPTS, "analyzer-prep.md"),
                                     module_list=listing)
         args = common.claude_args(prompt, run.settings["effort"], None, tools=READ_TOOLS, allowed=READ_TOOLS)
-        setup = {"args": args, "tools": READ_TOOLS, "denials_invalid": False}
+        setup = {"args": args, "tools": READ_TOOLS, "denials_invalid": False, "shell_check": False}
         while True:
             call = run.call(prompt, kind, None, setup)
             if call["status"] != "limit":
