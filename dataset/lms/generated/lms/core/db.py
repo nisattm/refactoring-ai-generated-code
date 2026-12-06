@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Iterator
-
-import sqlalchemy as sa
 from typing import Annotated
 
+import sqlalchemy as sa
 from fastapi import Depends, Request
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import URL, make_url
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -21,10 +20,14 @@ class Base(DeclarativeBase):
     so that ids are never reused (LIB-COM-14)."""
 
 
+def _is_memory_database(url: URL) -> bool:
+    return url.get_backend_name() == "sqlite" and url.database in (None, "", ":memory:")
+
+
 def create_db_engine(database_url: str) -> sa.Engine:
     url = make_url(database_url)
     kwargs: dict = {"connect_args": {"check_same_thread": False}}
-    if url.get_backend_name() == "sqlite" and url.database in (None, "", ":memory:"):
+    if _is_memory_database(url):
         # In-memory database: all connections of one application must see the same data.
         kwargs["poolclass"] = StaticPool
     engine = sa.create_engine(url, **kwargs)
@@ -48,8 +51,7 @@ _MEMORY_ENGINES: dict[int, sa.Engine] = {}
 def get_engine(settings) -> sa.Engine:  # noqa: ANN001
     """The engine of ``settings``. An in-memory database exists once per ``Settings`` object, so that
     ``create_app`` and ``import_dataset`` / ``export_dataset`` called with the same settings see the same data."""
-    url = make_url(settings.database_url)
-    if url.get_backend_name() == "sqlite" and url.database in (None, "", ":memory:"):
+    if _is_memory_database(make_url(settings.database_url)):
         key = id(settings)
         engine = _MEMORY_ENGINES.get(key)
         if engine is None:

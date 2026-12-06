@@ -36,28 +36,31 @@ def parse_amount(text: str) -> decimal.Decimal:
     return quantize(D(text.strip()))
 
 
+def _validate_amount(value: Any) -> decimal.Decimal:
+    if isinstance(value, decimal.Decimal):
+        if value != quantize(value):
+            raise PydanticCustomError("amount_precision", "amount must have at most two decimal places")
+        return quantize(value)
+    if not isinstance(value, str):
+        raise PydanticCustomError("amount_type", "amount must be a string such as \"12.50\"")
+    try:
+        return parse_amount(value)
+    except ValueError:
+        raise PydanticCustomError(
+            "amount_format", "amount must be a string with at most two decimal places"
+        ) from None
+
+
 class _MoneyAnnotation:
     """Pydantic type: accepts only strings with <= 2 decimals, serializes as ``"12.50"``."""
 
     @classmethod
     def __get_pydantic_core_schema__(cls, source: Any, handler: GetCoreSchemaHandler) -> core_schema.CoreSchema:
-        def validate(value: Any) -> decimal.Decimal:
-            if isinstance(value, decimal.Decimal):
-                if value != quantize(value):
-                    raise PydanticCustomError("amount_precision", "amount must have at most two decimal places")
-                return quantize(value)
-            if not isinstance(value, str):
-                raise PydanticCustomError("amount_type", "amount must be a string such as \"12.50\"")
-            try:
-                return parse_amount(value)
-            except ValueError:
-                raise PydanticCustomError(
-                    "amount_format", "amount must be a string with at most two decimal places"
-                ) from None
-
         return core_schema.no_info_plain_validator_function(
-            validate,
-            serialization=core_schema.plain_serializer_function_ser_schema(format_amount, return_schema=core_schema.str_schema()),
+            _validate_amount,
+            serialization=core_schema.plain_serializer_function_ser_schema(
+                format_amount, return_schema=core_schema.str_schema()
+            ),
         )
 
     @classmethod

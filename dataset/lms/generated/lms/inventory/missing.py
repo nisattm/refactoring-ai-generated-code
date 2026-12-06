@@ -97,11 +97,11 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]
     limit = now - datetime.timedelta(days=rules.COUNT_EXPIRY_DAYS)
     stale = db.scalars(
         sa.select(InventoryCount)
-        .where(InventoryCount.status == "open", InventoryCount.started_at < limit)
+        .where(InventoryCount.status == rules.STATUS_OPEN, InventoryCount.started_at < limit)
         .order_by(InventoryCount.id)
     ).all()
     for count in stale:
-        count.status = "cancelled"
+        count.status = rules.STATUS_CANCELLED
         count.cancel_reason = "expired"
     cutoff = now.date() - datetime.timedelta(days=rules.MISSING_LOST_DAYS)
     long_missing = db.scalars(
