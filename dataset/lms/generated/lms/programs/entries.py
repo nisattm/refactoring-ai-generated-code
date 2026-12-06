@@ -17,9 +17,10 @@ from lms.fines import service as fines
 from lms.fines.models import Fee
 from lms.loans.models import Loan
 from lms.notifications.service import notify_program
-from lms.programs import ranking
+from lms.programs import lookups, ranking
 from lms.programs.models import (
     BOOK_SOURCES,
+    COUNTED_STATUSES,
     LEVELS,
     Entry,
     Participation,
@@ -227,7 +228,7 @@ def _running_participations(db: Session, member_id: int, day: datetime.date) -> 
         .join(Program, Program.id == Participation.program_id)
         .where(
             Participation.member_id == member_id,
-            Participation.status.in_(("active", "completed")),
+            Participation.status.in_(COUNTED_STATUSES),
             Program.status == "published",
             Program.starts_on <= day,
             Program.ends_on >= day,
@@ -237,17 +238,24 @@ def _running_participations(db: Session, member_id: int, day: datetime.date) -> 
     return [(p, program) for p, program in db.execute(stmt).all()]
 
 
+def _eligible_participations(
+    db: Session, now: datetime.datetime, member_id: int, branch_id: int
+) -> list[tuple[Participation, Program]]:
+    """The running participations of the member that joined already and whose program covers the branch."""
+    return [
+        (participation, program)
+        for participation, program in _running_participations(db, member_id, now.date())
+        if participation.joined_at <= now and program.branch_id in (None, branch_id)
+    ]
+
+
 def on_loan_returned(db: Session, now: datetime.datetime, actor: User, loan: Loan) -> None:
     """LIB-RDP-16 to LIB-RDP-18, LIB-RDP-41: called when a loan was returned (not when it was lost)."""
     day = now.date()
     book_id = db.scalar(sa.select(Copy.book_id).where(Copy.id == loan.copy_id))
     if book_id is None:
         return
-    for participation, program in _running_participations(db, loan.member_id, day):
-        if participation.joined_at > now:
-            continue
-        if program.branch_id is not None and program.branch_id != loan.branch_id:
-            continue
+    for participation, program in _eligible_participations(db, now, loan.member_id, loan.branch_id):
         if _has_book(db, participation.id, book_id):
             continue
         late = loan.returned_on is not None and loan.returned_on > loan.due_date
@@ -270,11 +278,7 @@ def on_event_attended(
 ) -> None:
     """LIB-RDP-21."""
     day = now.date()
-    for participation, program in _running_participations(db, member_id, day):
-        if participation.joined_at > now:
-            continue
-        if program.branch_id is not None and program.branch_id != branch_id:
-            continue
+    for participation, program in _eligible_participations(db, now, member_id, branch_id):
         exists = sa.select(Entry.id).where(Entry.participation_id == participation.id, Entry.event_id == event_id)
         if db.scalar(exists.limit(1)) is not None:
             continue
@@ -391,7 +395,4 @@ def entries_stmt(participation_id: int, source: str | None) -> sa.Select[tuple[E
 
 
 def book_titles(db: Session, entries: list[Entry]) -> dict[int, str]:
-    ids = {e.book_id for e in entries if e.book_id is not None}
-    if not ids:
-        return {}
-    return {book_id: title for book_id, title in db.execute(sa.select(Book.id, Book.title).where(Book.id.in_(ids))).all()}
+    return lookups.book_titles(db, (e.book_id for e in entries if e.book_id is not None))
