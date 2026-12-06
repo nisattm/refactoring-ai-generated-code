@@ -21,8 +21,7 @@ def _title(db: Session, resource_id: int) -> str:
     return state.get_resource_or_404(db, resource_id).title
 
 
-def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int, int, int]:
-    """LIB-DIG-35: returns ``(expired_loans, expired_holds, holds_ready, due_soon_notices)``."""
+def _expire_loans(db: Session, now: datetime.datetime, actor: User) -> int:
     finished = db.scalars(
         sa.select(DigitalLoan)
         .where(DigitalLoan.status == "open", DigitalLoan.due_at <= now)
@@ -45,7 +44,10 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
             digital_loan_id=loan.id,
         )
         expired_loans += 1
+    return expired_loans
 
+
+def _expire_holds(db: Session, now: datetime.datetime, actor: User) -> int:
     lapsed = db.scalars(
         sa.select(DigitalHold)
         .where(DigitalHold.status == "ready", DigitalHold.ready_until < now)
@@ -68,11 +70,15 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
             digital_hold_id=hold.id,
         )
         expired_holds += 1
+    return expired_holds
 
-    holds_ready = 0
-    for resource in list(db.scalars(sa.select(DigitalResource).where(DigitalResource.is_active.is_(True)).order_by(DigitalResource.id))):
-        holds_ready += move_queue(db, now, actor.id, resource)
 
+def _promote_holds(db: Session, now: datetime.datetime, actor: User) -> int:
+    active_resources = db.scalars(sa.select(DigitalResource).where(DigitalResource.is_active.is_(True)).order_by(DigitalResource.id))
+    return sum(move_queue(db, now, actor.id, resource) for resource in list(active_resources))
+
+
+def _notify_due_soon(db: Session, now: datetime.datetime) -> int:
     due_soon = 0
     soon = db.scalars(
         sa.select(DigitalLoan)
@@ -91,7 +97,15 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
             digital_loan_id=loan.id,
         )
         due_soon += 1
+    return due_soon
 
+
+def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int, int, int]:
+    """LIB-DIG-35: returns ``(expired_loans, expired_holds, holds_ready, due_soon_notices)``."""
+    expired_loans = _expire_loans(db, now, actor)
+    expired_holds = _expire_holds(db, now, actor)
+    holds_ready = _promote_holds(db, now, actor)
+    due_soon = _notify_due_soon(db, now)
     state.audit(
         db, now, actor.id, "digital_processed", "digital", None,
         expired_loans=expired_loans, expired_holds=expired_holds, holds_ready=holds_ready, due_soon_notices=due_soon,
@@ -118,11 +132,12 @@ def on_member_deactivated(db: Session, now: datetime.datetime, actor_id: int | N
     for hold in list(holds):
         cancel_hold(db, now, actor_id, hold, "member_deactivated")
         affected.add(hold.resource_id)
-    for session in db.scalars(
+    sessions = db.scalars(
         sa.select(DigitalSession).where(
             DigitalSession.member_id == member_id, DigitalSession.closed_at.is_(None), DigitalSession.expires_at > now
         )
-    ):
+    )
+    for session in list(sessions):
         session.closed_at = now
     for resource_id in sorted(affected):
         move_queue(db, now, actor_id, state.get_resource_or_404(db, resource_id))

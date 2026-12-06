@@ -10,33 +10,26 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.auth.models import User
-from lms.catalog.models import Book
 from lms.core.timeutil import format_datetime
 from lms.courses.courses import finish_close, open_loan_ids
-from lms.courses.models import Course, ReadingListItem, ReserveLoan
+from lms.courses.lookups import loan_book_title, loan_course_code
+from lms.courses.models import Course, ReserveLoan
 from lms.courses.schemas import ProcessOut
 from lms.notifications.service import notify_course, reserve_overdue_notice_sent
 
 
-def process(db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date]) -> ProcessOut:
-    notices = 0
+def _send_overdue_notices(db: Session, now: datetime.datetime) -> int:
     overdue = db.scalars(
         sa.select(ReserveLoan)
         .where(ReserveLoan.status == "open", ReserveLoan.due_at < now)
         .order_by(ReserveLoan.due_at, ReserveLoan.id)
     ).all()
+    notices = 0
     for loan in overdue:
         if reserve_overdue_notice_sent(db, loan.id):
             continue
-        code = db.scalar(sa.select(Course.code).where(Course.id == loan.course_id)) or ""
-        title = (
-            db.scalar(
-                sa.select(Book.title)
-                .join(ReadingListItem, ReadingListItem.book_id == Book.id)
-                .where(ReadingListItem.id == loan.item_id)
-            )
-            or ""
-        )
+        title = loan_book_title(db, loan)
+        code = loan_course_code(db, loan)
         notify_course(
             db,
             now,
@@ -47,7 +40,13 @@ def process(db: Session, now: datetime.datetime, actor: User, holidays: Containe
             reserve_loan_id=loan.id,
         )
         notices += 1
+    return notices
 
+
+def _close_ended_courses(
+    db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date]
+) -> tuple[int, int, int]:
+    """Returns the numbers of closed courses, released copies and courses left open by their loans."""
     closed = released = pending = 0
     ended = db.scalars(
         sa.select(Course).where(Course.status == "active", Course.ends_on < now.date()).order_by(Course.id)
@@ -58,7 +57,12 @@ def process(db: Session, now: datetime.datetime, actor: User, holidays: Containe
             continue
         released += finish_close(db, now, actor, holidays, course)
         closed += 1
+    return closed, released, pending
 
+
+def process(db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date]) -> ProcessOut:
+    notices = _send_overdue_notices(db, now)
+    closed, released, pending = _close_ended_courses(db, now, actor, holidays)
     record(
         db,
         at=now,
