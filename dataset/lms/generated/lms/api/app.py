@@ -58,6 +58,59 @@ class HealthOut(BaseModel):
     today: str
 
 
+# The order is part of the contract: it decides the order of the paths in the OpenAPI schema.
+ROUTERS: tuple[APIRouter, ...] = (
+    calendar.router,
+    auth.router,
+    users.router,
+    branches.router,
+    members.router,
+    catalog.router,
+    loans.router,
+    reservations.router,
+    fines.router,
+    transfers.router,
+    notifications.router,
+    search.router,
+    reports.router,
+    purchasing.router,
+    audit.router,
+    dataexchange.router,
+    rooms.router,
+    equipment.router,
+    digital.router,
+    ill.router,
+    staff.router,
+    events.router,
+    courses.router,
+    donations.router,
+    preservation.router,
+    inventory.router,
+    suggestions.router,
+    programs.router,
+    messaging.router,
+    access.router,
+    printing.router,
+)
+
+
+def _register_handlers(app: FastAPI) -> None:
+    register_error_handlers(app)
+
+
+def _register_health(app: FastAPI) -> None:
+    @app.get("/health", response_model=HealthOut, tags=["health"])
+    def health(request: Request) -> HealthOut:
+        return HealthOut(status="ok", today=today(request.app.state.settings.clock).isoformat())
+
+
+def _register_routers(app: FastAPI) -> None:
+    api = APIRouter(prefix=API_PREFIX)
+    for router in ROUTERS:
+        api.include_router(router)
+    app.include_router(api)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings if settings is not None else Settings()
 
@@ -71,45 +124,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.state.engine = engine
     app.state.session_factory = session_factory
-    register_error_handlers(app)
-
-    @app.get("/health", response_model=HealthOut, tags=["health"])
-    def health(request: Request) -> HealthOut:
-        return HealthOut(status="ok", today=today(request.app.state.settings.clock).isoformat())
-
-    api = APIRouter(prefix=API_PREFIX)
-    api.include_router(calendar.router)
-    api.include_router(auth.router)
-    api.include_router(users.router)
-    api.include_router(branches.router)
-    api.include_router(members.router)
-    api.include_router(catalog.router)
-    api.include_router(loans.router)
-    api.include_router(reservations.router)
-    api.include_router(fines.router)
-    api.include_router(transfers.router)
-    api.include_router(notifications.router)
-    api.include_router(search.router)
-    api.include_router(reports.router)
-    api.include_router(purchasing.router)
-    api.include_router(audit.router)
-    api.include_router(dataexchange.router)
-    api.include_router(rooms.router)
-    api.include_router(equipment.router)
-    api.include_router(digital.router)
-    api.include_router(ill.router)
-    api.include_router(staff.router)
-    api.include_router(events.router)
-    api.include_router(courses.router)
-    api.include_router(donations.router)
-    api.include_router(preservation.router)
-    api.include_router(inventory.router)
-    api.include_router(suggestions.router)
-    api.include_router(programs.router)
-    api.include_router(messaging.router)
-    api.include_router(access.router)
-    api.include_router(printing.router)
-    app.include_router(api)
+    _register_handlers(app)
+    _register_health(app)
+    _register_routers(app)
     if WEB_DIR.is_dir():  # LIB-UI-GEN-02: the web interface is optional
         app.mount(UI_PREFIX, StaticFiles(directory=WEB_DIR, html=True), name="ui")
     return app
