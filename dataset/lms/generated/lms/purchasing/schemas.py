@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Annotated
 
-from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from lms.catalog.schemas import check_barcode
 from lms.core.money import Money, format_amount
@@ -15,6 +15,8 @@ from lms.members.schemas import check_email, check_phone
 from lms.purchasing.models import PurchaseOrder, PurchaseOrderLine, Supplier
 
 MAX_LINES = 50
+# The 0.01 to 100000.00 unit-price range is kept local: this module does not import a
+# shared range from the catalog module, and the message is part of the API contract.
 MIN_UNIT_PRICE = Decimal("0.01")
 MAX_UNIT_PRICE = Decimal("100000.00")
 
@@ -84,7 +86,7 @@ def _distinct_books(lines: list[LineIn]) -> list[LineIn]:
     return lines
 
 
-Lines = Annotated[list[LineIn], Field(max_length=MAX_LINES)]
+Lines = Annotated[list[LineIn], Field(max_length=MAX_LINES), AfterValidator(_distinct_books)]
 
 
 class OrderCreateIn(RequestModel):
@@ -92,21 +94,11 @@ class OrderCreateIn(RequestModel):
     branch_id: StrictInt
     lines: Lines = Field(default_factory=list)
 
-    @field_validator("lines")
-    @classmethod
-    def _lines(cls, value: list[LineIn]) -> list[LineIn]:
-        return _distinct_books(value)
-
 
 class OrderPatchIn(RequestModel):
     supplier_id: StrictInt = None  # type: ignore[assignment]
     branch_id: StrictInt = None  # type: ignore[assignment]
     lines: Lines = None  # type: ignore[assignment]
-
-    @field_validator("lines")
-    @classmethod
-    def _lines(cls, value: list[LineIn]) -> list[LineIn]:
-        return _distinct_books(value)
 
 
 class ReceiveLineIn(RequestModel):
