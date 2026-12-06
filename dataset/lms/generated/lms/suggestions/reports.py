@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+from collections import Counter
 from decimal import ROUND_HALF_UP, Decimal
 
 import sqlalchemy as sa
@@ -11,9 +12,20 @@ from sqlalchemy.orm import Session
 from lms.core.clock import LOCAL_TZ
 from lms.suggestions.models import Suggestion
 from lms.suggestions.schemas import REJECT_REASONS, RejectedCountsOut, SuggestionReportOut, TopOut
-from lms.suggestions.service import stats
+from lms.suggestions.views import stats
 
 TOP = 5
+
+
+def _average_days_to_available(suggestions: list[Suggestion]) -> str | None:
+    """Mean number of days from submission to arrival, to one decimal place."""
+    days = [
+        (s.available_at.date() - s.submitted_at.date()).days for s in suggestions if s.available_at is not None
+    ]
+    if not days:
+        return None
+    mean = (Decimal(sum(days)) / Decimal(len(days))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    return format(mean, "f")
 
 
 def suggestion_report(
@@ -26,21 +38,13 @@ def suggestion_report(
         stmt = stmt.where(Suggestion.branch_id == branch_id)
     suggestions = list(db.scalars(stmt.order_by(Suggestion.id)))
 
-    def count(*statuses: str) -> int:
-        return sum(1 for s in suggestions if s.status in statuses)
+    by_status = Counter(s.status for s in suggestions)
 
-    rejected = RejectedCountsOut(
-        **{reason: sum(1 for s in suggestions if s.status == "rejected" and s.reject_reason == reason) for reason in REJECT_REASONS}
-    )
-    days = [
-        (s.available_at.date() - s.submitted_at.date()).days
-        for s in suggestions
-        if s.available_at is not None
-    ]
-    average = None
-    if days:
-        mean = (Decimal(sum(days)) / Decimal(len(days))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
-        average = format(mean, "f")
+    def count(*statuses: str) -> int:
+        return sum(by_status[status] for status in statuses)
+
+    rejections = Counter(s.reject_reason for s in suggestions if s.status == "rejected")
+    rejected = RejectedCountsOut(**{reason: rejections[reason] for reason in REJECT_REASONS})
     figures = stats(db, suggestions)
     ranked = sorted(suggestions, key=lambda s: (-figures[s.id][0], s.submitted_at, s.id))[:TOP]
     return SuggestionReportOut(
@@ -52,6 +56,6 @@ def suggestion_report(
         withdrawn=count("withdrawn"),
         merged=count("merged"),
         expired=count("expired"),
-        average_days_to_available=average,
+        average_days_to_available=_average_days_to_available(suggestions),
         top=[TopOut(suggestion_id=s.id, title=s.title, score=figures[s.id][0]) for s in ranked],
     )
