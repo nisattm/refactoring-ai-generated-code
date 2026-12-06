@@ -1,0 +1,26 @@
+{
+  "label": "sm04-final",
+  "code_sha": "4af596aedf49d41da81641bc952c07cf6959ba76",
+  "set": "both",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 40.6
+    },
+    {
+      "name": "tests",
+      "exit": 1,
+      "seconds": 2005.8
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 23.1
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}

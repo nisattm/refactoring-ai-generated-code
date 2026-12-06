@@ -1,0 +1,26 @@
+{
+  "label": "sm04-modules-m25-a1",
+  "code_sha": "c682d30a8414834d74cecc6a59b591eb0b96cbc4",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 33.6
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 119.6
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 20.2
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}

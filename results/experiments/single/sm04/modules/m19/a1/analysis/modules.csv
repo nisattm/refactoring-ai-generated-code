@@ -1,0 +1,31 @@
+run_label,schema_version,module_no,module_name,level,status,valid,files,sloc,units,mean_cc,max_cc,share_cc_high,mean_cognitive,max_cognitive,share_cognitive_high,mi_weighted,mi_mean,smells,smells_per_ksloc,duplication_pct,duplicated_lines
+sm04-modules-m19-a1,1.0,1,Core,simple,generated,1,13,407,44,2.0000,5,0.0000,1.1429,5,0.0000,65.9155,70.1979,10,24.5700,0.0000,0
+sm04-modules-m19-a1,1.0,2,Identity and access,complex,generated,1,7,434,28,3.0000,22,0.0357,2.0370,23,0.0370,48.6281,61.2082,6,13.8249,0.0000,0
+sm04-modules-m19-a1,1.0,3,Members,complex,generated,1,5,511,22,3.8182,21,0.0455,2.9545,25,0.0455,40.2035,60.5164,6,11.7417,0.0000,0
+sm04-modules-m19-a1,1.0,4,Catalog,complex,generated,1,7,653,49,2.6735,16,0.0612,1.8367,18,0.0204,41.2514,68.5214,8,12.2511,2.7555,24
+sm04-modules-m19-a1,1.0,5,Loans and returns,complex,generated,1,4,406,12,5.9167,14,0.1667,4.9167,14,0.0000,35.5105,57.6626,5,12.3153,4.3750,21
+sm04-modules-m19-a1,1.0,6,Reservations,complex,generated,1,10,507,26,2.9231,9,0.0000,1.8077,8,0.0000,57.2045,63.7578,9,17.7515,0.0000,0
+sm04-modules-m19-a1,1.0,7,Fines and payments,complex,generated,1,4,359,15,2.3333,6,0.0000,1.2667,6,0.0000,42.6977,56.8487,4,11.1421,0.0000,0
+sm04-modules-m19-a1,1.0,8,Notifications,medium,generated,1,4,521,36,1.5833,7,0.0000,0.6944,8,0.0000,47.8507,62.9647,14,26.8714,0.0000,0
+sm04-modules-m19-a1,1.0,9,Search,simple,generated,1,3,162,13,3.0000,9,0.0000,2.0769,9,0.0000,47.3400,81.6539,3,18.5185,0.0000,0
+sm04-modules-m19-a1,1.0,10,Reports,medium,generated,1,7,294,18,2.2778,6,0.0000,1.3889,4,0.0000,52.1984,68.7230,1,3.4014,0.0000,0
+sm04-modules-m19-a1,1.0,11,Branches and transfers,medium,generated,1,5,373,13,4.3846,17,0.0769,3.4615,16,0.0769,50.8631,62.1893,4,10.7239,1.3216,6
+sm04-modules-m19-a1,1.0,12,Purchasing,medium,generated,1,4,529,42,2.6667,11,0.0238,1.8095,12,0.0000,36.4902,59.6671,7,13.2325,5.5874,39
+sm04-modules-m19-a1,1.0,13,"Audit log, import, export",complex,generated,1,8,737,38,4.2632,36,0.0789,4.4595,63,0.0811,39.1201,58.1406,10,13.5685,1.0905,10
+sm04-modules-m19-a1,1.0,14,API layer,medium,generated,1,35,5404,484,1.7872,12,0.0041,0.8274,13,0.0000,46.2041,56.2471,60,11.1029,4.0639,280
+sm04-modules-m19-a1,1.0,15,Study rooms,complex,generated,1,10,1457,96,3.5312,16,0.0521,2.9158,17,0.0105,31.0646,44.7850,28,19.2176,1.6958,31
+sm04-modules-m19-a1,1.0,16,Equipment loans,complex,generated,1,11,1727,96,3.1458,18,0.0208,2.2737,29,0.0105,33.1628,49.6632,28,16.2131,2.8878,62
+sm04-modules-m19-a1,1.0,17,Digital resources,complex,generated,1,12,1355,100,2.9800,23,0.0300,2.1313,24,0.0303,35.5458,48.8969,11,8.1181,2.1437,37
+sm04-modules-m19-a1,1.0,18,Interlibrary loans,complex,generated,1,9,1093,68,3.0735,17,0.0147,2.0909,20,0.0152,35.4939,54.1572,14,12.8088,4.6462,65
+sm04-modules-m19-a1,1.0,19,Staff and shifts,complex,generated,1,11,1564,90,3.2333,13,0.0556,2.2444,13,0.0000,30.9607,48.7194,21,13.4271,2.8762,56
+sm04-modules-m19-a1,1.0,20,Events,complex,generated,1,12,1424,82,3.2805,17,0.0244,2.2561,12,0.0000,39.0852,58.0756,14,9.8315,1.6529,30
+sm04-modules-m19-a1,1.0,21,Course reserves,complex,generated,1,15,1553,100,2.7600,11,0.0100,1.8000,11,0.0000,41.9008,54.6523,8,5.1513,2.7624,55
+sm04-modules-m19-a1,1.0,22,Donations,complex,generated,1,13,1394,71,4.0704,15,0.1127,3.2535,16,0.0282,35.4718,55.5221,10,7.1736,3.7769,65
+sm04-modules-m19-a1,1.0,23,Preservation,complex,generated,1,9,969,55,3.2909,17,0.0545,2.1091,11,0.0000,34.1481,51.9404,9,9.2879,1.2305,15
+sm04-modules-m19-a1,1.0,24,Inventory counts,complex,generated,1,11,829,48,2.9583,11,0.0208,2.1667,15,0.0000,45.3410,60.2894,6,7.2376,1.9553,21
+sm04-modules-m19-a1,1.0,25,Purchase suggestions,complex,generated,1,11,1129,65,3.0308,9,0.0000,2.1250,9,0.0000,40.4260,61.2537,15,13.2861,1.0468,15
+sm04-modules-m19-a1,1.0,26,Reading programs,complex,generated,1,11,1388,83,2.9880,13,0.0241,1.9268,12,0.0000,38.9845,55.5174,7,5.0432,1.2450,22
+sm04-modules-m19-a1,1.0,27,Announcements and messages,complex,generated,1,10,1076,73,3.2192,21,0.0411,2.1233,13,0.0000,34.9203,58.7117,12,11.1524,3.1137,43
+sm04-modules-m19-a1,1.0,28,Member cards and building access,complex,generated,1,11,1140,58,2.9310,10,0.0000,1.7241,9,0.0000,41.2832,52.7947,11,9.6491,0.0000,0
+sm04-modules-m19-a1,1.0,29,Printing and copying,complex,generated,1,11,951,52,2.9808,18,0.0192,1.9808,16,0.0192,41.3305,53.8739,12,12.6183,2.2388,27
+sm04-modules-m19-a1,1.0,unassigned,unassigned,,unassigned,1,0,0,0,,,,,,,,,0,,,0

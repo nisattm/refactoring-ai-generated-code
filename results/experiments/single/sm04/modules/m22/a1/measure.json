@@ -1,0 +1,26 @@
+{
+  "label": "sm04-modules-m22-a1",
+  "code_sha": "eb7717c35e7b73876e746519fe74a963af90b6e9",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 34.1
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 119.2
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 20.8
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}

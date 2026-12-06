@@ -1,0 +1,718 @@
+diff --git a/lms/donations/donors.py b/lms/donations/donors.py
+index a29ed7c..0ff8ab7 100644
+--- a/lms/donations/donors.py
++++ b/lms/donations/donors.py
+@@ -16,7 +16,7 @@ from lms.core.text import normalize
+ from lms.core.timeutil import format_datetime
+ from lms.donations import usage
+ from lms.donations.models import Donation, Donor, Receiving
+-from lms.donations.rules import LEVEL_RANK, level_of
++from lms.donations.rules import LEVEL_RANK, Level, level_of
+ from lms.donations.schemas import DonorOut, HistoryOut, WallDonorOut, WallOut, YearOut
+ from lms.members.models import Member
+ 
+@@ -49,16 +49,30 @@ def to_out(db: Session, now: datetime.datetime, donor: Donor) -> DonorOut:
+     return donor_out(donor, usage.donor_year_value(db, donor.id, now.year))
+ 
+ 
+-def _check_email_free(db: Session, email: str | None, *, own_id: int | None = None) -> None:
+-    if email is None:
+-        return
++def _email_taken(db: Session, email: str, *, own_id: int | None = None) -> bool:
+     stmt = sa.select(Donor.id).where(Donor.email_key == normalize(email))
+     if own_id is not None:
+         stmt = stmt.where(Donor.id != own_id)
+-    if db.scalar(stmt) is not None:
++    return db.scalar(stmt) is not None
++
++
++def _check_email_free(db: Session, email: str | None, *, own_id: int | None = None) -> None:
++    if email is not None and _email_taken(db, email, own_id=own_id):
+         raise Conflict("A donor with this e-mail address already exists", details={"field": "email"})
+ 
+ 
++def _record_created(db: Session, now: datetime.datetime, actor: User, donor: Donor) -> None:
++    record(
++        db,
++        at=now,
++        event="donor_created",
++        actor_user_id=actor.id,
++        entity_type="donor",
++        entity_id=donor.id,
++        details={"kind": donor.kind, "name": donor.name, "member_id": donor.member_id, "anonymous": donor.anonymous},
++    )
++
++
+ def _snapshot(donor: Donor) -> dict[str, Any]:
+     return {
+         "name": donor.name,
+@@ -118,15 +132,7 @@ def create_donor(db: Session, now: datetime.datetime, actor: User, data: dict[st
+         member_id=member_id,
+         anonymous=data.get("anonymous", False),
+     )
+-    record(
+-        db,
+-        at=now,
+-        event="donor_created",
+-        actor_user_id=actor.id,
+-        entity_type="donor",
+-        entity_id=donor.id,
+-        details={"kind": donor.kind, "name": donor.name, "member_id": member_id, "anonymous": donor.anonymous},
+-    )
++    _record_created(db, now, actor, donor)
+     return donor
+ 
+ 
+@@ -135,28 +141,17 @@ def member_donor(db: Session, now: datetime.datetime, actor: User, member: Membe
+     donor = usage.donor_of_member(db, member.id)
+     if donor is not None:
+         return donor
+-    email = member.email
+-    if db.scalar(sa.select(Donor.id).where(Donor.email_key == normalize(email))) is not None:
+-        email = None
+     donor = new_donor(
+         db,
+         now,
+         kind="person",
+         name=member.full_name,
+-        email=email,
++        email=None if _email_taken(db, member.email) else member.email,
+         phone=None,
+         member_id=member.id,
+         anonymous=False,
+     )
+-    record(
+-        db,
+-        at=now,
+-        event="donor_created",
+-        actor_user_id=actor.id,
+-        entity_type="donor",
+-        entity_id=donor.id,
+-        details={"kind": "person", "name": donor.name, "member_id": member.id, "anonymous": False},
+-    )
++    _record_created(db, now, actor, donor)
+     return donor
+ 
+ 
+@@ -295,7 +290,7 @@ def history(db: Session, donor: Donor) -> HistoryOut:
+ def wall(db: Session, year: int) -> WallOut:
+     """LIB-DON-34, LIB-DON-40."""
+     values = usage.year_values(db, year)
+-    shown: list[tuple[int, str, int, WallDonorOut]] = []
++    shown: list[tuple[Donor, Level]] = []
+     anonymous = 0
+     donors = db.scalars(sa.select(Donor).where(Donor.id.in_(list(values)), Donor.merged_into_id.is_(None)))
+     for donor in donors:
+@@ -305,6 +300,10 @@ def wall(db: Session, year: int) -> WallOut:
+         if donor.anonymous:
+             anonymous += 1
+         else:
+-            shown.append((-LEVEL_RANK[level], donor.name_key, donor.id, WallDonorOut(name=donor.name, level=level)))
+-    shown.sort(key=lambda row: row[:3])
+-    return WallOut(year=year, donors=[row[3] for row in shown], anonymous_count=anonymous)
++            shown.append((donor, level))
++    shown.sort(key=lambda row: (-LEVEL_RANK[row[1]], row[0].name_key, row[0].id))
++    return WallOut(
++        year=year,
++        donors=[WallDonorOut(name=donor.name, level=level) for donor, level in shown],
++        anonymous_count=anonymous,
++    )
+diff --git a/lms/donations/errors.py b/lms/donations/errors.py
+new file mode 100644
+index 0000000..ab28e1f
+--- /dev/null
++++ b/lms/donations/errors.py
+@@ -0,0 +1,21 @@
++"""Business-rule errors shared by the donation services."""
++
++from __future__ import annotations
++
++from lms.branches.models import Branch
++from lms.core.errors import Conflict
++from lms.donations.models import Donation
++
++
++def invalid_status(donation: Donation, action: str) -> Conflict:
++    return Conflict(
++        f"Donation {donation.id} has status {donation.status}: {action} is not allowed",
++        code="INVALID_DONATION_STATUS",
++        details={"id": donation.id, "status": donation.status},
++    )
++
++
++def inactive_branch(branch: Branch, field: str = "branch_id") -> Conflict:
++    return Conflict(
++        f"Branch {branch.code} is inactive", code="BRANCH_INACTIVE", details={"field": field, "id": branch.id}
++    )
+diff --git a/lms/donations/notices.py b/lms/donations/notices.py
+new file mode 100644
+index 0000000..4daf0d4
+--- /dev/null
++++ b/lms/donations/notices.py
+@@ -0,0 +1,19 @@
++"""Notifications to the member behind a donor (LIB-DON-41)."""
++
++from __future__ import annotations
++
++import datetime
++
++from sqlalchemy.orm import Session
++
++from lms.donations.models import Donation, Donor
++from lms.notifications.service import notify_donation
++
++
++def notify_donor(
++    db: Session, now: datetime.datetime, donor: Donor | None, donation: Donation, kind: str, message: str
++) -> None:
++    """Notify the member of ``donor``; donors without a member are not notified."""
++    if donor is None or donor.member_id is None:
++        return
++    notify_donation(db, now, donor.member_id, kind, message, donation_id=donation.id)
+diff --git a/lms/donations/offers.py b/lms/donations/offers.py
+index 30ac7f3..6fea36f 100644
+--- a/lms/donations/offers.py
++++ b/lms/donations/offers.py
+@@ -3,7 +3,8 @@
+ from __future__ import annotations
+ 
+ import datetime
+-from typing import Any
++from collections.abc import Callable
++from typing import Any, TypeVar
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+@@ -11,18 +12,20 @@ from sqlalchemy.orm import Session
+ from lms.audit.service import record
+ from lms.auth.models import User
+ from lms.branches.models import Branch
+-from lms.core.clock import LOCAL_TZ
+ from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_found
+ from lms.core.money import format_amount
+ from lms.core.timeutil import format_datetime
+ from lms.donations import donors, usage
++from lms.donations.errors import inactive_branch, invalid_status
+ from lms.donations.models import Donation, DonationItem, Donor
+-from lms.donations.rules import OFFER_LIMIT
++from lms.donations.rules import OFFER_LIMIT, day_start
+ from lms.donations.schemas import DonationOut, ItemIn, ItemOut
+ from lms.members.models import Member
+ 
+ MIN_YEAR = 1450
+ 
++T = TypeVar("T")
++
+ 
+ def get_donation_or_404(db: Session, donation_id: int) -> Donation:
+     donation = db.get(Donation, donation_id)
+@@ -37,6 +40,10 @@ def items_of(db: Session, donation_id: int) -> list[DonationItem]:
+     )
+ 
+ 
++def _format_optional(value: T | None, formatter: Callable[[T], str]) -> str | None:
++    return formatter(value) if value is not None else None
++
++
+ def item_out(item: DonationItem) -> ItemOut:
+     return ItemOut(
+         id=item.id,
+@@ -50,7 +57,7 @@ def item_out(item: DonationItem) -> ItemOut:
+         decline_reason=item.decline_reason,
+         book_id=item.book_id,
+         accepted_quantity=item.accepted_quantity,
+-        estimated_value=format_amount(item.estimated_value) if item.estimated_value is not None else None,
++        estimated_value=_format_optional(item.estimated_value, format_amount),
+         received_quantity=item.received_quantity,
+     )
+ 
+@@ -67,22 +74,14 @@ def to_out(db: Session, donation: Donation) -> DonationOut:
+         items_count=len(items),
+         copies_offered=sum(i.quantity for i in items),
+         offered_at=format_datetime(donation.offered_at),
+-        reviewed_at=format_datetime(donation.reviewed_at) if donation.reviewed_at is not None else None,
+-        received_at=format_datetime(donation.received_at) if donation.received_at is not None else None,
+-        expected_by=donation.expected_by.isoformat() if donation.expected_by is not None else None,
++        reviewed_at=_format_optional(donation.reviewed_at, format_datetime),
++        received_at=_format_optional(donation.received_at, format_datetime),
++        expected_by=_format_optional(donation.expected_by, datetime.date.isoformat),
+         cancel_reason=donation.cancel_reason,
+         receipt_no=donation.receipt_no,
+     )
+ 
+ 
+-def invalid_status(donation: Donation, action: str) -> Conflict:
+-    return Conflict(
+-        f"Donation {donation.id} has status {donation.status}: {action} is not allowed",
+-        code="INVALID_DONATION_STATUS",
+-        details={"id": donation.id, "status": donation.status},
+-    )
+-
+-
+ def _check_years(items: list[ItemIn], year: int) -> None:
+     problems = [
+         {"field": f"items.{index}.publication_year", "problem": f"publication_year must be between {MIN_YEAR} and {year}"}
+@@ -120,10 +119,12 @@ def _item_summary(item: DonationItem | ItemIn) -> dict[str, Any]:
+     }
+ 
+ 
+-def _inactive_branch(branch: Branch, field: str) -> Conflict:
+-    return Conflict(
+-        f"Branch {branch.code} is inactive", code="BRANCH_INACTIVE", details={"field": field, "id": branch.id}
+-    )
++def _existing_branch(db: Session, branch_id: int) -> Branch:
++    """The branch, or ``404``; whether it is active is checked by the caller."""
++    branch = db.get(Branch, branch_id)
++    if branch is None:
++        raise reference_not_found("branch_id", branch_id)
++    return branch
+ 
+ 
+ # --- offers ---------------------------------------------------------------------------------
+@@ -142,9 +143,7 @@ def offer(
+ ) -> Donation:
+     """LIB-DON-08 to LIB-DON-10. ``member`` is the offering member (LIB-DON-09), ``None`` for staff."""
+     _check_years(items, now.year)
+-    branch = db.get(Branch, branch_id)
+-    if branch is None:
+-        raise reference_not_found("branch_id", branch_id)
++    branch = _existing_branch(db, branch_id)
+     if member is None:
+         assert donor_id is not None
+         donor = db.get(Donor, donor_id)
+@@ -153,7 +152,7 @@ def offer(
+     else:
+         donor = donors.member_donor(db, now, actor, member)
+     if not branch.is_active:
+-        raise _inactive_branch(branch, "branch_id")
++        raise inactive_branch(branch)
+     if not donor.is_active:
+         raise Conflict("The donor is inactive", code="DONOR_INACTIVE", details={"id": donor.id})
+     if member is not None and member.status == "passive":
+@@ -190,11 +189,9 @@ def update_offer(
+     if "items" in fields:
+         _check_years(fields["items"], now.year)
+     if "branch_id" in fields:
+-        branch = db.get(Branch, fields["branch_id"])
+-        if branch is None:
+-            raise reference_not_found("branch_id", fields["branch_id"])
++        branch = _existing_branch(db, fields["branch_id"])
+         if not branch.is_active:
+-            raise _inactive_branch(branch, "branch_id")
++            raise inactive_branch(branch)
+     if donation.status != "offered":
+         raise invalid_status(donation, "change")
+     diff: dict[str, Any] = {}
+@@ -242,10 +239,6 @@ def cancel(db: Session, now: datetime.datetime, actor: User, donation: Donation,
+ # --- reading ----------------------------------------------------------------------------------
+ 
+ 
+-def _day_start(day: datetime.date) -> datetime.datetime:
+-    return datetime.datetime.combine(day, datetime.time.min, LOCAL_TZ)
+-
+-
+ def list_stmt(
+     *,
+     status: str | None = None,
+@@ -264,9 +257,9 @@ def list_stmt(
+     if branch_id is not None:
+         stmt = stmt.where(Donation.branch_id == branch_id)
+     if first is not None:
+-        stmt = stmt.where(Donation.offered_at >= _day_start(first))
++        stmt = stmt.where(Donation.offered_at >= day_start(first))
+     if last is not None and last < datetime.date.max:
+-        stmt = stmt.where(Donation.offered_at < _day_start(last + datetime.timedelta(days=1)))
++        stmt = stmt.where(Donation.offered_at < day_start(last + datetime.timedelta(days=1)))
+     if member_id is not None:
+         stmt = stmt.where(Donation.donor_id.in_(sa.select(Donor.id).where(Donor.member_id == member_id)))
+     return stmt
+diff --git a/lms/donations/receiving.py b/lms/donations/receiving.py
+index f2fad32..4c64205 100644
+--- a/lms/donations/receiving.py
++++ b/lms/donations/receiving.py
+@@ -16,15 +16,16 @@ from lms.catalog.service import add_copy
+ from lms.core.errors import Conflict, NotFound
+ from lms.core.money import ZERO, format_amount
+ from lms.donations import offers, usage
+-from lms.donations.models import Donation, Donor, Receiving
+-from lms.donations.rules import LEVEL_RANK, level_of
++from lms.donations.errors import inactive_branch, invalid_status
++from lms.donations.models import Donation, DonationItem, Donor, Receiving
++from lms.donations.notices import notify_donor
++from lms.donations.rules import LEVEL_RANK, Level, level_of
+ from lms.donations.schemas import (
+     ReceiptDonorOut,
+     ReceiptLineOut,
+     ReceiptOut,
+     ReceiveItemIn,
+ )
+-from lms.notifications.service import notify_donation
+ 
+ 
+ def _next_receipt_no(db: Session, year: int) -> str:
+@@ -33,16 +34,10 @@ def _next_receipt_no(db: Session, year: int) -> str:
+     return f"{prefix}{(count or 0) + 1:04d}"
+ 
+ 
+-def receive(
+-    db: Session,
+-    now: datetime.datetime,
+-    actor: User,
+-    holidays: Container[datetime.date],
+-    donation: Donation,
+-    entries: list[ReceiveItemIn],
+-) -> Donation:
+-    """LIB-DON-19 to LIB-DON-22, LIB-DON-28, LIB-DON-33."""
+-    items = {i.id: i for i in offers.items_of(db, donation.id)}
++def _check_entries(
++    db: Session, donation: Donation, items: dict[int, DonationItem], entries: list[ReceiveItemIn]
++) -> None:
++    """The checks of a receiving in the order of LIB-COM-28."""
+     for index, entry in enumerate(entries):
+         if entry.item_id not in items:
+             raise NotFound(
+@@ -52,13 +47,9 @@ def receive(
+     branch = db.get(Branch, donation.branch_id)
+     assert branch is not None
+     if not branch.is_active:  # LIB-BR-04
+-        raise Conflict(
+-            f"Branch {branch.code} is inactive",
+-            code="BRANCH_INACTIVE",
+-            details={"field": "branch_id", "id": branch.id},
+-        )
+-    if donation.status not in ("accepted", "partially_received"):
+-        raise offers.invalid_status(donation, "receive")
++        raise inactive_branch(branch)
++    if donation.status not in usage.PENDING_RECEIVE_STATUSES:
++        raise invalid_status(donation, "receive")
+     for entry in entries:
+         item = items[entry.item_id]
+         if item.decision != "accepted":
+@@ -84,6 +75,51 @@ def receive(
+     if stored is not None:
+         raise Conflict("A copy with this barcode already exists", details={"field": "barcodes", "value": stored})
+ 
++
++def _notify_received(
++    db: Session,
++    now: datetime.datetime,
++    donor: Donor,
++    donation: Donation,
++    copies_total: int,
++    level_before: Level,
++) -> None:
++    """LIB-DON-32, LIB-DON-33: the receiving and, when reached, the new donor level."""
++    if donor.member_id is None:
++        return
++    notify_donor(
++        db,
++        now,
++        donor,
++        donation,
++        "donation_received",
++        f"Your donation {donation.id}: {copies_total} copy(ies) received. Thank you!",
++    )
++    year = now.date().year
++    level_after = level_of(usage.donor_year_value(db, donor.id, year))
++    if LEVEL_RANK[level_after] > LEVEL_RANK[level_before]:
++        notify_donor(
++            db,
++            now,
++            donor,
++            donation,
++            "donor_level_reached",
++            f"Thank you! You reached the {level_after} donor level for {year}.",
++        )
++
++
++def receive(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    holidays: Container[datetime.date],
++    donation: Donation,
++    entries: list[ReceiveItemIn],
++) -> Donation:
++    """LIB-DON-19 to LIB-DON-22, LIB-DON-28, LIB-DON-33."""
++    items = {i.id: i for i in offers.items_of(db, donation.id)}
++    _check_entries(db, donation, items, entries)
++
+     donor = db.get(Donor, donation.donor_id)
+     assert donor is not None
+     today = now.date()
+@@ -120,8 +156,7 @@ def receive(
+     db.flush()
+ 
+     donation.received_at = now
+-    first_receiving = donation.receipt_no is None
+-    if first_receiving:
++    if donation.receipt_no is None:
+         donation.receipt_no = _next_receipt_no(db, today.year)
+     old = donation.status
+     done = all(i.received_quantity == i.accepted_quantity for i in items.values() if i.decision == "accepted")
+@@ -140,25 +175,7 @@ def receive(
+             "receipt_no": donation.receipt_no,
+         },
+     )
+-    if donor.member_id is not None:
+-        notify_donation(
+-            db,
+-            now,
+-            donor.member_id,
+-            "donation_received",
+-            f"Your donation {donation.id}: {copies_total} copy(ies) received. Thank you!",
+-            donation_id=donation.id,
+-        )
+-        level_after = level_of(usage.donor_year_value(db, donor.id, today.year))
+-        if LEVEL_RANK[level_after] > LEVEL_RANK[level_before]:
+-            notify_donation(
+-                db,
+-                now,
+-                donor.member_id,
+-                "donor_level_reached",
+-                f"Thank you! You reached the {level_after} donor level for {today.year}.",
+-                donation_id=donation.id,
+-            )
++    _notify_received(db, now, donor, donation, copies_total, level_before)
+     return donation
+ 
+ 
+@@ -210,17 +227,15 @@ def process(db: Session, now: datetime.datetime, actor: User) -> int:
+     ).all()
+     for donation in late:
+         donation.status = "expired"
+-        donor = db.get(Donor, donation.donor_id)
+-        if donor is not None and donor.member_id is not None:
+-            notify_donation(
+-                db,
+-                now,
+-                donor.member_id,
+-                "donation_expired",
+-                f"Your donation {donation.id} expired because it was not received by "
+-                f"{donation.expected_by.isoformat() if donation.expected_by is not None else 'the expected date'}.",
+-                donation_id=donation.id,
+-            )
++        expected_by = donation.expected_by.isoformat() if donation.expected_by is not None else "the expected date"
++        notify_donor(
++            db,
++            now,
++            db.get(Donor, donation.donor_id),
++            donation,
++            "donation_expired",
++            f"Your donation {donation.id} expired because it was not received by {expected_by}.",
++        )
+     record(
+         db,
+         at=now,
+diff --git a/lms/donations/reports.py b/lms/donations/reports.py
+index 4844444..77ea361 100644
+--- a/lms/donations/reports.py
++++ b/lms/donations/reports.py
+@@ -10,11 +10,10 @@ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+ from lms.branches.models import Branch
+-from lms.core.clock import LOCAL_TZ
+ from lms.core.money import ZERO, format_amount
+ from lms.donations import usage
+ from lms.donations.models import Donation, DonationItem, Donor, Receiving
+-from lms.donations.rules import level_of
++from lms.donations.rules import day_start, level_of
+ from lms.donations.schemas import (
+     DECLINE_REASONS,
+     DeclinedOut,
+@@ -25,8 +24,8 @@ from lms.donations.schemas import (
+ 
+ def donation_report(db: Session, first: datetime.date, last: datetime.date) -> list[DonationReportOut]:
+     """LIB-DON-43: one row per branch with a donation offered in the range, ordered by branch code."""
+-    start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
+-    end = datetime.datetime.combine(last + datetime.timedelta(days=1), datetime.time.min, LOCAL_TZ)
++    start = day_start(first)
++    end = day_start(last + datetime.timedelta(days=1))
+     rows = db.execute(
+         sa.select(Donation.id, Donation.branch_id, Branch.code)
+         .join(Branch, Branch.id == Donation.branch_id)
+@@ -78,7 +77,7 @@ def donor_report(db: Session, year: int) -> list[DonorReportOut]:
+     for donor_id, count in db.execute(
+         sa.select(Donation.donor_id, Receiving.copies)
+         .join(Donation, Donation.id == Receiving.donation_id)
+-        .where(Receiving.received_on >= datetime.date(year, 1, 1), Receiving.received_on <= datetime.date(year, 12, 31))
++        .where(usage.received_in_year(year))
+     ):
+         copies[donor_id] += count
+     donors = db.scalars(sa.select(Donor).where(Donor.id.in_(list(values)))).all()
+diff --git a/lms/donations/review.py b/lms/donations/review.py
+index ef927d5..bd58244 100644
+--- a/lms/donations/review.py
++++ b/lms/donations/review.py
+@@ -13,10 +13,11 @@ from lms.branches.models import Branch
+ from lms.catalog.models import Book, Copy
+ from lms.core.errors import Conflict, ValidationFailed
+ from lms.donations import offers
+-from lms.donations.models import Donation, Donor
++from lms.donations.errors import inactive_branch, invalid_status
++from lms.donations.models import Donation, DonationItem, Donor
++from lms.donations.notices import notify_donor
+ from lms.donations.rules import DUPLICATE_COPIES, EXPECTED_DAYS, TOO_OLD_YEARS
+ from lms.donations.schemas import ReviewItemIn, SuggestionOut, SuggestionsOut
+-from lms.notifications.service import notify_donation
+ 
+ 
+ def _book_by_isbn(db: Session, isbn: str | None) -> Book | None:
+@@ -56,11 +57,10 @@ def suggestions(db: Session, now: datetime.datetime, donation: Donation) -> Sugg
+     return SuggestionsOut(items=result)
+ 
+ 
+-def review(
+-    db: Session, now: datetime.datetime, actor: User, donation: Donation, entries: list[ReviewItemIn]
+-) -> Donation:
+-    """LIB-DON-16 to LIB-DON-18."""
+-    items = {i.id: i for i in offers.items_of(db, donation.id)}
++def _entry_problems(
++    db: Session, items: dict[int, DonationItem], entries: list[ReviewItemIn]
++) -> list[dict[str, str]]:
++    """The validation problems of the review entries (LIB-DON-16)."""
+     problems: list[dict[str, str]] = []
+     seen: set[int] = set()
+     for index, entry in enumerate(entries):
+@@ -82,11 +82,11 @@ def review(
+                 problems.append({"field": f"{field}.book_id", "problem": f"book {entry.book_id} does not exist"})
+     if not problems and seen != set(items):
+         problems.append({"field": "items", "problem": "every item of the donation must be decided"})
+-    if problems:
+-        raise ValidationFailed(problems)
++    return problems
+ 
+-    if donation.status != "offered":
+-        raise offers.invalid_status(donation, "review")
++
++def _check_isbns(db: Session, items: dict[int, DonationItem], entries: list[ReviewItemIn]) -> None:
++    """An accepted item with an ISBN must be linked to the book with that ISBN (LIB-DON-17)."""
+     for entry in entries:
+         item = items[entry.item_id]
+         if entry.decision != "accepted" or item.isbn is None:
+@@ -99,25 +99,38 @@ def review(
+                 code="ISBN_MISMATCH",
+                 details={"item_id": item.id},
+             )
++
++
++def _apply_decision(item: DonationItem, entry: ReviewItemIn) -> None:
++    item.decision = entry.decision
++    if entry.decision == "accepted":
++        item.book_id = entry.book_id
++        item.accepted_quantity = entry.accepted_quantity
++        item.estimated_value = entry.estimated_value
++        item.decline_reason = None
++    else:
++        item.decline_reason = entry.decline_reason
++
++
++def review(
++    db: Session, now: datetime.datetime, actor: User, donation: Donation, entries: list[ReviewItemIn]
++) -> Donation:
++    """LIB-DON-16 to LIB-DON-18."""
++    items = {i.id: i for i in offers.items_of(db, donation.id)}
++    problems = _entry_problems(db, items, entries)
++    if problems:
++        raise ValidationFailed(problems)
++
++    if donation.status != "offered":
++        raise invalid_status(donation, "review")
++    _check_isbns(db, items, entries)
+     branch = db.get(Branch, donation.branch_id)
+     assert branch is not None
+     if not branch.is_active:
+-        raise Conflict(
+-            f"Branch {branch.code} is inactive",
+-            code="BRANCH_INACTIVE",
+-            details={"field": "branch_id", "id": branch.id},
+-        )
++        raise inactive_branch(branch)
+ 
+     for entry in entries:
+-        item = items[entry.item_id]
+-        item.decision = entry.decision
+-        if entry.decision == "accepted":
+-            item.book_id = entry.book_id
+-            item.accepted_quantity = entry.accepted_quantity
+-            item.estimated_value = entry.estimated_value
+-            item.decline_reason = None
+-        else:
+-            item.decline_reason = entry.decline_reason
++        _apply_decision(items[entry.item_id], entry)
+     accepted = sum(1 for i in items.values() if i.decision == "accepted")
+     declined = len(items) - accepted
+     donation.reviewed_at = now
+@@ -140,15 +153,12 @@ def review(
+             "expected_by": donation.expected_by.isoformat() if donation.expected_by is not None else None,
+         },
+     )
+-    donor = db.get(Donor, donation.donor_id)
+-    if donor is not None and donor.member_id is not None:
+-        notify_donation(
+-            db,
+-            now,
+-            donor.member_id,
+-            "donation_reviewed",
+-            f"Your donation {donation.id} was reviewed: {accepted} item(s) accepted, {declined} item(s) declined.",
+-            donation_id=donation.id,
+-        )
++    notify_donor(
++        db,
++        now,
++        db.get(Donor, donation.donor_id),
++        donation,
++        "donation_reviewed",
++        f"Your donation {donation.id} was reviewed: {accepted} item(s) accepted, {declined} item(s) declined.",
++    )
+     return donation
+-
+diff --git a/lms/donations/rules.py b/lms/donations/rules.py
+index b28dbfc..1c023ef 100644
+--- a/lms/donations/rules.py
++++ b/lms/donations/rules.py
+@@ -6,6 +6,8 @@ import datetime
+ from decimal import Decimal
+ from typing import Literal
+ 
++from lms.core.clock import LOCAL_TZ
++
+ OFFER_LIMIT = 3
+ EXPECTED_DAYS = 14
+ KEEP_DAYS = 180
+@@ -33,6 +35,11 @@ def level_of(value: Decimal) -> Level:
+     return "none"
+ 
+ 
++def day_start(day: datetime.date) -> datetime.datetime:
++    """The first moment of a local day."""
++    return datetime.datetime.combine(day, datetime.time.min, LOCAL_TZ)
++
++
+ def keep_until(acquired_on: datetime.date) -> datetime.date:
+     """LIB-DON-25."""
+     return acquired_on + datetime.timedelta(days=KEEP_DAYS)
+diff --git a/lms/donations/usage.py b/lms/donations/usage.py
+index ed39460..e41cd93 100644
+--- a/lms/donations/usage.py
++++ b/lms/donations/usage.py
+@@ -24,12 +24,17 @@ PENDING_RECEIVE_STATUSES = ("accepted", "partially_received")
+ # --- values and levels ----------------------------------------------------------------------
+ 
+ 
++def received_in_year(year: int) -> sa.ColumnElement[bool]:
++    """Condition: the receiving took place in ``year``."""
++    return sa.and_(Receiving.received_on >= datetime.date(year, 1, 1), Receiving.received_on <= datetime.date(year, 12, 31))
++
++
+ def year_values(db: Session, year: int, donor_ids: list[int] | None = None) -> dict[int, Decimal]:
+     """LIB-DON-30: the value per donor of the receivings with ``received_on`` in ``year``."""
+     stmt = (
+         sa.select(Donation.donor_id, Receiving.value)
+         .join(Donation, Donation.id == Receiving.donation_id)
+-        .where(Receiving.received_on >= datetime.date(year, 1, 1), Receiving.received_on <= datetime.date(year, 12, 31))
++        .where(received_in_year(year))
+     )
+     if donor_ids is not None:
+         stmt = stmt.where(Donation.donor_id.in_(donor_ids))
