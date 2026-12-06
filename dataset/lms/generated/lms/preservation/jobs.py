@@ -51,9 +51,18 @@ def _datetime(value: datetime.datetime | None) -> str | None:
     return format_datetime(value) if value is not None else None
 
 
-def job_out(db: Session, job: RepairJob, today: datetime.date) -> JobOut:
+def _amount(value: Decimal | None) -> str | None:
+    return format_amount(value) if value is not None else None
+
+
+def _copy_of(db: Session, job: RepairJob) -> Copy:
     copy = db.get(Copy, job.copy_id)
     assert copy is not None
+    return copy
+
+
+def job_out(db: Session, job: RepairJob, today: datetime.date) -> JobOut:
+    copy = _copy_of(db, job)
     title = db.scalar(sa.select(Book.title).where(Book.id == copy.book_id)) or ""
     claim = format_amount(copy.price) if job.status == "lost" and job.provider == "supplier" else None
     return JobOut(
@@ -67,7 +76,7 @@ def job_out(db: Session, job: RepairJob, today: datetime.date) -> JobOut:
         supplier_id=job.supplier_id,
         priority=job.priority,
         estimated_cost=format_amount(job.estimated_cost),
-        actual_cost=format_amount(job.actual_cost) if job.actual_cost is not None else None,
+        actual_cost=_amount(job.actual_cost),
         status=job.status,
         outcome=job.outcome,
         loan_id=job.loan_id,
@@ -87,20 +96,16 @@ def job_out(db: Session, job: RepairJob, today: datetime.date) -> JobOut:
     )
 
 
-def _unknown(field: str, what: str, value: int) -> ValidationFailed:
-    return ValidationFailed.single(field, f"{what} {value} does not exist")
-
-
 def _require_supplier(db: Session, supplier_id: int | None) -> Supplier | None:
     if supplier_id is None:
         return None
     supplier = db.get(Supplier, supplier_id)
     if supplier is None:
-        raise _unknown("supplier_id", "supplier", supplier_id)
+        raise ValidationFailed.single("supplier_id", f"supplier {supplier_id} does not exist")
     return supplier
 
 
-def _check_supplier_active(supplier: Supplier | None) -> None:
+def check_supplier_active(supplier: Supplier | None) -> None:
     if supplier is not None and not supplier.is_active:
         raise Conflict(
             f"Supplier {supplier.id} is inactive",
@@ -172,12 +177,8 @@ def create_job(
 
     if copy.status not in SENDABLE_COPY_STATUSES:
         raise invalid_status(copy, "a repair job")
-    job_id = usage.open_job_id(db, copy.id)
-    if job_id is not None:
-        raise Conflict(
-            f"Copy {copy.id} has an open repair job", code="COPY_HAS_REPAIR_JOB", details={"job_id": job_id}
-        )
-    _check_supplier_active(supplier)
+    usage.require_no_open_job(db, copy.id)
+    check_supplier_active(supplier)
     assert copy.current_branch_id is not None
     branch = db.get(Branch, copy.current_branch_id)
     assert branch is not None
@@ -218,7 +219,7 @@ def update_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob,
     supplier = _require_supplier(db, supplier_id)
     if job.status != "requested":
         raise invalid_job_status(job, "change")
-    _check_supplier_active(supplier)
+    check_supplier_active(supplier)
 
     values = dict(fields)
     old = {k: getattr(job, k) for k in values}
@@ -273,8 +274,7 @@ def cancel_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob)
 
 def start_repair(db: Session, now: datetime.datetime, job: RepairJob, shipment_id: int | None = None) -> None:
     """The effects of LIB-PRE-16 on an ``approved`` job: it is sent and its copy goes to repair."""
-    copy = db.get(Copy, job.copy_id)
-    assert copy is not None
+    copy = _copy_of(db, job)
     if copy.status not in SENDABLE_COPY_STATUSES:
         raise invalid_status(copy, "repair")
     set_status(copy, "in_repair")
@@ -314,8 +314,7 @@ def return_job(
         raise ValidationFailed.single("cost_note", "cost_note is required when the actual cost is over 120 % of the estimate")
     if job.status != "sent":
         raise invalid_job_status(job, "return")
-    copy = db.get(Copy, job.copy_id)
-    assert copy is not None
+    copy = _copy_of(db, job)
     job.status = "returned"
     job.returned_at = now
     job.outcome = outcome
@@ -344,8 +343,7 @@ def lose_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob) -
     """LIB-PRE-23."""
     if job.status != "sent":
         raise invalid_job_status(job, "loss")
-    copy = db.get(Copy, job.copy_id)
-    assert copy is not None
+    copy = _copy_of(db, job)
     job.status = "lost"
     set_status(copy, "lost")
     copy.current_branch_id = None
@@ -423,5 +421,4 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
         },
     )
     return len(overdue), len(newly), len(stale)
-
 
