@@ -13,6 +13,7 @@ from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
 
 OPEN_STATUSES = ("requested", "approved", "sent")
+COMMITTED_STATUSES = ("approved", "sent")
 
 
 class Inspection(Base):
