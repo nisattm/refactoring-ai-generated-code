@@ -21,6 +21,12 @@ from lms.fines.service import accrued_late_fees, create_fee, outstanding_fees
 from lms.members.models import Member
 from lms.notifications.service import notify_printing
 from lms.printing import quota
+from lms.printing.eligibility import (
+    require_not_passive,
+    require_printer_active,
+    require_queued,
+    require_valid_membership,
+)
 from lms.printing.models import Printer, PrintJob, PrintJobPackUse, PrintPack
 from lms.printing.rules import (
     DAILY_PAGE_LIMIT,
@@ -32,6 +38,7 @@ from lms.printing.rules import (
     sheets_of,
 )
 from lms.printing.schemas import ProcessOut, RefusedOut, ReleaseByCardOut
+from lms.printing.quota import Payment
 from lms.printing.usage import cancel_job
 
 
@@ -94,12 +101,8 @@ def send_job(
 ) -> PrintJob:
     """LIB-PRT-07 to LIB-PRT-10."""
     today = now.date()
-    if member.status == "passive":
-        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
-    if today > member.valid_until:
-        raise Conflict("The membership has expired", code="MEMBERSHIP_EXPIRED")
-    if printer.status != "active":
-        raise Conflict("The printer is not available", code="PRINTER_UNAVAILABLE", details={"status": printer.status})
+    require_valid_membership(member, today)
+    require_printer_active(printer)
     if color and not printer.color:
         raise Conflict("The printer cannot print in color", code="PRINTER_NO_COLOR")
     if duplex and not printer.duplex:
@@ -151,8 +154,7 @@ def send_job(
 
 def cancel(db: Session, now: datetime.datetime, actor: User, job: PrintJob) -> PrintJob:
     """LIB-PRT-12."""
-    if job.status != "queued":
-        raise Conflict("The print job is not queued", code="PRINT_JOB_NOT_QUEUED", details={"status": job.status})
+    require_queued(job)
     cancel_job(db, now, actor.id, job, None)
     return job
 
@@ -170,15 +172,28 @@ def release_job(
     check_inside: bool,
 ) -> PrintJob:
     """LIB-PRT-13 to LIB-PRT-18. Every check runs before the first change, so a refused job is left untouched."""
-    if job.status != "queued":
-        raise Conflict("The print job is not queued", code="PRINT_JOB_NOT_QUEUED", details={"status": job.status})
+    require_queued(job)
     member = db.get(Member, job.member_id)
     printer = db.get(Printer, job.printer_id)
     assert member is not None and printer is not None
-    if member.status == "passive":
-        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
-    if printer.status != "active":
-        raise Conflict("The printer is not available", code="PRINTER_UNAVAILABLE", details={"status": printer.status})
+    payment = _check_release(db, now, holidays, job, member, printer, check_inside=check_inside)
+    _apply_release(db, now, actor, job, member, printer, payment)
+    return job
+
+
+def _check_release(
+    db: Session,
+    now: datetime.datetime,
+    holidays: Container[datetime.date],
+    job: PrintJob,
+    member: Member,
+    printer: Printer,
+    *,
+    check_inside: bool,
+) -> Payment:
+    """The checks of LIB-PRT-13 to LIB-PRT-17 after the job is known to be queued; returns the payment plan."""
+    require_not_passive(member)
+    require_printer_active(printer)
     if not branch_open_now(db, now, holidays, printer.branch_id):
         raise Conflict("The branch is not open now", code="BRANCH_NOT_OPEN", details={"branch_id": printer.branch_id})
     if check_inside:
@@ -201,7 +216,12 @@ def release_job(
                 code="MEMBER_BLOCKED_BY_DEBT",
                 details={"amount": format_amount(payment.amount)},
             )
+    return payment
 
+
+def _apply_release(
+    db: Session, now: datetime.datetime, actor: User, job: PrintJob, member: Member, printer: Printer, payment: Payment
+) -> None:
     printer.paper_left -= job.sheets
     job.status = "printed"
     job.released_at = now
@@ -243,7 +263,6 @@ def release_job(
             "amount": format_amount(payment.amount),
         },
     )
-    return job
 
 
 def release_by_card(
