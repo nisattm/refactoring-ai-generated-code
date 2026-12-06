@@ -21,6 +21,7 @@ from lms.core.errors import (
 from lms.events.queries import open_event_ids_of_staff
 from lms.staff import leave as leave_service
 from lms.staff import shifts
+from lms.staff.errors import branch_inactive
 from lms.staff.models import LeaveRequest, Shift, StaffProfile
 from lms.staff.schemas import StaffOut, staff_out
 
@@ -117,11 +118,7 @@ def create_profile(
     if profile_of_user(db, user_id) is not None:
         raise Conflict("The user already has a staff profile", details={"field": "user_id"})
     if not branch.is_active:
-        raise Conflict(
-            f"Branch {branch.code} is inactive",
-            code="BRANCH_INACTIVE",
-            details={"field": "home_branch_id", "id": branch.id},
-        )
+        raise branch_inactive(branch, "home_branch_id")
     profile = StaffProfile(
         user_id=user_id,
         home_branch_id=home_branch_id,
@@ -181,11 +178,7 @@ def update_profile(
         if branch is None:
             raise reference_not_found("home_branch_id", fields["home_branch_id"])
         if not branch.is_active:
-            raise Conflict(
-                f"Branch {branch.code} is inactive",
-                code="BRANCH_INACTIVE",
-                details={"field": "home_branch_id", "id": branch.id},
-            )
+            raise branch_inactive(branch, "home_branch_id")
     old = _snapshot(profile)
     deactivating = profile.is_active and new["is_active"] is False
     if deactivating:
