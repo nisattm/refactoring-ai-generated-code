@@ -13,17 +13,14 @@ from lms.audit.service import changes, record
 from lms.auth.models import User
 from lms.catalog.models import Book, Copy
 from lms.catalog.service import is_lendable
-from lms.core.errors import Conflict, ValidationFailed
+from lms.core.errors import ValidationFailed
 from lms.courses import placement
 from lms.courses.courses import count_items
+from lms.courses.errors import business_error, course_closed, item_removed
 from lms.courses.models import Course, ReadingListItem, ReserveLoan
 from lms.courses.reserve import take_all_off_reserve
 from lms.courses.rules import MAX_ITEMS
 from lms.courses.schemas import ItemOut, item_fields
-
-
-def _error(code: str, message: str, **details: Any) -> Conflict:
-    return Conflict(message, code=code, details=details)
 
 
 # --- representation ---------------------------------------------------------------------------
@@ -91,22 +88,22 @@ def add_item(
     db: Session, now: datetime.datetime, actor: User, course: Course, fields: dict[str, Any]
 ) -> ReadingListItem:
     if course.status == "closed":
-        raise _error("INVALID_COURSE_STATUS", "The course is closed", status=course.status)
+        raise course_closed(course)
     book_id = fields["book_id"]
     if db.get(Book, book_id) is None:
         raise ValidationFailed.single("book_id", f"book {book_id} does not exist")
     if not is_lendable(db, book_id):
-        raise _error("BOOK_NOT_LENDABLE", "The book has no copy that can be lent", book_id=book_id)
+        raise business_error("BOOK_NOT_LENDABLE", "The book has no copy that can be lent", book_id=book_id)
     current = db.scalar(
         sa.select(ReadingListItem.id).where(
             ReadingListItem.course_id == course.id, ReadingListItem.book_id == book_id, ReadingListItem.status != "removed"
         )
     )
     if current is not None:
-        raise _error("DUPLICATE_ITEM", "The book is already on the reading list", item_id=current)
+        raise business_error("DUPLICATE_ITEM", "The book is already on the reading list", item_id=current)
     count = count_items(db, course.id)
     if count >= MAX_ITEMS:
-        raise _error("READING_LIST_FULL", "The reading list is full", limit=MAX_ITEMS)
+        raise business_error("READING_LIST_FULL", "The reading list is full", limit=MAX_ITEMS)
     item = ReadingListItem(course_id=course.id, position=count + 1, status="requested", added_at=now, **fields)
     db.add(item)
     db.flush()
@@ -131,12 +128,12 @@ def update_item(
     db: Session, now: datetime.datetime, actor: User, item: ReadingListItem, fields: dict[str, Any]
 ) -> ReadingListItem:
     if item.status == "removed":
-        raise _error("ITEM_REMOVED", "The reading list item was removed", id=item.id)
+        raise item_removed(item)
     wanted = fields.get("copies_wanted")
     if wanted is not None:
         reserved = placement.count_reserved(db, item.id)
         if wanted < reserved:
-            raise _error(
+            raise business_error(
                 "COPIES_WANTED_BELOW_RESERVE", "copies_wanted is below the copies on reserve", on_reserve=reserved
             )
     old = _details(item)
@@ -177,10 +174,10 @@ def remove_item(
     db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date], item: ReadingListItem
 ) -> ReadingListItem:
     if item.status == "removed":
-        raise _error("ITEM_REMOVED", "The reading list item was removed", id=item.id)
+        raise item_removed(item)
     loan_ids = placement.open_loan_ids(db, ReserveLoan.item_id == item.id)
     if loan_ids:
-        raise _error("RESERVE_COPY_ON_LOAN", "A copy of the item is on a reserve loan", loan_ids=loan_ids)
+        raise business_error("RESERVE_COPY_ON_LOAN", "A copy of the item is on a reserve loan", loan_ids=loan_ids)
     take_all_off_reserve(db, now, actor.id, holidays, Copy.reserve_item_id == item.id)
     old_position = item.position
     item.status = "removed"
