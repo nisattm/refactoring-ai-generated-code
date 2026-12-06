@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, BeforeValidator, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from lms.catalog.isbn import normalize_isbn
-from lms.core.money import Money, format_amount
+from lms.core.money import ZERO, Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.text import is_valid_email
 from lms.core.timeutil import format_datetime, parse_date
@@ -54,9 +54,9 @@ def fee_range_problems(
 ) -> list[dict[str, str]]:
     """The value rules of 26.1 for partners; ``None`` skips a field."""
     problems: list[dict[str, str]] = []
-    if request_fee is not None and not Decimal("0.00") <= request_fee <= MAX_REQUEST_FEE:
+    if request_fee is not None and not ZERO <= request_fee <= MAX_REQUEST_FEE:
         problems.append({"field": "request_fee", "problem": "request_fee must be between 0.00 and 50.00"})
-    if daily_late_fee is not None and not Decimal("0.00") <= daily_late_fee <= MAX_DAILY_LATE_FEE:
+    if daily_late_fee is not None and not ZERO <= daily_late_fee <= MAX_DAILY_LATE_FEE:
         problems.append({"field": "daily_late_fee", "problem": "daily_late_fee must be between 0.00 and 10.00"})
     if max_outgoing is not None and not 1 <= max_outgoing <= 20:
         problems.append({"field": "max_outgoing", "problem": "max_outgoing must be between 1 and 20"})
@@ -64,6 +64,7 @@ def fee_range_problems(
 
 
 # --- partners ---------------------------------------------------------------------
+
 
 class _RangeChecks:
     @field_validator("request_fee", "daily_late_fee", "max_outgoing", check_fields=False)
@@ -76,7 +77,6 @@ class _RangeChecks:
         if problems:
             raise ValueError(problems[0]["problem"])
         return value
-
 
 
 class PartnerCreateIn(_RangeChecks, RequestModel):
@@ -251,7 +251,7 @@ def request_out(r: IllRequest, today: datetime.date) -> RequestOut:
         reject_reason=r.reject_reason,
         created_at=format_datetime(r.created_at),
         overdue=overdue,
-        accrued_late_fee=format_amount(late_fee_on(r, today) if overdue else Decimal("0.00")),
+        accrued_late_fee=format_amount(late_fee_on(r, today) if overdue else ZERO),
     )
 
 

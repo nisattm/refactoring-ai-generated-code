@@ -30,10 +30,15 @@ def late_fee_on(request: IllRequest, returned_on: datetime.date) -> Decimal:
     return fee
 
 
+def overdue_condition(today: datetime.date) -> sa.ColumnElement[bool]:
+    """SQL form of ``is_overdue``: on loan and past the due date."""
+    return sa.and_(IllRequest.status == "on_loan", IllRequest.due_on < today)
+
+
 def overdue_requests(db: Session, member_id: int, today: datetime.date) -> list[IllRequest]:
     stmt = (
         sa.select(IllRequest)
-        .where(IllRequest.member_id == member_id, IllRequest.status == "on_loan", IllRequest.due_on < today)
+        .where(IllRequest.member_id == member_id, overdue_condition(today))
         .order_by(IllRequest.id)
     )
     return list(db.scalars(stmt))
@@ -46,6 +51,6 @@ def accrued_ill_late_fees(db: Session, member_id: int, today: datetime.date) -> 
 
 def count_overdue(db: Session, member_id: int, today: datetime.date) -> int:
     stmt = sa.select(sa.func.count()).select_from(IllRequest).where(
-        IllRequest.member_id == member_id, IllRequest.status == "on_loan", IllRequest.due_on < today
+        IllRequest.member_id == member_id, overdue_condition(today)
     )
     return db.scalar(stmt) or 0
