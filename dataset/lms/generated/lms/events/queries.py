@@ -109,6 +109,38 @@ def has_registration(db: Session, event_id: int) -> bool:
     return db.scalar(sa.select(EventRegistration.id).where(EventRegistration.event_id == event_id).limit(1)) is not None
 
 
+def has_active_registration(db: Session, event_id: int, member_id: int) -> bool:
+    stmt = (
+        sa.select(EventRegistration.id)
+        .where(
+            EventRegistration.event_id == event_id,
+            EventRegistration.member_id == member_id,
+            EventRegistration.status.in_(ACTIVE_REGISTRATION_STATUSES),
+        )
+        .limit(1)
+    )
+    return db.scalar(stmt) is not None
+
+
+def active_registrations(db: Session, event_id: int) -> list[EventRegistration]:
+    """The ``registered`` and ``waitlisted`` registrations of the event, ordered by id."""
+    stmt = (
+        sa.select(EventRegistration)
+        .where(EventRegistration.event_id == event_id, EventRegistration.status.in_(ACTIVE_REGISTRATION_STATUSES))
+        .order_by(EventRegistration.id)
+    )
+    return list(db.scalars(stmt))
+
+
+def registered_registrations(db: Session, event_id: int) -> list[EventRegistration]:
+    stmt = (
+        sa.select(EventRegistration)
+        .where(EventRegistration.event_id == event_id, EventRegistration.status == "registered")
+        .order_by(EventRegistration.id)
+    )
+    return list(db.scalars(stmt))
+
+
 def waiting_list(db: Session, event_id: int) -> list[EventRegistration]:
     """Waitlisted registrations in order of position."""
     stmt = (
@@ -162,6 +194,26 @@ def bans_in_force(db: Session, member_id: int, *days: datetime.date) -> list[Eve
     """Bans of the member in force on at least one of ``days``."""
     bans = db.scalars(sa.select(EventBan).where(EventBan.member_id == member_id).order_by(EventBan.id))
     return [ban for ban in bans if any(ban.in_force_on(d) for d in days)]
+
+
+def count_no_shows(
+    db: Session, member_id: int, first: datetime.date, last: datetime.date, *, after: datetime.date | None = None
+) -> int:
+    """No-show registrations of the member for events dated ``first``..``last`` (and after ``after`` if given)."""
+    stmt = (
+        sa.select(sa.func.count())
+        .select_from(EventRegistration)
+        .join(Event, Event.id == EventRegistration.event_id)
+        .where(
+            EventRegistration.member_id == member_id,
+            EventRegistration.status == "no_show",
+            Event.date >= first,
+            Event.date <= last,
+        )
+    )
+    if after is not None:
+        stmt = stmt.where(Event.date > after)
+    return db.scalar(stmt) or 0
 
 
 def latest_ban(db: Session, member_id: int) -> EventBan | None:
