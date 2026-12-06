@@ -13,6 +13,10 @@ DUE_SOON_WINDOW = datetime.timedelta(hours=24)
 DAILY_SESSIONS = 6
 DEFAULT_LOAN_DAYS = 14
 DEBT_BLOCK = Decimal("50.00")
+# Hold statuses of a hold that can still be cancelled.
+ACTIVE_HOLD_STATUSES = ("waiting", "ready")
+# Purchase order statuses that can be used for a license (LIB-DIG-06).
+ORDER_STATUSES_FOR_LICENSE = ("ordered", "partially_received", "received")
 
 
 @dataclasses.dataclass(frozen=True)

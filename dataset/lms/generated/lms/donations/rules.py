@@ -6,6 +6,8 @@ import datetime
 from decimal import Decimal
 from typing import Literal
 
+from lms.core.clock import LOCAL_TZ
+
 OFFER_LIMIT = 3
 EXPECTED_DAYS = 14
 KEEP_DAYS = 180
@@ -13,6 +15,7 @@ TOO_OLD_YEARS = 30
 DUPLICATE_COPIES = 3
 MAX_ITEMS = 30
 MAX_TOTAL_QUANTITY = 100
+MIN_YEAR = 1450
 
 Level = Literal["none", "bronze", "silver", "gold"]
 LEVEL_RANK = {"none": 0, "bronze": 1, "silver": 2, "gold": 3}
@@ -36,3 +39,13 @@ def level_of(value: Decimal) -> Level:
 def keep_until(acquired_on: datetime.date) -> datetime.date:
     """LIB-DON-25."""
     return acquired_on + datetime.timedelta(days=KEEP_DAYS)
+
+
+def year_bounds(year: int) -> tuple[datetime.date, datetime.date]:
+    """The first and the last day of the year."""
+    return datetime.date(year, 1, 1), datetime.date(year, 12, 31)
+
+
+def day_start(day: datetime.date) -> datetime.datetime:
+    """Local midnight at the start of the day."""
+    return datetime.datetime.combine(day, datetime.time.min, LOCAL_TZ)

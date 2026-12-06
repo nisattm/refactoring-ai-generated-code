@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
 
-from lms.core.money import Money
+from lms.core.money import ZERO, Money, format_amount
 from lms.core.schemas import RequestModel
 
 Condition = Literal["good", "worn", "fragile"]
@@ -21,15 +21,22 @@ MIN_YEAR = 2000
 MAX_YEAR = 2100
 MAX_BUDGET = Decimal("1000000.00")
 MAX_COST = Decimal("100000.00")
-ZERO = Decimal("0.00")
 
 Note = Annotated[str, Field(max_length=500)]
 
 
 def _cost(value: Decimal) -> Decimal:
     if not ZERO <= value <= MAX_COST:
-        raise ValueError("the cost must be between 0.00 and 100000.00")
+        raise ValueError(f"the cost must be between {format_amount(ZERO)} and {format_amount(MAX_COST)}")
     return value
+
+
+def check_supplier_rule(provider: str, supplier_id: int | None) -> None:
+    """LIB-PRE-08: ``supplier_id`` is required for ``supplier`` and null for ``in_house``."""
+    if provider == "supplier" and supplier_id is None:
+        raise ValueError("supplier_id is required for a supplier job")
+    if provider == "in_house" and supplier_id is not None:
+        raise ValueError("supplier_id must be null for an in-house job")
 
 
 # --- budgets -------------------------------------------------------------------------------
@@ -42,7 +49,7 @@ class BudgetIn(RequestModel):
     @classmethod
     def _amount(cls, value: Decimal) -> Decimal:
         if not ZERO <= value <= MAX_BUDGET:
-            raise ValueError("amount must be between 0.00 and 1000000.00")
+            raise ValueError(f"amount must be between {format_amount(ZERO)} and {format_amount(MAX_BUDGET)}")
         return value
 
 
@@ -93,14 +100,6 @@ class JobCreateIn(RequestModel):
     def _supplier(self) -> JobCreateIn:
         check_supplier_rule(self.provider, self.supplier_id)
         return self
-
-
-def check_supplier_rule(provider: str, supplier_id: int | None) -> None:
-    """LIB-PRE-08: ``supplier_id`` is required for ``supplier`` and null for ``in_house``."""
-    if provider == "supplier" and supplier_id is None:
-        raise ValueError("supplier_id is required for a supplier job")
-    if provider == "in_house" and supplier_id is not None:
-        raise ValueError("supplier_id must be null for an in-house job")
 
 
 class JobPatchIn(RequestModel):

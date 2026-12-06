@@ -19,6 +19,8 @@ FAIL_WINDOW = datetime.timedelta(hours=24)
 QUEUE_EXPIRY = datetime.timedelta(hours=24)
 DEBT_BLOCK = Decimal("50.00")
 MAX_REPORT_DAYS = 365
+MAX_JOB_PAGES = 500
+MAX_COPIES = 20
 FAILED_WAIVE_REASON = "Failed print"
 
 
