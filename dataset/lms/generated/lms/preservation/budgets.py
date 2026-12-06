@@ -113,4 +113,3 @@ def inspections_stmt(copy_id: int) -> sa.Select[tuple[Inspection]]:
         .order_by(Inspection.inspected_at.desc(), Inspection.id.desc())
     )
 
-
