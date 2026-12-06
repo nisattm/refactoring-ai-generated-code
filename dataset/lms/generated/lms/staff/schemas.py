@@ -11,6 +11,7 @@ from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime
 from lms.rooms.schemas import HHMM, DateValue, format_time
 from lms.staff.models import LeaveRequest, Shift, StaffProfile
+from lms.staff.timing import round_hours
 
 Employment = Literal["full_time", "part_time"]
 ShiftStatus = Literal["planned", "cancelled", "completed", "missed"]
@@ -248,7 +249,7 @@ def staff_out(profile: StaffProfile, full_name: str, email: str) -> StaffOut:
 
 
 def shift_hours(shift: Shift) -> float:
-    return round(shift.minutes / 60, 1)
+    return round_hours(shift.minutes)
 
 
 def shift_out(shift: Shift, staff_name: str) -> ShiftOut:
