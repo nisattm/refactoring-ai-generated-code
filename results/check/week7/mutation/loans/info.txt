@@ -1,0 +1,2 @@
+module=loans children=8 mutmut=3.8.1
+seconds=32426
