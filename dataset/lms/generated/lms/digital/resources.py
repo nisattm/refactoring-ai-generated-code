@@ -11,12 +11,13 @@ from sqlalchemy.orm import Session
 from lms.audit.service import changes
 from lms.auth.models import User
 from lms.catalog.models import Book
-from lms.core.errors import NotFound, ValidationFailed
+from lms.core.errors import Conflict, NotFound, ValidationFailed
+from lms.core.money import format_amount
 from lms.core.text import normalize
 from lms.digital import state
 from lms.digital.models import DigitalHold, DigitalLicense, DigitalResource
 from lms.digital.queue import cancel_hold, move_queue
-from lms.digital.rules import DEFAULT_LOAN_DAYS
+from lms.digital.rules import ACTIVE_HOLD_STATUSES, DEFAULT_LOAN_DAYS, ORDER_STATUSES_FOR_LICENSE
 from lms.digital.schemas import (
     LicenseCreateIn,
     LicensePatchIn,
@@ -25,10 +26,7 @@ from lms.digital.schemas import (
     ResourceOut,
     resource_out,
 )
-from lms.core.money import format_amount
 from lms.purchasing.models import PurchaseOrder
-
-ORDER_STATUSES_FOR_LICENSE = ("ordered", "partially_received", "received")
 
 
 def _problem(field: str, text: str) -> dict[str, str]:
@@ -52,8 +50,7 @@ def counts_out(db: Session, resource: DigitalResource, now: datetime.datetime) -
     return resource_out(resource, capacity=capacity, in_use=in_use, available=available, waiting_holds=waiting)
 
 
-def create_resource(db: Session, now: datetime.datetime, actor: User, body: ResourceCreateIn) -> DigitalResource:
-    """LIB-DIG-01."""
+def _create_problems(db: Session, body: ResourceCreateIn) -> list[dict[str, str]]:
     problems: list[dict[str, str]] = []
     if body.kind == "database":
         if body.book_id is not None:
@@ -62,6 +59,12 @@ def create_resource(db: Session, now: datetime.datetime, actor: User, body: Reso
             problems.append(_problem("loan_days", "loan_days is only allowed for an ebook"))
     elif body.book_id is not None and db.get(Book, body.book_id) is None:
         problems.append(_problem("book_id", f"book {body.book_id} does not exist"))
+    return problems
+
+
+def create_resource(db: Session, now: datetime.datetime, actor: User, body: ResourceCreateIn) -> DigitalResource:
+    """LIB-DIG-01."""
+    problems = _create_problems(db, body)
     if problems:
         raise ValidationFailed(problems)
     loan_days = None
@@ -95,18 +98,13 @@ def create_resource(db: Session, now: datetime.datetime, actor: User, body: Reso
     return resource
 
 
-def update_resource(
-    db: Session, now: datetime.datetime, actor: User, resource: DigitalResource, fields: dict[str, Any]
-) -> DigitalResource:
-    """LIB-DIG-02, LIB-DIG-03."""
+def _patch_problems(db: Session, resource: DigitalResource, fields: dict[str, Any]) -> list[dict[str, str]]:
     problems: list[dict[str, str]] = []
     if resource.kind == "database":
         if fields.get("book_id") is not None:
             problems.append(_problem("book_id", "book_id is only allowed for an ebook"))
         if fields.get("loan_days") is not None:
             problems.append(_problem("loan_days", "loan_days is only allowed for an ebook"))
-        fields.pop("book_id", None)
-        fields.pop("loan_days", None)
     else:
         if "loan_days" in fields and fields["loan_days"] is None:
             problems.append(_problem("loan_days", "loan_days must not be null for an ebook"))
@@ -115,8 +113,20 @@ def update_resource(
     for name in ("title", "provider", "is_active"):
         if name in fields and fields[name] is None:
             problems.append(_problem(name, f"{name} must not be null"))
+    return problems
+
+
+def update_resource(
+    db: Session, now: datetime.datetime, actor: User, resource: DigitalResource, fields: dict[str, Any]
+) -> DigitalResource:
+    """LIB-DIG-02, LIB-DIG-03."""
+    fields = dict(fields)
+    problems = _patch_problems(db, resource, fields)
     if problems:
         raise ValidationFailed(problems)
+    if resource.kind == "database":
+        fields.pop("book_id", None)
+        fields.pop("loan_days", None)
 
     old = {name: getattr(resource, name) for name in fields}
     for name, value in fields.items():
@@ -135,8 +145,8 @@ def _on_deactivated(db: Session, now: datetime.datetime, actor_id: int, resource
     """LIB-DIG-03."""
     holds = db.scalars(
         sa.select(DigitalHold)
-        .where(DigitalHold.resource_id == resource.id, DigitalHold.status.in_(("waiting", "ready")))
-        .order_by(DigitalHold.created_at, DigitalHold.id)
+        .where(DigitalHold.resource_id == resource.id, DigitalHold.status.in_(ACTIVE_HOLD_STATUSES))
+        .order_by(*state.HOLD_QUEUE_ORDER)
     )
     for hold in list(holds):
         cancel_hold(db, now, actor_id, hold, "resource_inactive")
@@ -148,12 +158,13 @@ def resource_list_stmt(
     *, kind: str | None, is_active: bool | None, q: str | None, book_id: int | None
 ) -> sa.Select[tuple[DigitalResource]]:
     stmt = sa.select(DigitalResource).order_by(DigitalResource.title_key, DigitalResource.id)
-    if kind is not None:
-        stmt = stmt.where(DigitalResource.kind == kind)
-    if is_active is not None:
-        stmt = stmt.where(DigitalResource.is_active == is_active)
-    if book_id is not None:
-        stmt = stmt.where(DigitalResource.book_id == book_id)
+    for column, value in (
+        (DigitalResource.kind, kind),
+        (DigitalResource.is_active, is_active),
+        (DigitalResource.book_id, book_id),
+    ):
+        if value is not None:
+            stmt = stmt.where(column == value)
     if q is not None and q.strip():
         needle = normalize(q.strip())
         stmt = stmt.where(
@@ -165,7 +176,9 @@ def resource_list_stmt(
     return stmt
 
 
-def calendar(db: Session, resource: DigitalResource, first: datetime.date, last: datetime.date) -> list[tuple[datetime.date, int]]:
+def calendar(
+    db: Session, resource: DigitalResource, first: datetime.date, last: datetime.date
+) -> list[tuple[datetime.date, int]]:
     """LIB-DIG-13."""
     licenses = state.licenses_of(db, resource.id)
     days: list[tuple[datetime.date, int]] = []
@@ -182,7 +195,10 @@ def calendar(db: Session, resource: DigitalResource, first: datetime.date, last:
 def get_license_or_404(db: Session, license_id: int) -> DigitalLicense:
     lic = db.get(DigitalLicense, license_id)
     if lic is None:
-        raise NotFound(f"Digital license {license_id} does not exist", details={"resource": "digital_license", "id": license_id})
+        raise NotFound(
+            f"Digital license {license_id} does not exist",
+            details={"resource": "digital_license", "id": license_id},
+        )
     return lic
 
 
@@ -192,6 +208,20 @@ def _copies_problem(resource: DigitalResource, copies: int) -> dict[str, str] | 
         unit = "copies" if resource.kind == "ebook" else "seats"
         return _problem("copies", f"copies must be 1-{upper} {unit} for this resource")
     return None
+
+
+def _ends_on_problem(model: str, ends_on: datetime.date | None) -> dict[str, str] | None:
+    """A perpetual license has no ``ends_on``, a subscription requires one."""
+    if model == "perpetual":
+        if ends_on is not None:
+            return _problem("ends_on", "a perpetual license has no ends_on")
+    elif ends_on is None:
+        return _problem("ends_on", "ends_on is required for a subscription")
+    return None
+
+
+def _invalid_status(status: str, message: str) -> Conflict:
+    return state.error("INVALID_LICENSE_STATUS", message, status=status)
 
 
 def _check_order(db: Session, order_id: int | None, problems: list[dict[str, str]]) -> PurchaseOrder | None:
@@ -239,12 +269,9 @@ def add_license(
     problems: list[dict[str, str]] = []
     if (problem := _copies_problem(resource, body.copies)) is not None:
         problems.append(problem)
-    if body.model == "perpetual":
-        if body.ends_on is not None:
-            problems.append(_problem("ends_on", "a perpetual license has no ends_on"))
-    elif body.ends_on is None:
-        problems.append(_problem("ends_on", "ends_on is required for a subscription"))
-    elif body.ends_on < body.starts_on:
+    if (problem := _ends_on_problem(body.model, body.ends_on)) is not None:
+        problems.append(problem)
+    elif body.ends_on is not None and body.ends_on < body.starts_on:
         problems.append(_problem("ends_on", "ends_on must not be before starts_on"))
     order = _check_order(db, body.order_id, problems)
     if problems:
@@ -266,33 +293,44 @@ def add_license(
     return lic
 
 
+def _license_patch_problems(
+    resource: DigitalResource, lic: DigitalLicense, body: LicensePatchIn, fields: set[str]
+) -> list[dict[str, str]]:
+    problems: list[dict[str, str]] = []
+    if "copies" in fields and (problem := _copies_problem(resource, body.copies)) is not None:
+        problems.append(problem)
+    if "ends_on" in fields and (problem := _ends_on_problem(lic.model, body.ends_on)) is not None:
+        problems.append(problem)
+    return problems
+
+
+def _check_license_patch_state(
+    lic: DigitalLicense, body: LicensePatchIn, fields: set[str], today: datetime.date, changes_ends: bool
+) -> None:
+    """The license must be in a status that allows the change (LIB-DIG-10)."""
+    status = lic.status_on(today)
+    if ("copies" in fields or "cost" in fields) and status != "pending":
+        raise _invalid_status(status, "copies and cost can only be changed while the license is pending")
+    if changes_ends and status not in ("pending", "active"):
+        raise _invalid_status(status, "ends_on can only be changed while the license is pending or active")
+    if changes_ends:
+        assert body.ends_on is not None
+        if body.ends_on < today or body.ends_on < lic.starts_on:
+            raise ValidationFailed.single("ends_on", "ends_on must not be before today or before starts_on")
+
+
 def update_license(
     db: Session, now: datetime.datetime, actor: User, lic: DigitalLicense, body: LicensePatchIn
 ) -> DigitalLicense:
     """LIB-DIG-10."""
     fields = body.model_fields_set
     resource = state.get_resource_or_404(db, lic.resource_id)
-    today = now.date()
-    problems: list[dict[str, str]] = []
-    if "copies" in fields and (problem := _copies_problem(resource, body.copies)) is not None:
-        problems.append(problem)
-    if "ends_on" in fields and body.ends_on is None and lic.model == "subscription":
-        problems.append(_problem("ends_on", "ends_on is required for a subscription"))
-    if "ends_on" in fields and body.ends_on is not None and lic.model == "perpetual":
-        problems.append(_problem("ends_on", "a perpetual license has no ends_on"))
+    problems = _license_patch_problems(resource, lic, body, fields)
     if problems:
         raise ValidationFailed(problems)
 
-    status = lic.status_on(today)
-    if ("copies" in fields or "cost" in fields) and status != "pending":
-        raise state.error("INVALID_LICENSE_STATUS", "copies and cost can only be changed while the license is pending", status=status)
     changes_ends = "ends_on" in fields and body.ends_on is not None
-    if changes_ends and status not in ("pending", "active"):
-        raise state.error("INVALID_LICENSE_STATUS", "ends_on can only be changed while the license is pending or active", status=status)
-    if changes_ends:
-        assert body.ends_on is not None
-        if body.ends_on < today or body.ends_on < lic.starts_on:
-            raise ValidationFailed.single("ends_on", "ends_on must not be before today or before starts_on")
+    _check_license_patch_state(lic, body, fields, now.date(), changes_ends)
     if "copies" in fields:
         lic.copies = body.copies
     if "cost" in fields:
@@ -308,11 +346,17 @@ def cancel_license(db: Session, now: datetime.datetime, actor: User, lic: Digita
     """LIB-DIG-07."""
     status = lic.status_on(now.date())
     if status in ("cancelled", "ended"):
-        raise state.error("INVALID_LICENSE_STATUS", f"The license is {status}", status=status)
+        raise _invalid_status(status, f"The license is {status}")
     lic.cancelled_on = now.date()
     state.audit(
-        db, now, actor.id, "digital_license_cancelled", "digital_license", lic.id,
-        resource_id=lic.resource_id, cancelled_on=lic.cancelled_on.isoformat(),
+        db,
+        now,
+        actor.id,
+        "digital_license_cancelled",
+        "digital_license",
+        lic.id,
+        resource_id=lic.resource_id,
+        cancelled_on=lic.cancelled_on.isoformat(),
     )
     return lic
 
@@ -342,7 +386,7 @@ def renew_license(
     if lic.model != "subscription":
         raise state.error("NOT_A_SUBSCRIPTION", "Only a subscription can be renewed")
     if status not in ("active", "ended"):
-        raise state.error("INVALID_LICENSE_STATUS", f"The license is {status}", status=status)
+        raise _invalid_status(status, f"The license is {status}")
     if is_renewed(db, lic):
         raise state.error("ALREADY_RENEWED", "The subscription was already renewed")
     assert lic.ends_on is not None
@@ -383,8 +427,8 @@ def expiring_licenses(db: Session, today: datetime.date, days: int) -> list[tupl
         .where(DigitalLicense.model == "subscription", DigitalLicense.ends_on >= today, DigitalLicense.ends_on <= last)
         .order_by(DigitalLicense.ends_on, DigitalLicense.id)
     )
-    result = []
-    for lic, title in db.execute(stmt):
-        if lic.status_on(today) == "active" and not is_renewed(db, lic):
-            result.append((lic, title))
-    return result
+    return [
+        (lic, title)
+        for lic, title in db.execute(stmt)
+        if lic.status_on(today) == "active" and not is_renewed(db, lic)
+    ]

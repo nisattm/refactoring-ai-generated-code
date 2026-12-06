@@ -80,6 +80,16 @@ class DigitalLoan(Base):
         """An ``open`` loan before its ``due_at`` (25.1)."""
         return self.status == "open" and now < self.due_at
 
+    @classmethod
+    def active_clause(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
+        """SQL form of :meth:`is_active`."""
+        return sa.and_(cls.status == "open", cls.due_at > now)
+
+    @classmethod
+    def finished_clause(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
+        """An ``open`` loan that reached its ``due_at`` (it is shown as ``expired``)."""
+        return sa.and_(cls.status == "open", cls.due_at <= now)
+
     def effective_status(self, now: datetime.datetime) -> str:
         if self.status == "open" and now >= self.due_at:
             return "expired"
@@ -109,8 +119,15 @@ class DigitalHold(Base):
         """A ``ready`` hold past its ``ready_until`` (25.1)."""
         return self.status == "ready" and self.ready_until is not None and now > self.ready_until
 
-    def is_kept(self, now: datetime.datetime) -> bool:
-        return self.status == "ready" and not self.is_lapsed(now)
+    @classmethod
+    def kept_clause(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
+        """A ``ready`` hold that is not lapsed: it keeps a copy."""
+        return sa.and_(cls.status == "ready", cls.ready_until >= now)
+
+    @classmethod
+    def holding_clause(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
+        """A ``waiting`` hold or a ``ready`` hold that is not lapsed."""
+        return sa.or_(cls.status == "waiting", cls.kept_clause(now))
 
 
 class DigitalSession(Base):
@@ -126,3 +143,8 @@ class DigitalSession(Base):
 
     def is_open(self, now: datetime.datetime) -> bool:
         return self.closed_at is None and now < self.expires_at
+
+    @classmethod
+    def open_clause(cls, now: datetime.datetime) -> sa.ColumnElement[bool]:
+        """SQL form of :meth:`is_open`."""
+        return sa.and_(cls.closed_at.is_(None), cls.expires_at > now)

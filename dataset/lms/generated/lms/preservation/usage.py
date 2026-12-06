@@ -12,10 +12,10 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.catalog.models import Copy
-from lms.core.clock import LOCAL_TZ
 from lms.core.errors import Conflict
 from lms.core.money import ZERO
-from lms.preservation.models import OPEN_STATUSES, Budget, RepairJob
+from lms.preservation import rules
+from lms.preservation.models import COMMITTED_STATUSES, LOST, OPEN_STATUSES, RETURNED, SENT, Budget, RepairJob
 
 
 # --- budgets (LIB-PRE-02) ------------------------------------------------------------------
@@ -27,8 +27,8 @@ def budget_of(db: Session, branch_id: int, year: int) -> Budget | None:
 
 def jobs_of_budget_year(db: Session, branch_id: int | None, year: int) -> list[RepairJob]:
     """The jobs (of the branch, or of all branches) whose budget year (the year of ``approved_at``) is ``year``."""
-    first = datetime.datetime(year, 1, 1, tzinfo=LOCAL_TZ)
-    after = datetime.datetime(year + 1, 1, 1, tzinfo=LOCAL_TZ)
+    first = rules.local_midnight(datetime.date(year, 1, 1))
+    after = rules.local_midnight(datetime.date(year + 1, 1, 1))
     stmt = sa.select(RepairJob).where(RepairJob.approved_at >= first, RepairJob.approved_at < after)
     if branch_id is not None:
         stmt = stmt.where(RepairJob.branch_id == branch_id)
@@ -40,11 +40,11 @@ def committed_and_spent(jobs: list[RepairJob]) -> tuple[Decimal, Decimal]:
     committed = ZERO
     spent = ZERO
     for job in jobs:
-        if job.status in ("approved", "sent"):
+        if job.status in COMMITTED_STATUSES:
             committed += job.estimated_cost
-        elif job.status == "returned":
+        elif job.status == RETURNED:
             spent += job.actual_cost if job.actual_cost is not None else ZERO
-        elif job.status == "lost":
+        elif job.status == LOST:
             spent += job.estimated_cost
     return committed, spent
 
@@ -82,6 +82,6 @@ def expected_back(db: Session, book_id: int, branch_id: int) -> datetime.date | 
     stmt = (
         sa.select(sa.func.max(RepairJob.due_back))
         .join(Copy, Copy.id == RepairJob.copy_id)
-        .where(Copy.book_id == book_id, RepairJob.branch_id == branch_id, RepairJob.status == "sent")
+        .where(Copy.book_id == book_id, RepairJob.branch_id == branch_id, RepairJob.status == SENT)
     )
     return db.scalar(stmt)
