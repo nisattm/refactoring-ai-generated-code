@@ -17,7 +17,8 @@ from lms.events.rules import EVENT_RULES
 from lms.fines import service as fines
 from lms.members.models import Member
 from lms.programs import ranking
-from lms.programs.models import Participation, Program
+from lms.programs.errors import invalid_program_status, participation_not_active
+from lms.programs.models import COUNTED_STATUSES, Participation, Program
 from lms.programs.programs import counts
 from lms.programs.rules import DEBT_BLOCK, PROGRAM_LIMIT
 from lms.programs.schemas import (
@@ -69,11 +70,13 @@ def join(
             details={"audience": program.audience},
         )
     existing = find(db, program.id, member.id)
-    if existing is not None and existing.status in ("active", "completed"):
+    if existing is not None and existing.status in COUNTED_STATUSES:
         raise Conflict("The member already joined", code="ALREADY_JOINED", details={"participation_id": existing.id})
     participants, _ = counts(db, program.id)
     if program.max_participants is not None and participants >= program.max_participants:
-        raise Conflict("The program is full", code="PROGRAM_FULL", details={"max_participants": program.max_participants})
+        raise Conflict(
+            "The program is full", code="PROGRAM_FULL", details={"max_participants": program.max_participants}
+        )
     debt = fines.outstanding_fees(db, member.id) + fines.accrued_late_fees(db, member.id, now, holidays)
     if debt >= DEBT_BLOCK:
         raise Conflict(
@@ -134,15 +137,9 @@ def leave(db: Session, now: datetime.datetime, actor: User, program: Program, me
             details={"resource": "participation", "program_id": program.id, "member_id": member.id},
         )
     if participation.status != "active":
-        raise Conflict(
-            "The participation is not active",
-            code="PARTICIPATION_NOT_ACTIVE",
-            details={"status": participation.status},
-        )
+        raise participation_not_active(participation)
     if program.status == "closed":
-        raise Conflict(
-            "The program status does not allow this", code="INVALID_PROGRAM_STATUS", details={"status": program.status}
-        )
+        raise invalid_program_status(program)
     participation.status = "left"
     participation.left_at = now
     participation.leave_reason = "member_request"
@@ -170,7 +167,9 @@ def member_programs_stmt(member_id: int) -> sa.Select[tuple[Participation]]:
     )
 
 
-def member_program_out(db: Session, participation: Participation, rank_cache: dict[int, dict[int, int]]) -> MemberProgramOut:
+def member_program_out(
+    db: Session, participation: Participation, rank_cache: dict[int, dict[int, int]]
+) -> MemberProgramOut:
     program = db.get(Program, participation.program_id)
     assert program is not None
     if program.id not in rank_cache:
@@ -247,7 +246,9 @@ def leaderboard(db: Session, program_id: int, *, staff: bool) -> list[Leaderboar
 def certificate(db: Session, participation: Participation) -> CertificateOut:
     """LIB-RDP-34."""
     if participation.completed_at is None or participation.completion_no is None:
-        raise Conflict("The participation is not completed", code="NOT_COMPLETED", details={"status": participation.status})
+        raise Conflict(
+            "The participation is not completed", code="NOT_COMPLETED", details={"status": participation.status}
+        )
     program = db.get(Program, participation.program_id)
     member = db.get(Member, participation.member_id)
     assert program is not None and member is not None

@@ -22,8 +22,8 @@ from lms.equipment.models import (
     EquipmentTraining,
     EquipmentType,
 )
+from lms.equipment.limits import type_range_problems
 from lms.equipment.rules import valid_training_until
-from lms.equipment.schemas import type_range_problems
 from lms.members.models import Member
 from lms.notifications.service import notify_equipment
 
@@ -67,15 +67,33 @@ def item_counts(db: Session, type_id: int) -> tuple[int, int]:
     return total or 0, available or 0
 
 
-def _type_snapshot(t: EquipmentType) -> dict[str, Any]:
+def _type_values(t: EquipmentType) -> dict[str, Any]:
+    """The updatable fields of a type with their stored values."""
     return {
         "name": t.name,
         "period": t.period,
-        "hourly_late_fee": format_amount(t.hourly_late_fee),
+        "hourly_late_fee": t.hourly_late_fee,
         "requires_training": t.requires_training,
         "max_open_per_member": t.max_open_per_member,
         "is_active": t.is_active,
     }
+
+
+def _type_snapshot(t: EquipmentType) -> dict[str, Any]:
+    """``_type_values`` as written to the audit log."""
+    values = _type_values(t)
+    values["hourly_late_fee"] = format_amount(values["hourly_late_fee"])
+    return values
+
+
+def booked_reservations(db: Session, *criteria: Any) -> list[EquipmentReservation]:
+    """The ``booked`` reservations matching all ``criteria``, in the order of their start."""
+    stmt = (
+        sa.select(EquipmentReservation)
+        .where(EquipmentReservation.status == "booked", *criteria)
+        .order_by(EquipmentReservation.starts_at, EquipmentReservation.id)
+    )
+    return list(db.scalars(stmt))
 
 
 def create_type(
@@ -125,7 +143,7 @@ def update_type(
     db: Session, now: datetime.datetime, actor: User, equipment_type: EquipmentType, fields: dict[str, Any]
 ) -> EquipmentType:
     """LIB-EQ-04, LIB-EQ-05. ``fields`` holds only the fields present in the request."""
-    new = {name: fields.get(name, value) for name, value in _type_snapshot_raw(equipment_type).items()}
+    new = {name: fields.get(name, value) for name, value in _type_values(equipment_type).items()}
     problems = type_range_problems(
         equipment_type.period_unit, new["period"], new["hourly_late_fee"], new["max_open_per_member"]
     )
@@ -148,25 +166,9 @@ def update_type(
             details=diff,
         )
     if deactivating:
-        stmt = (
-            sa.select(EquipmentReservation)
-            .where(EquipmentReservation.type_id == equipment_type.id, EquipmentReservation.status == "booked")
-            .order_by(EquipmentReservation.starts_at, EquipmentReservation.id)
-        )
-        for reservation in list(db.scalars(stmt)):
+        for reservation in booked_reservations(db, EquipmentReservation.type_id == equipment_type.id):
             cancel_reservation(db, now, actor.id, reservation, "type_inactive", equipment_type)
     return equipment_type
-
-
-def _type_snapshot_raw(t: EquipmentType) -> dict[str, Any]:
-    return {
-        "name": t.name,
-        "period": t.period,
-        "hourly_late_fee": t.hourly_late_fee,
-        "requires_training": t.requires_training,
-        "max_open_per_member": t.max_open_per_member,
-        "is_active": t.is_active,
-    }
 
 
 def cancel_reservation(

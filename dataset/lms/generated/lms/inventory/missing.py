@@ -76,7 +76,7 @@ def found_copy(
 ) -> Copy:
     """LIB-INV-22."""
     require_active_branch(db, "branch_id", branch_id)
-    if copy.status not in ("missing", "lost"):
+    if copy.status not in rules.LOST_STATUSES:
         raise invalid_status(copy, "marking as found")
     previous = copy.status
     restore_copy(db, now, actor.id, holidays, copy, branch_id)
