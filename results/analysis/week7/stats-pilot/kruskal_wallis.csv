@@ -1,0 +1,10 @@
+measure,n,kruskal_h,p,p_method,p_chi2
+mean_cc_best_delta,3,,,not enough runs,
+mean_cognitive_best_delta,3,,,not enough runs,
+mi_weighted_best_delta,3,,,not enough runs,
+duplication_pct_best_delta,3,,,not enough runs,
+smell_count_best_delta,3,,,not enough runs,
+usd_raw,3,,,not enough runs,
+claude_s,3,,,not enough runs,
+duration_s,3,,,not enough runs,
+output_tokens,3,,,not enough runs,
