@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
 
-from lms.core.money import Money
+from lms.core.money import ZERO, Money
 from lms.core.schemas import RequestModel
 
 Condition = Literal["good", "worn", "fragile"]
@@ -21,7 +21,6 @@ MIN_YEAR = 2000
 MAX_YEAR = 2100
 MAX_BUDGET = Decimal("1000000.00")
 MAX_COST = Decimal("100000.00")
-ZERO = Decimal("0.00")
 
 Note = Annotated[str, Field(max_length=500)]
 
