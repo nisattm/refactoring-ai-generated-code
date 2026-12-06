@@ -8,7 +8,17 @@ from lms.catalog.models import Copy
 from lms.core.errors import Conflict
 
 CopyStatus = Literal[
-    "available", "on_loan", "on_hold", "in_transfer", "damaged", "lost", "withdrawn", "at_partner", "on_reserve", "in_repair", "missing"
+    "available",
+    "on_loan",
+    "on_hold",
+    "in_transfer",
+    "damaged",
+    "lost",
+    "withdrawn",
+    "at_partner",
+    "on_reserve",
+    "in_repair",
+    "missing",
 ]
 
 ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {

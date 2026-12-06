@@ -19,8 +19,8 @@ from lms.core.errors import Conflict, NotFound, ValidationFailed
 from lms.events.queries import events_using_room
 from lms.rooms.lifecycle import cancel_booking
 from lms.rooms.models import Room, RoomBooking
-from lms.rooms.queries import bookings_on, is_active, is_person
-from lms.rooms.rules import ACTIVE_STATUSES
+from lms.rooms.queries import bookings_on, bookings_where, filter_rooms, is_active, is_person
+from lms.rooms.rules import ACTIVE_STATUSES, overlaps
 from lms.rooms.schemas import (
     AvailabilityOut,
     SlotOut,
@@ -166,15 +166,17 @@ def update_room(db: Session, now: datetime.datetime, actor: User, room: Room, fi
             db, at=now, event="room_updated", actor_user_id=actor.id, entity_type="room", entity_id=room.id, details=diff
         )
     if deactivating:
-        stmt = (
-            sa.select(RoomBooking)
-            .where(RoomBooking.room_id == room.id, RoomBooking.status == "booked", RoomBooking.date >= now.date())
-            .order_by(RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
-        )
-        for booking in list(db.scalars(stmt)):
-            if booking.start_at > now:
-                cancel_booking(db, now, actor.id, booking, "room_closed")
+        _cancel_future_bookings(db, now, actor, room)
     return room
+
+
+def _cancel_future_bookings(db: Session, now: datetime.datetime, actor: User, room: Room) -> None:
+    """LIB-ROOM-06: a deactivated room cancels its ``booked`` bookings that start after now."""
+    for booking in bookings_where(
+        db, RoomBooking.room_id == room.id, RoomBooking.status == "booked", RoomBooking.date >= now.date()
+    ):
+        if booking.start_at > now:
+            cancel_booking(db, now, actor.id, booking, "room_closed")
 
 
 # --- availability ---------------------------------------------------------------------
@@ -217,7 +219,7 @@ def availability(
     slots: list[SlotOut] = []
     for start, end in _slots(room):
         booking = next((b for b in active if b.start_time <= start and end <= b.end_time), None)
-        in_event = any(e.start_time < end and start < e.end_time for e in events)
+        in_event = any(overlaps(e.start_time, e.end_time, start, end) for e in events)
         shown = booking is not None and (staff or (member_id is not None and is_person(booking, member_id)))
         slots.append(
             SlotOut(
@@ -228,31 +230,6 @@ def availability(
             )
         )
     return AvailabilityOut(room_id=room.id, date=day.isoformat(), open=True, slots=slots)
-
-
-def filter_rooms(
-    db: Session,
-    *,
-    branch_id: int | None = None,
-    kind: str | None = None,
-    is_active: bool | None = None,
-    min_capacity: int | None = None,
-    features: list[str] | None = None,
-) -> list[Room]:
-    """LIB-ROOM-03: rooms ordered by branch and code."""
-    stmt = sa.select(Room).order_by(Room.branch_id, Room.code, Room.id)
-    if branch_id is not None:
-        stmt = stmt.where(Room.branch_id == branch_id)
-    if kind is not None:
-        stmt = stmt.where(Room.kind == kind)
-    if is_active is not None:
-        stmt = stmt.where(Room.is_active == is_active)
-    if min_capacity is not None:
-        stmt = stmt.where(Room.capacity >= min_capacity)
-    rooms = list(db.scalars(stmt))
-    if features:
-        rooms = [r for r in rooms if all(f in r.features for f in features)]
-    return rooms
 
 
 def free_rooms(
@@ -275,9 +252,9 @@ def free_rooms(
             continue
         if start < room.opens_at or end > room.closes_at:
             continue
-        if any(b.start_time < end and start < b.end_time for b in busy[room.id]):
+        if any(overlaps(b.start_time, b.end_time, start, end) for b in busy[room.id]):
             continue
-        if any(e.start_time < end and start < e.end_time for e in events_using_room(db, room.id, day)):
+        if any(overlaps(e.start_time, e.end_time, start, end) for e in events_using_room(db, room.id, day)):
             continue
         result.append(room)
     return result

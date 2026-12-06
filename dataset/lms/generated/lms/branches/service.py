@@ -6,7 +6,7 @@ Relocation and arrival of transfers are in ``lms.branches.transfers``.
 from __future__ import annotations
 
 import datetime
-from collections.abc import Container
+from collections.abc import Callable, Container, Iterator
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from lms.access.usage import branch_in_use as branch_has_access_use
 from lms.audit.service import changes, record
 from lms.auth.models import User
-from lms.branches.models import Branch, Transfer
+from lms.branches.models import TRANSFER_IN_TRANSIT, Branch, Transfer
 from lms.catalog.models import Copy
 from lms.catalog.status import set_status
 from lms.courses.usage import branch_has_open_courses
@@ -73,58 +73,51 @@ def require_active_branch(db: Session, field: str, branch_id: int) -> Branch:
     return branch
 
 
-def is_branch_in_use(db: Session, branch_id: int, now: datetime.datetime) -> bool:
-    """LIB-BR-03, LIB-ROOM-39, LIB-EQ-36, LIB-STF-47, LIB-EVT-42."""
-    today = now.date()
-    if db.scalar(sa.select(Member.id).where(Member.home_branch_id == branch_id).limit(1)) is not None:
-        return True
-    in_branch = sa.or_(Copy.home_branch_id == branch_id, Copy.current_branch_id == branch_id)
-    if db.scalar(sa.select(Copy.id).where(Copy.status != "withdrawn", in_branch).limit(1)) is not None:
-        return True
-    pickup = sa.select(Reservation.id).where(
+def _usage_queries(branch_id: int, today: datetime.date) -> Iterator[sa.Select[tuple[int]]]:
+    """One id query per kind of record that ties something to the branch, in the order they are checked."""
+    yield sa.select(Member.id).where(Member.home_branch_id == branch_id)
+    yield sa.select(Copy.id).where(
+        Copy.status != "withdrawn", sa.or_(Copy.home_branch_id == branch_id, Copy.current_branch_id == branch_id)
+    )
+    yield sa.select(Reservation.id).where(
         Reservation.pickup_branch_id == branch_id, Reservation.status.in_(ACTIVE_STATUSES)
     )
-    if db.scalar(pickup.limit(1)) is not None:
-        return True
-    if db.scalar(sa.select(Room.id).where(Room.branch_id == branch_id, Room.is_active.is_(True)).limit(1)) is not None:
-        return True
-    booked = sa.select(RoomBooking.id).join(Room, Room.id == RoomBooking.room_id).where(
+    yield sa.select(Room.id).where(Room.branch_id == branch_id, Room.is_active.is_(True))
+    yield sa.select(RoomBooking.id).join(Room, Room.id == RoomBooking.room_id).where(
         Room.branch_id == branch_id, RoomBooking.status.in_(("booked", "checked_in"))
     )
-    if db.scalar(booked.limit(1)) is not None:
-        return True
-    receipt = sa.select(IllRequest.id).where(
+    yield sa.select(IllRequest.id).where(  # LIB-ILL-33
         IllRequest.pickup_branch_id == branch_id, IllRequest.status.in_(("received", "on_loan"))
     )
-    if db.scalar(receipt.limit(1)) is not None:  # LIB-ILL-33
-        return True
-    equipment = sa.select(EquipmentItem.id).where(
+    yield sa.select(EquipmentItem.id).where(
         EquipmentItem.branch_id == branch_id, EquipmentItem.status.not_in(("retired", "lost"))
     )
-    if db.scalar(equipment.limit(1)) is not None:
-        return True
-    if db.scalar(sa.select(StaffProfile.id).where(StaffProfile.home_branch_id == branch_id).limit(1)) is not None:
-        return True  # LIB-STF-47
-    upcoming = sa.select(Shift.id).where(
+    yield sa.select(StaffProfile.id).where(StaffProfile.home_branch_id == branch_id)  # LIB-STF-47
+    yield sa.select(Shift.id).where(
         Shift.branch_id == branch_id, Shift.status.in_(("planned", "completed")), Shift.date > today
     )
-    if db.scalar(upcoming.limit(1)) is not None:
+
+
+def _module_checks(
+    db: Session, branch_id: int, now: datetime.datetime
+) -> Iterator[Callable[[], bool]]:
+    """The "in use" checks owned by other modules, in the order they are run."""
+    today = now.date()
+    yield lambda: branch_has_open_events(db, branch_id, now)  # LIB-EVT-42
+    yield lambda: branch_has_open_courses(db, branch_id)  # LIB-CRS-41
+    yield lambda: branch_has_open_donations(db, branch_id)  # LIB-DON-36
+    yield lambda: branch_has_open_suggestions(db, branch_id)  # LIB-SUG-47
+    yield lambda: branch_has_open_programs(db, branch_id)  # LIB-RDP-40
+    yield lambda: branch_has_open_messages(db, branch_id, now)  # LIB-MSG-34
+    yield lambda: branch_has_access_use(db, branch_id, today)  # LIB-ACC-40
+    yield lambda: branch_has_printers(db, branch_id)  # LIB-PRT-37
+
+
+def is_branch_in_use(db: Session, branch_id: int, now: datetime.datetime) -> bool:
+    """LIB-BR-03, LIB-ROOM-39, LIB-EQ-36, LIB-STF-47, LIB-EVT-42."""
+    if any(db.scalar(query.limit(1)) is not None for query in _usage_queries(branch_id, now.date())):
         return True
-    if branch_has_open_events(db, branch_id, now):  # LIB-EVT-42
-        return True
-    if branch_has_open_courses(db, branch_id):  # LIB-CRS-41
-        return True
-    if branch_has_open_donations(db, branch_id):  # LIB-DON-36
-        return True
-    if branch_has_open_suggestions(db, branch_id):  # LIB-SUG-47
-        return True
-    if branch_has_open_programs(db, branch_id):  # LIB-RDP-40
-        return True
-    if branch_has_open_messages(db, branch_id, now):  # LIB-MSG-34
-        return True
-    if branch_has_access_use(db, branch_id, today):  # LIB-ACC-40
-        return True
-    return branch_has_printers(db, branch_id)  # LIB-PRT-37
+    return any(check() for check in _module_checks(db, branch_id, now))
 
 
 def update_branch(db: Session, now: datetime.datetime, actor: User, branch: Branch, fields: dict[str, object]) -> Branch:
@@ -172,7 +165,7 @@ def start_transfer(
         reservation_id=reservation_id,
         started_on=started_on,
         expected_on=add_working_days(started_on, 2, holidays),
-        status="in_transit",
+        status=TRANSFER_IN_TRANSIT,
     )
     set_status(copy, "in_transfer")
     copy.current_branch_id = None

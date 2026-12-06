@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import datetime
-import secrets
 from typing import NoReturn
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.audit.service import changes, record
-from lms.auth.deps import hash_token
 from lms.auth.models import AuthSession, User
 from lms.auth.passwords import hash_password, verify_password
+from lms.auth.tokens import hash_token, new_token
 from lms.core.errors import ApiError, Conflict, Forbidden, NotFound
 from lms.core.settings import Settings
 from lms.core.text import normalize
@@ -20,7 +19,6 @@ from lms.core.timeutil import format_datetime
 
 MAX_FAILED_LOGINS = 5
 LOCK_MINUTES = 15
-TOKEN_BYTES = 32
 
 INVALID_CREDENTIALS_MESSAGE = "Invalid e-mail or password"
 
@@ -84,7 +82,6 @@ def login(db: Session, settings: Settings, now: datetime.datetime, email: str, p
         verify_password(password, _DUMMY_HASH)
         _failed_login(db, now, None, email, "unknown_email")
         _commit_and_raise(db, invalid_credentials())
-    assert user is not None
 
     if user.locked_until is not None and now < user.locked_until:
         _failed_login(db, now, user, email, "account_locked")
@@ -97,26 +94,35 @@ def login(db: Session, settings: Settings, now: datetime.datetime, email: str, p
         )
 
     if not verify_password(password, user.password_hash):
-        user.failed_login_count += 1
-        _failed_login(db, now, user, email, "wrong_password")
-        if user.failed_login_count >= MAX_FAILED_LOGINS:
-            user.locked_until = now + datetime.timedelta(minutes=LOCK_MINUTES)
-            user.failed_login_count = 0
-            record(
-                db,
-                at=now,
-                event="account_locked",
-                entity_type="user",
-                entity_id=user.id,
-                details={"locked_until": format_datetime(user.locked_until)},
-            )
+        _register_wrong_password(db, now, user, email)
         _commit_and_raise(db, invalid_credentials())
 
     if not user.is_active:
         _failed_login(db, now, user, email, "account_disabled")
         _commit_and_raise(db, _AccountDisabled("Account is disabled"))
 
-    token = secrets.token_urlsafe(TOKEN_BYTES)
+    token, auth_session = _open_session(db, settings, now, user)
+    return token, auth_session, user
+
+
+def _register_wrong_password(db: Session, now: datetime.datetime, user: User, email: str) -> None:
+    user.failed_login_count += 1
+    _failed_login(db, now, user, email, "wrong_password")
+    if user.failed_login_count >= MAX_FAILED_LOGINS:
+        user.locked_until = now + datetime.timedelta(minutes=LOCK_MINUTES)
+        user.failed_login_count = 0
+        record(
+            db,
+            at=now,
+            event="account_locked",
+            entity_type="user",
+            entity_id=user.id,
+            details={"locked_until": format_datetime(user.locked_until)},
+        )
+
+
+def _open_session(db: Session, settings: Settings, now: datetime.datetime, user: User) -> tuple[str, AuthSession]:
+    token = new_token()
     auth_session = AuthSession(
         user_id=user.id,
         token_hash=hash_token(token),
@@ -136,7 +142,7 @@ def login(db: Session, settings: Settings, now: datetime.datetime, email: str, p
         entity_id=user.id,
         details={"email": user.email, "session_id": auth_session.id},
     )
-    return token, auth_session, user
+    return token, auth_session
 
 
 def _commit_and_raise(db: Session, error: ApiError) -> NoReturn:
@@ -211,11 +217,9 @@ def get_user_or_404(db: Session, user_id: int) -> User:
     return user
 
 
-def update_user(db: Session, now: datetime.datetime, actor: User, user: User, fields: dict[str, object]) -> User:
-    """LIB-AUTH-20 to LIB-AUTH-22. ``fields`` holds only the fields present in the request."""
-    new_role = fields.get("role")
-    new_active = fields.get("is_active")
-
+def _check_update_allowed(
+    db: Session, actor: User, user: User, new_role: object, new_active: object
+) -> None:
     if new_role is not None and user.role == "member":
         raise Conflict("The role of a member user cannot be changed", code="ROLE_CHANGE_NOT_ALLOWED")
 
@@ -230,14 +234,18 @@ def update_user(db: Session, now: datetime.datetime, actor: User, user: User, fi
             raise Conflict("There must be at least one active administrator", code="LAST_ADMIN")
     if new_active is False and user.id == actor.id:
         raise Conflict("Administrators cannot deactivate their own account", code="CANNOT_DEACTIVATE_SELF")
-    if new_active is False and user.is_active:
-        from lms.staff.profiles import on_user_deactivated  # LIB-STF-06, LIB-STF-48
 
-        on_user_deactivated(db, now, actor, user)
-        from lms.messaging.usage import on_user_deactivated as release_threads  # LIB-MSG-36
 
-        release_threads(db, user.id)
+def _release_deactivated_user(db: Session, now: datetime.datetime, actor: User, user: User) -> None:
+    # Imported here to avoid import cycles between the modules.
+    from lms.messaging.usage import on_user_deactivated as release_threads  # LIB-MSG-36
+    from lms.staff.profiles import on_user_deactivated  # LIB-STF-06, LIB-STF-48
 
+    on_user_deactivated(db, now, actor, user)
+    release_threads(db, user.id)
+
+
+def _apply_descriptive_fields(db: Session, now: datetime.datetime, actor: User, user: User, fields: dict[str, object]) -> None:
     descriptive = {k: v for k, v in fields.items() if k in ("full_name", "role")}
     diff = changes({k: getattr(user, k) for k in descriptive}, descriptive)
     for name, value in descriptive.items():
@@ -247,24 +255,38 @@ def update_user(db: Session, now: datetime.datetime, actor: User, user: User, fi
             db, at=now, event="user_updated", actor_user_id=actor.id, entity_type="user", entity_id=user.id, details=diff
         )
 
+
+def _apply_active_flag(db: Session, now: datetime.datetime, actor: User, user: User, new_active: bool) -> None:
+    was_active = user.is_active
+    user.is_active = bool(new_active)
+    if new_active:
+        user.locked_until = None
+        user.failed_login_count = 0
+    else:
+        revoke_sessions(db, user.id, now)
+    if was_active != user.is_active:
+        record(
+            db,
+            at=now,
+            event="user_activated" if new_active else "user_deactivated",
+            actor_user_id=actor.id,
+            entity_type="user",
+            entity_id=user.id,
+            details={"is_active": {"old": was_active, "new": user.is_active}},
+        )
+
+
+def update_user(db: Session, now: datetime.datetime, actor: User, user: User, fields: dict[str, object]) -> User:
+    """LIB-AUTH-20 to LIB-AUTH-22. ``fields`` holds only the fields present in the request."""
+    new_role = fields.get("role")
+    new_active = fields.get("is_active")
+
+    _check_update_allowed(db, actor, user, new_role, new_active)
+    if new_active is False and user.is_active:
+        _release_deactivated_user(db, now, actor, user)
+    _apply_descriptive_fields(db, now, actor, user, fields)
     if new_active is not None:
-        was_active = user.is_active
-        user.is_active = bool(new_active)
-        if new_active:
-            user.locked_until = None
-            user.failed_login_count = 0
-        else:
-            revoke_sessions(db, user.id, now)
-        if was_active != user.is_active:
-            record(
-                db,
-                at=now,
-                event="user_activated" if new_active else "user_deactivated",
-                actor_user_id=actor.id,
-                entity_type="user",
-                entity_id=user.id,
-                details={"is_active": {"old": was_active, "new": user.is_active}},
-            )
+        _apply_active_flag(db, now, actor, user, bool(new_active))
     return user
 
 

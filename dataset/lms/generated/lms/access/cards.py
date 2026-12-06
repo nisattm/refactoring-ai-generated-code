@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import datetime
+from decimal import Decimal
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.access.models import Card
 from lms.access.rules import (
+    CARD_ACTIVE,
+    CARD_EXPIRED,
     CARD_FEES,
     REPEAT_FEE,
     REPEAT_REPLACEMENTS,
@@ -31,6 +34,19 @@ def get_card_or_404(db: Session, card_no: str) -> Card:
     return card
 
 
+def _replacement_fee(db: Session, today: datetime.date, card: Card, replaces: Card) -> Decimal:
+    """The fee of a replacement card; the repeat fee applies from the third replacement within the window."""
+    first = today - datetime.timedelta(days=REPEAT_WINDOW_DAYS - 1)
+    earlier = db.scalar(
+        sa.select(sa.func.count())
+        .select_from(Card)
+        .where(Card.member_id == card.member_id, Card.replaces_id.is_not(None), Card.issued_on >= first, Card.id != card.id)
+    )
+    if (earlier or 0) + 1 >= REPEAT_REPLACEMENTS:
+        return REPEAT_FEE
+    return CARD_FEES[replaces.status]
+
+
 def issue_card(db: Session, now: datetime.datetime, actor: User, member: Member) -> Card:
     """LIB-ACC-01 to LIB-ACC-04."""
     today = now.date()
@@ -50,7 +66,7 @@ def issue_card(db: Session, now: datetime.datetime, actor: User, member: Member)
     replaces = previous if previous is not None and previous.status in CARD_FEES else None
     card = Card(
         member_id=member.id,
-        status="active",
+        status=CARD_ACTIVE,
         issued_on=today,
         expires_on=member.valid_until,
         replaces_id=replaces.id if replaces is not None else None,
@@ -58,13 +74,7 @@ def issue_card(db: Session, now: datetime.datetime, actor: User, member: Member)
     db.add(card)
     db.flush()
     if replaces is not None:
-        first = today - datetime.timedelta(days=REPEAT_WINDOW_DAYS - 1)
-        earlier = db.scalar(
-            sa.select(sa.func.count())
-            .select_from(Card)
-            .where(Card.member_id == member.id, Card.replaces_id.is_not(None), Card.issued_on >= first, Card.id != card.id)
-        )
-        amount = REPEAT_FEE if (earlier or 0) + 1 >= REPEAT_REPLACEMENTS else CARD_FEES[replaces.status]
+        amount = _replacement_fee(db, today, card, replaces)
         fee = create_fee(
             db, now, actor, member_id=member.id, loan_id=None, kind="card_replacement", amount=amount, card_id=card.id
         )
@@ -93,10 +103,10 @@ def issue_card(db: Session, now: datetime.datetime, actor: User, member: Member)
 
 def report_card(db: Session, now: datetime.datetime, actor: User, card: Card, reason: str) -> Card:
     """LIB-ACC-05."""
-    if card.status != "active":
+    if card.status != CARD_ACTIVE:
         raise Conflict("The card is not active", code="CARD_NOT_ACTIVE", details={"status": card.status})
     card.status = reason
-    card.ended_on = now.date()
+    card.ended_on = now.date()  # ``reason`` is the new status: ``lost`` or ``damaged``
     record(
         db,
         at=now,
@@ -111,9 +121,9 @@ def report_card(db: Session, now: datetime.datetime, actor: User, card: Card, re
 
 def expire_cards(db: Session, today: datetime.date) -> int:
     """LIB-ACC-08: ``active`` cards with ``expires_on`` before today become ``expired``."""
-    cards = db.scalars(sa.select(Card).where(Card.status == "active", Card.expires_on < today)).all()
+    cards = db.scalars(sa.select(Card).where(Card.status == CARD_ACTIVE, Card.expires_on < today)).all()
     for card in cards:
-        card.status = "expired"
+        card.status = CARD_EXPIRED
         card.ended_on = today
     db.flush()
     return len(cards)
