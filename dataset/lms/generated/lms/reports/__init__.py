@@ -1,1 +1,1 @@
-"""Module placeholder; implemented in a later step."""
+"""Module 10: reports (section 16)."""

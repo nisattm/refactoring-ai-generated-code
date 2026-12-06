@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 
 from lms.auth.models import User
 from lms.rooms.schemas import format_time
-from lms.staff.leave import working_days
 from lms.staff.models import COUNTING_STATUSES, LeaveRequest, Shift, StaffProfile
 from lms.staff.schedule import load_schedule
 from lms.staff.schemas import (
@@ -22,9 +21,9 @@ from lms.staff.schemas import (
     SlotOut,
     StaffHoursOut,
 )
+from lms.staff.timing import ONE_DAY, working_days
 
 _HALF = datetime.timedelta(minutes=30)
-_DAY = datetime.timedelta(days=1)
 
 
 def _hours(minutes: int) -> float:
@@ -124,5 +123,5 @@ def understaffed_days(
         is_open, _, slots = _slots(db, holidays, branch_id, day)
         if is_open:
             days.append(MissingDayOut(date=day, missing_slots=sum(1 for s in slots if not s.ok)))
-        day += _DAY
+        day += ONE_DAY
     return CoverageRangeOut(branch_id=branch_id, days=days)
