@@ -38,6 +38,28 @@ def _mean_minutes(visits: list[Visit]) -> str | None:
     return format(mean, "f")
 
 
+def _pass_revenue(db: Session, branch_id: int, start: datetime.datetime, end: datetime.datetime) -> Decimal:
+    """The price of the day passes sold in ``[start, end)`` that were not cancelled."""
+    prices = db.scalars(
+        sa.select(DayPass.price).where(
+            DayPass.branch_id == branch_id,
+            DayPass.status.in_(("used", "unused")),
+            DayPass.sold_at >= start,
+            DayPass.sold_at < end,
+        )
+    )
+    return sum(prices, ZERO)
+
+
+def _denied_count(db: Session, branch_id: int, start: datetime.datetime, end: datetime.datetime) -> int:
+    count = db.scalar(
+        sa.select(sa.func.count())
+        .select_from(DeniedScan)
+        .where(DeniedScan.branch_id == branch_id, DeniedScan.at >= start, DeniedScan.at < end)
+    )
+    return count or 0
+
+
 def visits_report(
     db: Session, first: datetime.date, last: datetime.date, branch_id: int | None
 ) -> list[VisitsReportOut]:
@@ -55,25 +77,6 @@ def visits_report(
     for bid in sorted(by_branch, key=lambda b: (codes[b], b)):
         visits = by_branch[bid]
         members = [v for v in visits if v.member_id is not None]
-        revenue = sum(
-            (
-                p.price
-                for p in db.scalars(
-                    sa.select(DayPass).where(
-                        DayPass.branch_id == bid,
-                        DayPass.status.in_(("used", "unused")),
-                        DayPass.sold_at >= start,
-                        DayPass.sold_at < end,
-                    )
-                )
-            ),
-            ZERO,
-        )
-        denied = db.scalar(
-            sa.select(sa.func.count())
-            .select_from(DeniedScan)
-            .where(DeniedScan.branch_id == bid, DeniedScan.at >= start, DeniedScan.at < end)
-        )
         rows.append(
             VisitsReportOut(
                 branch_id=bid,
@@ -83,8 +86,8 @@ def visits_report(
                 pass_visits=len(visits) - len(members),
                 average_minutes=_mean_minutes(visits),
                 peak_occupancy=peak_occupancy(visits),
-                pass_revenue=format_amount(revenue),
-                denied=denied or 0,
+                pass_revenue=format_amount(_pass_revenue(db, bid, start, end)),
+                denied=_denied_count(db, bid, start, end),
             )
         )
     return rows

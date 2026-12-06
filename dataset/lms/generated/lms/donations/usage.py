@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from lms.audit.service import record
 from lms.core.money import ZERO, format_amount
 from lms.donations.models import OPEN_STATUSES, Donation, DonationItem, Donor, Receiving
-from lms.donations.rules import level_of
+from lms.donations.rules import level_of, year_range
 from lms.donations.summary import DonationSummaryOut
 
 PENDING_RECEIVE_STATUSES = ("accepted", "partially_received")
@@ -26,10 +26,11 @@ PENDING_RECEIVE_STATUSES = ("accepted", "partially_received")
 
 def year_values(db: Session, year: int, donor_ids: list[int] | None = None) -> dict[int, Decimal]:
     """LIB-DON-30: the value per donor of the receivings with ``received_on`` in ``year``."""
+    first, last = year_range(year)
     stmt = (
         sa.select(Donation.donor_id, Receiving.value)
         .join(Donation, Donation.id == Receiving.donation_id)
-        .where(Receiving.received_on >= datetime.date(year, 1, 1), Receiving.received_on <= datetime.date(year, 12, 31))
+        .where(Receiving.received_on >= first, Receiving.received_on <= last)
     )
     if donor_ids is not None:
         stmt = stmt.where(Donation.donor_id.in_(donor_ids))

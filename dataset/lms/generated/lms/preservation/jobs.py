@@ -55,7 +55,7 @@ def job_out(db: Session, job: RepairJob, today: datetime.date) -> JobOut:
     copy = db.get(Copy, job.copy_id)
     assert copy is not None
     title = db.scalar(sa.select(Book.title).where(Book.id == copy.book_id)) or ""
-    claim = format_amount(copy.price) if job.status == "lost" and job.provider == "supplier" else None
+    claim = _claim_amount(job, copy) if job.status == "lost" else None
     return JobOut(
         id=job.id,
         copy_id=job.copy_id,
@@ -100,7 +100,7 @@ def _require_supplier(db: Session, supplier_id: int | None) -> Supplier | None:
     return supplier
 
 
-def _check_supplier_active(supplier: Supplier | None) -> None:
+def check_supplier_active(supplier: Supplier | None) -> None:
     if supplier is not None and not supplier.is_active:
         raise Conflict(
             f"Supplier {supplier.id} is inactive",
@@ -145,6 +145,19 @@ def _emit(
     )
 
 
+def _printable_changes(diff: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """The audit diff of ``update_job`` with the cost amounts formatted."""
+    return {
+        field: {side: (format_amount(v) if field == "estimated_cost" else v) for side, v in sides.items()}
+        for field, sides in diff.items()
+    }
+
+
+def _claim_amount(job: RepairJob, copy: Copy) -> str | None:
+    """LIB-PRE-23: the price of a copy lost by a supplier is claimed from the supplier."""
+    return format_amount(copy.price) if job.provider == "supplier" else None
+
+
 def create_job(
     db: Session,
     now: datetime.datetime,
@@ -172,12 +185,8 @@ def create_job(
 
     if copy.status not in SENDABLE_COPY_STATUSES:
         raise invalid_status(copy, "a repair job")
-    job_id = usage.open_job_id(db, copy.id)
-    if job_id is not None:
-        raise Conflict(
-            f"Copy {copy.id} has an open repair job", code="COPY_HAS_REPAIR_JOB", details={"job_id": job_id}
-        )
-    _check_supplier_active(supplier)
+    usage.require_no_open_job(db, copy.id)
+    check_supplier_active(supplier)
     assert copy.current_branch_id is not None
     branch = db.get(Branch, copy.current_branch_id)
     assert branch is not None
@@ -218,17 +227,14 @@ def update_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob,
     supplier = _require_supplier(db, supplier_id)
     if job.status != "requested":
         raise invalid_job_status(job, "change")
-    _check_supplier_active(supplier)
+    check_supplier_active(supplier)
 
     values = dict(fields)
     old = {k: getattr(job, k) for k in values}
     diff = changes(old, values)
     for name, value in values.items():
         setattr(job, name, value)
-    shown = {
-        k: {f: (format_amount(v) if k == "estimated_cost" else v) for f, v in d.items()} for k, d in diff.items()
-    }
-    _emit(db, now, actor, "repair_job_updated", job, changes=shown)
+    _emit(db, now, actor, "repair_job_updated", job, changes=_printable_changes(diff))
     return job
 
 
@@ -349,14 +355,7 @@ def lose_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob) -
     job.status = "lost"
     set_status(copy, "lost")
     copy.current_branch_id = None
-    _emit(
-        db,
-        now,
-        actor,
-        "repair_job_lost",
-        job,
-        claim_amount=format_amount(copy.price) if job.provider == "supplier" else None,
-    )
+    _emit(db, now, actor, "repair_job_lost", job, claim_amount=_claim_amount(job, copy))
     return job
 
 
@@ -423,5 +422,3 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
         },
     )
     return len(overdue), len(newly), len(stale)
-
-

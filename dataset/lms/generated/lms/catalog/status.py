@@ -8,7 +8,17 @@ from lms.catalog.models import Copy
 from lms.core.errors import Conflict
 
 CopyStatus = Literal[
-    "available", "on_loan", "on_hold", "in_transfer", "damaged", "lost", "withdrawn", "at_partner", "on_reserve", "in_repair", "missing"
+    "available",
+    "on_loan",
+    "on_hold",
+    "in_transfer",
+    "damaged",
+    "lost",
+    "withdrawn",
+    "at_partner",
+    "on_reserve",
+    "in_repair",
+    "missing",
 ]
 
 ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
@@ -35,6 +45,10 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
 
 # Statuses that do not count towards a book's lendability or availability totals (LIB-CAT-12, LIB-INV-27).
 GONE_STATUSES = ("lost", "withdrawn", "missing")
+
+
+# Statuses from which a copy may be withdrawn (LIB-CAT-10).
+WITHDRAWABLE_STATUSES = ("available", "damaged", "lost", "missing")
 
 
 def invalid_status(copy: Copy, action: str) -> Conflict:

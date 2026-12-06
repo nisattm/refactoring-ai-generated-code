@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query, Request
+from fastapi import APIRouter, Path, Query, Request
 
-from lms.auth.deps import CurrentPrincipal, Principal, StaffOnly, require_roles
+from lms.api.common import MemberOnly, now_of, own_or_staff_guard
+from lms.auth.deps import CurrentPrincipal, StaffOnly
 from lms.core.clock import local_now
 from lms.core.db import SessionDep
-from lms.core.errors import Forbidden
 from lms.core.pagination import Page, PageDep, paginate
 from lms.members.service import get_member_or_404
 from lms.notifications import service
@@ -27,13 +27,7 @@ router = APIRouter(tags=["notifications"])
 MemberId = Annotated[int, Path(ge=1)]
 NotificationId = Annotated[int, Path(ge=1)]
 
-MemberOnly = Annotated[Principal, Depends(require_roles("member"))]
-
-
-def _own_or_staff(principal: Principal, member_id: int) -> None:
-    """LIB-AUTH-25: a member may only address their own notifications."""
-    if principal.user.role == "member" and principal.user.member_id != member_id:
-        raise Forbidden("Only your own notifications can be accessed")
+_own_or_staff = own_or_staff_guard("Only your own notifications can be accessed")
 
 
 @router.get("/members/{member_id}/notifications", response_model=Page[NotificationOut])
@@ -60,7 +54,7 @@ def unread_count(member_id: MemberId, db: SessionDep, principal: CurrentPrincipa
 
 @router.post("/members/{member_id}/notifications/read-all", response_model=ReadAllOut)
 def read_all(member_id: MemberId, request: Request, db: SessionDep, principal: MemberOnly) -> ReadAllOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     member = get_member_or_404(db, member_id)
     _own_or_staff(principal, member.id)
     return ReadAllOut(updated=service.mark_all_read(db, now, member.id))
@@ -91,7 +85,7 @@ def run_reminders(request: Request, db: SessionDep, staff: StaffOnly) -> Reminde
 def read_notification(
     notification_id: NotificationId, request: Request, db: SessionDep, principal: MemberOnly
 ) -> NotificationOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     notification = service.get_notification_or_404(db, notification_id)
     _own_or_staff(principal, notification.member_id)
     return notification_out(service.mark_read(now, notification))
