@@ -12,7 +12,18 @@ from lms.core.db import Base
 from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
 
-OPEN_STATUSES = ("requested", "approved", "sent")
+REQUESTED = "requested"
+APPROVED = "approved"
+SENT = "sent"
+RETURNED = "returned"
+CANCELLED = "cancelled"
+LOST = "lost"
+
+OPEN_STATUSES = (REQUESTED, APPROVED, SENT)
+CANCELLABLE_STATUSES = (REQUESTED, APPROVED)
+COMMITTED_STATUSES = (APPROVED, SENT)
+SENDABLE_COPY_STATUSES = ("damaged", "available")
+UNINSPECTABLE_COPY_STATUSES = ("lost", "withdrawn")
 
 
 class Inspection(Base):
@@ -81,4 +92,9 @@ class RepairJob(Base):
         return self.status in OPEN_STATUSES
 
     def is_overdue(self, today: datetime.date) -> bool:
-        return self.status == "sent" and self.due_back is not None and today > self.due_back
+        return self.status == SENT and self.due_back is not None and today > self.due_back
+
+
+def overdue_clause(today: datetime.date) -> sa.ColumnElement[bool]:
+    """The SQL condition of a ``sent`` job whose ``due_back`` is before ``today``."""
+    return sa.and_(RepairJob.status == SENT, RepairJob.due_back < today)

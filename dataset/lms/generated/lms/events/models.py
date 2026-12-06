@@ -14,6 +14,8 @@ from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
 
 ACTIVE_REGISTRATION_STATUSES = ("registered", "waitlisted")
+OPEN_STATUSES = ("draft", "published")
+ROOM_BLOCKING_STATUSES = ("draft", "published", "completed")
 
 
 class EventSeries(Base):
@@ -59,6 +61,10 @@ class Event(Base):
     def is_upcoming(self, now: datetime.datetime) -> bool:
         """LIB-EVT section 28.1: ``published`` and now < start."""
         return self.status == "published" and now < self.start_at
+
+    def is_open(self, now: datetime.datetime) -> bool:
+        """A ``draft`` event, or an upcoming ``published`` one."""
+        return self.status == "draft" or self.is_upcoming(now)
 
 
 class EventRegistration(Base):
