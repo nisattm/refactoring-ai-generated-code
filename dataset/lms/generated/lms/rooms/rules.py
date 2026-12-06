@@ -6,6 +6,7 @@ import dataclasses
 import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
+HALF_HOUR = datetime.timedelta(minutes=30)
 NO_SHOW_GRACE = datetime.timedelta(minutes=15)
 CHECK_IN_EARLY = datetime.timedelta(minutes=10)
 LATE_CANCELLATION_WINDOW = datetime.timedelta(hours=2)
@@ -48,5 +49,14 @@ def week_start(day: datetime.date) -> datetime.date:
     return day - datetime.timedelta(days=day.weekday())
 
 
+def minutes_of(value: datetime.time) -> int:
+    return value.hour * 60 + value.minute
+
+
 def minutes_between(start: datetime.time, end: datetime.time) -> int:
-    return (end.hour * 60 + end.minute) - (start.hour * 60 + start.minute)
+    return minutes_of(end) - minutes_of(start)
+
+
+def overlaps(a_start: datetime.time, a_end: datetime.time, b_start: datetime.time, b_end: datetime.time) -> bool:
+    """LIB-ROOM-14: bookings that only touch do not overlap."""
+    return a_start < b_end and b_start < a_end
