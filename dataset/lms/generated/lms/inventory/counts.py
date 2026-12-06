@@ -50,20 +50,31 @@ def invalid_count_status(count: InventoryCount, action: str) -> Conflict:
     )
 
 
-def _datetime(value: datetime.datetime | None) -> str | None:
+def _format_optional(value: datetime.datetime | None) -> str | None:
     return format_datetime(value) if value is not None else None
 
 
 def expected_ids(db: Session, count_id: int) -> list[int]:
-    return list(db.scalars(sa.select(ExpectedCopy.copy_id).where(ExpectedCopy.count_id == count_id).order_by(ExpectedCopy.copy_id)))
+    return list(
+        db.scalars(sa.select(ExpectedCopy.copy_id).where(ExpectedCopy.count_id == count_id).order_by(ExpectedCopy.copy_id))
+    )
+
+
+def scanned_copy_ids(db: Session, count_id: int) -> set[int]:
+    """The copies with at least one scan in the count."""
+    return set(
+        db.scalars(
+            sa.select(InventoryScan.copy_id).where(InventoryScan.count_id == count_id, InventoryScan.copy_id.is_not(None))
+        )
+    )
 
 
 def count_out(db: Session, count: InventoryCount) -> CountOut:
     expected = expected_ids(db, count.id)
-    return CountOut(**_base(count, expected))
+    return CountOut(**_count_fields(count, expected))
 
 
-def _base(count: InventoryCount, expected: list[int]) -> dict[str, Any]:
+def _count_fields(count: InventoryCount, expected: list[int]) -> dict[str, Any]:
     return {
         "id": count.id,
         "branch_id": count.branch_id,
@@ -72,8 +83,8 @@ def _base(count: InventoryCount, expected: list[int]) -> dict[str, Any]:
         "status": count.status,
         "cancel_reason": count.cancel_reason,
         "started_at": format_datetime(count.started_at),
-        "closed_at": _datetime(count.closed_at),
-        "applied_at": _datetime(count.applied_at),
+        "closed_at": _format_optional(count.closed_at),
+        "applied_at": _format_optional(count.applied_at),
         "expected": expected,
         "expected_count": len(expected),
     }
@@ -129,7 +140,7 @@ def progress_of(db: Session, count: InventoryCount, expected: int) -> ProgressOu
 def count_detail_out(db: Session, count: InventoryCount) -> CountDetailOut:
     expected = expected_ids(db, count.id)
     return CountDetailOut(
-        **_base(count, expected), progress=progress_of(db, count, len(expected)), summary=summary_of(db, count.id)
+        **_count_fields(count, expected), progress=progress_of(db, count, len(expected)), summary=summary_of(db, count.id)
     )
 
 
@@ -145,7 +156,7 @@ def scan_out(scan: InventoryScan) -> ScanOut:
     )
 
 
-def _emit(
+def emit_count_event(
     db: Session,
     now: datetime.datetime,
     actor: User,
@@ -188,6 +199,24 @@ def start_count(
     shelf_prefix: str | None,
 ) -> InventoryCount:
     """LIB-INV-01 to LIB-INV-03, LIB-INV-29."""
+    branch = _require_branch_open_today(db, now, holidays, branch_id)
+    _require_no_overlapping_count(db, branch.id, shelf_prefix)
+    expected = snapshot_of(db, branch.id, shelf_prefix)
+    if not expected:
+        raise Conflict("The count has no copies to count", code="COUNT_EMPTY", details={"branch_id": branch.id})
+
+    count = InventoryCount(branch_id=branch.id, name=name, shelf_prefix=shelf_prefix, status="open", started_at=now)
+    db.add(count)
+    db.flush()
+    db.add_all(ExpectedCopy(count_id=count.id, copy_id=copy_id) for copy_id in expected)
+    db.flush()
+    emit_count_event(db, now, actor, "inventory_count_started", count, expected_count=len(expected))
+    return count
+
+
+def _require_branch_open_today(
+    db: Session, now: datetime.datetime, holidays: Container[datetime.date], branch_id: int
+) -> Branch:
     branch = db.get(Branch, branch_id)
     if branch is None:
         raise ValidationFailed.single("branch_id", f"branch {branch_id} does not exist")
@@ -203,8 +232,14 @@ def start_count(
             code="BRANCH_NOT_OPEN",
             details={"reason": reason.split(":")[0], "date": day.isoformat()},
         )
+    return branch
+
+
+def _require_no_overlapping_count(db: Session, branch_id: int, shelf_prefix: str | None) -> None:
     open_counts = db.scalars(
-        sa.select(InventoryCount).where(InventoryCount.branch_id == branch.id, InventoryCount.status == "open").order_by(InventoryCount.id)
+        sa.select(InventoryCount)
+        .where(InventoryCount.branch_id == branch_id, InventoryCount.status == "open")
+        .order_by(InventoryCount.id)
     )
     for other in open_counts:
         if rules.prefixes_overlap(other.shelf_prefix, shelf_prefix):
@@ -213,17 +248,6 @@ def start_count(
                 code="COUNT_SCOPE_OVERLAP",
                 details={"count_id": other.id},
             )
-    expected = snapshot_of(db, branch.id, shelf_prefix)
-    if not expected:
-        raise Conflict("The count has no copies to count", code="COUNT_EMPTY", details={"branch_id": branch.id})
-
-    count = InventoryCount(branch_id=branch.id, name=name, shelf_prefix=shelf_prefix, status="open", started_at=now)
-    db.add(count)
-    db.flush()
-    db.add_all(ExpectedCopy(count_id=count.id, copy_id=copy_id) for copy_id in expected)
-    db.flush()
-    _emit(db, now, actor, "inventory_count_started", count, expected_count=len(expected))
-    return count
 
 
 def list_stmt(*, branch_id: int | None = None, status: str | None = None) -> sa.Select[tuple[InventoryCount]]:
@@ -242,7 +266,7 @@ def cancel_count(db: Session, now: datetime.datetime, actor: User, count: Invent
         raise invalid_count_status(count, "cancellation")
     count.status = "cancelled"
     count.cancel_reason = "staff_request"
-    _emit(db, now, actor, "inventory_count_cancelled", count, cancel_reason="staff_request")
+    emit_count_event(db, now, actor, "inventory_count_cancelled", count, cancel_reason="staff_request")
     return count
 
 
@@ -257,7 +281,7 @@ def scan_result(copy: Copy | None, count: InventoryCount, expected: set[int], sc
         return "duplicate"
     if copy.id in expected:
         return "expected"
-    if copy.status in ("lost", "missing"):
+    if copy.status in rules.LOST_STATUSES:
         return "found_lost"
     if copy.status == "withdrawn":
         return "withdrawn"
@@ -275,7 +299,7 @@ def add_scans(
     if count.status != "open":
         raise invalid_count_status(count, "scanning")
     expected = set(expected_ids(db, count.id))
-    scanned = set(db.scalars(sa.select(InventoryScan.copy_id).where(InventoryScan.count_id == count.id, InventoryScan.copy_id.is_not(None))))
+    scanned = scanned_copy_ids(db, count.id)
     scans: list[InventoryScan] = []
     for raw in barcodes:
         barcode = raw.upper()
@@ -294,7 +318,7 @@ def add_scans(
         if copy is not None:
             scanned.add(copy.id)
         scans.append(scan)
-    _emit(
+    emit_count_event(
         db,
         now,
         actor,

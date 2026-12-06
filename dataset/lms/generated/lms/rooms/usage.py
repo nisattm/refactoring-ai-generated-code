@@ -11,8 +11,8 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.core.calendar import is_working_day
-from lms.rooms.models import Room, RoomBooking
-from lms.rooms.queries import bans_in_force, involving, is_active, quota_minutes
+from lms.rooms.models import RoomBooking
+from lms.rooms.queries import bans_in_force, involving, is_active, quota_minutes, rooms_stmt
 from lms.rooms.rules import ACTIVE_STATUSES, format_hours, minutes_between, week_start
 from lms.rooms.schemas import RoomSummaryOut, RoomUsageOut
 
@@ -50,12 +50,7 @@ def room_usage(
     kind: str | None = None,
 ) -> list[RoomUsageOut]:
     """One item per room, ordered by branch and code."""
-    stmt = sa.select(Room).order_by(Room.branch_id, Room.code, Room.id)
-    if branch_id is not None:
-        stmt = stmt.where(Room.branch_id == branch_id)
-    if kind is not None:
-        stmt = stmt.where(Room.kind == kind)
-    rooms = list(db.scalars(stmt))
+    rooms = list(db.scalars(rooms_stmt(branch_id=branch_id, kind=kind)))
     working_days = sum(
         1 for offset in range((last - first).days + 1) if is_working_day(first + datetime.timedelta(days=offset), holidays)
     )
