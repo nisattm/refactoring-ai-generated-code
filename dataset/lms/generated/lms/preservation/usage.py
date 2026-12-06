@@ -15,7 +15,7 @@ from lms.catalog.models import Copy
 from lms.core.clock import LOCAL_TZ
 from lms.core.errors import Conflict
 from lms.core.money import ZERO
-from lms.preservation.models import OPEN_STATUSES, Budget, RepairJob
+from lms.preservation.models import COMMITTED_STATUSES, OPEN_STATUSES, Budget, RepairJob
 
 
 # --- budgets (LIB-PRE-02) ------------------------------------------------------------------
@@ -40,7 +40,7 @@ def committed_and_spent(jobs: list[RepairJob]) -> tuple[Decimal, Decimal]:
     committed = ZERO
     spent = ZERO
     for job in jobs:
-        if job.status in ("approved", "sent"):
+        if job.status in COMMITTED_STATUSES:
             committed += job.estimated_cost
         elif job.status == "returned":
             spent += job.actual_cost if job.actual_cost is not None else ZERO
