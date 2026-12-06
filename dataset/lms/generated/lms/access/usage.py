@@ -10,7 +10,7 @@ import re
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.access.models import Card, DayPass, Visit
+from lms.access.models import AccessBan, Card, DayPass, Visit
 from lms.access.schemas import AccessSummaryOut
 from lms.core.clock import LOCAL_TZ
 
@@ -40,6 +40,26 @@ def open_visit_of_member(db: Session, member_id: int) -> Visit | None:
     return db.scalar(stmt.limit(1))
 
 
+def open_visit_of_pass(db: Session, day_pass_id: int) -> Visit | None:
+    stmt = sa.select(Visit).where(Visit.day_pass_id == day_pass_id, Visit.left_at.is_(None))
+    return db.scalar(stmt.limit(1))
+
+
+def ban_in_force(db: Session, member_id: int, day: datetime.date) -> AccessBan | None:
+    """The ban of the member that is in force on ``day`` and ends last, or ``None``."""
+    stmt = (
+        sa.select(AccessBan)
+        .where(
+            AccessBan.member_id == member_id,
+            AccessBan.lifted_at.is_(None),
+            AccessBan.starts_on <= day,
+            AccessBan.ends_on >= day,
+        )
+        .order_by(AccessBan.ends_on.desc(), AccessBan.id.desc())
+    )
+    return db.scalar(stmt.limit(1))
+
+
 def on_membership_renewed(db: Session, member_id: int, valid_until: datetime.date) -> None:
     """LIB-ACC-07: the active card follows the renewal."""
     card = active_card(db, member_id)
@@ -55,8 +75,7 @@ def on_member_deactivated(db: Session, now: datetime.datetime, member_id: int) -
         card.ended_on = now.date()
     visit = open_visit_of_member(db, member_id)
     if visit is not None:
-        visit.left_at = now
-        visit.closed_by = "staff"
+        visit.close(now, "staff")
     db.flush()
 
 

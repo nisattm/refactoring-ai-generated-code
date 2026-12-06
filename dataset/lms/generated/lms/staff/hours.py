@@ -22,7 +22,8 @@ from lms.rooms.lifecycle import cancel_booking
 from lms.rooms.models import Room, RoomBooking
 from lms.rooms.schemas import format_time
 from lms.staff import shifts
-from lms.staff.models import BranchHours, Closure, Shift
+from lms.staff.errors import branch_inactive, rule_error
+from lms.staff.models import COUNTING_STATUSES, BranchHours, Closure, Shift
 from lms.staff.schedule import (
     DEFAULT_CLOSES,
     DEFAULT_MIN_STAFF,
@@ -34,6 +35,7 @@ from lms.staff.schedule import (
 from lms.staff.schemas import ClosureCreatedOut, ClosureOut, HoursOut, OpenDayOut
 
 MAX_OPEN_DAYS = 62
+CLOSURE_REASON = "branch_closed"
 
 
 def hours_out(db: Session, branch_id: int) -> HoursOut:
@@ -47,6 +49,10 @@ def hours_out(db: Session, branch_id: int) -> HoursOut:
     return HoursOut(
         branch_id=branch_id, opens_at=format_time(opens), closes_at=format_time(closes), min_staff=min_staff
     )
+
+
+def _hours_snapshot(opens_at: datetime.time, closes_at: datetime.time, min_staff: int) -> dict[str, Any]:
+    return {"opens_at": format_time(opens_at), "closes_at": format_time(closes_at), "min_staff": min_staff}
 
 
 def hours_problems(opens_at: datetime.time, closes_at: datetime.time, min_staff: int) -> list[dict[str, str]]:
@@ -77,30 +83,24 @@ def set_hours(
         s.id
         for s in db.scalars(
             sa.select(Shift)
-            .where(Shift.branch_id == branch.id, Shift.status.in_(("planned", "completed")), Shift.date > now.date())
+            .where(Shift.branch_id == branch.id, Shift.status.in_(COUNTING_STATUSES), Shift.date > now.date())
             .order_by(Shift.id)
         )
         if s.start_time < opens_at or s.end_time > closes_at
     ]
     if outside:
-        raise Conflict(
-            "Planned shifts would be outside the new opening hours",
-            code="SHIFTS_OUTSIDE_HOURS",
-            details={"shift_ids": outside},
+        raise rule_error(
+            "SHIFTS_OUTSIDE_HOURS", "Planned shifts would be outside the new opening hours", shift_ids=outside
         )
     current = hours_of(db, branch.id)
-    old = {"opens_at": DEFAULT_OPENS, "closes_at": DEFAULT_CLOSES, "min_staff": DEFAULT_MIN_STAFF}
-    if current is not None:
-        old = {"opens_at": current.opens_at, "closes_at": current.closes_at, "min_staff": current.min_staff}
-    else:
+    if current is None:
+        old = _hours_snapshot(DEFAULT_OPENS, DEFAULT_CLOSES, DEFAULT_MIN_STAFF)
         current = BranchHours(branch_id=branch.id)
         db.add(current)
+    else:
+        old = _hours_snapshot(current.opens_at, current.closes_at, current.min_staff)
     current.opens_at, current.closes_at, current.min_staff = opens_at, closes_at, min_staff
-    new = {"opens_at": opens_at, "closes_at": closes_at, "min_staff": min_staff}
-    diff = changes(
-        {k: format_time(v) if isinstance(v, datetime.time) else v for k, v in old.items()},
-        {k: format_time(v) if isinstance(v, datetime.time) else v for k, v in new.items()},
-    )
+    diff = changes(old, _hours_snapshot(opens_at, closes_at, min_staff))
     db.flush()
     record(
         db,
@@ -138,13 +138,11 @@ def add_closure(
 ) -> ClosureCreatedOut:
     """LIB-STF-10, LIB-STF-11."""
     if not branch.is_active:
-        raise Conflict(
-            f"Branch {branch.code} is inactive", code="BRANCH_INACTIVE", details={"field": "branch_id", "id": branch.id}
-        )
+        raise branch_inactive(branch)
     if day <= now.date():
         raise ValidationFailed.single("date", "date must be after today")
     if not is_working_day(day, holidays):
-        raise Conflict("The date is not a working day", code="NOT_A_WORKING_DAY", details={"date": day.isoformat()})
+        raise rule_error("NOT_A_WORKING_DAY", "The date is not a working day", date=day.isoformat())
     if has_closure_on(db, branch.id, day):
         raise Conflict("The branch already has a closure on this date", details={"field": "date"})
     closure = Closure(branch_id=branch.id, date=day, reason=reason, created_by=actor.id)
@@ -160,11 +158,31 @@ def add_closure(
         details={"branch_id": branch.id, "date": day.isoformat(), "reason": reason},
     )
 
-    cancelled_shifts = shifts.planned_shifts(db, Shift.branch_id == branch.id, Shift.date == day)
-    for shift in cancelled_shifts:
-        shifts.cancel_shift(db, now, actor.id, shift, "branch_closed")
+    cancelled_shifts = _cancel_shifts(db, now, actor, branch, day)
+    cancelled_bookings = _cancel_room_bookings(db, now, actor, branch, day)
+    cancelled_reservations = _cancel_equipment_reservations(db, now, actor, branch, day)
+    cancelled_events = cancel_events_for_closure(db, now, actor, branch.id, day)  # LIB-EVT-12
 
-    room_bookings = list(
+    return ClosureCreatedOut(
+        **closure_out(closure).model_dump(),
+        cancelled_shifts=cancelled_shifts,
+        cancelled_room_bookings=cancelled_bookings,
+        cancelled_equipment_reservations=cancelled_reservations,
+        cancelled_events=cancelled_events,
+    )
+
+
+def _cancel_shifts(db: Session, now: datetime.datetime, actor: User, branch: Branch, day: datetime.date) -> int:
+    found = shifts.planned_shifts(db, Shift.branch_id == branch.id, Shift.date == day)
+    for shift in found:
+        shifts.cancel_shift(db, now, actor.id, shift, CLOSURE_REASON)
+    return len(found)
+
+
+def _cancel_room_bookings(
+    db: Session, now: datetime.datetime, actor: User, branch: Branch, day: datetime.date
+) -> int:
+    found = list(
         db.scalars(
             sa.select(RoomBooking)
             .join(Room, Room.id == RoomBooking.room_id)
@@ -172,11 +190,16 @@ def add_closure(
             .order_by(RoomBooking.start_time, RoomBooking.id)
         )
     )
-    for booking in room_bookings:
-        cancel_booking(db, now, actor.id, booking, "branch_closed")
+    for booking in found:
+        cancel_booking(db, now, actor.id, booking, CLOSURE_REASON)
+    return len(found)
 
+
+def _cancel_equipment_reservations(
+    db: Session, now: datetime.datetime, actor: User, branch: Branch, day: datetime.date
+) -> int:
     start = datetime.datetime.combine(day, datetime.time.min, LOCAL_TZ)
-    reservations = list(
+    found = list(
         db.scalars(
             sa.select(EquipmentReservation)
             .where(
@@ -188,18 +211,9 @@ def add_closure(
             .order_by(EquipmentReservation.starts_at, EquipmentReservation.id)
         )
     )
-    for reservation in reservations:
-        cancel_equipment_reservation(db, now, actor.id, reservation, "branch_closed")
-
-    cancelled_events = cancel_events_for_closure(db, now, actor, branch.id, day)  # LIB-EVT-12
-
-    return ClosureCreatedOut(
-        **closure_out(closure).model_dump(),
-        cancelled_shifts=len(cancelled_shifts),
-        cancelled_room_bookings=len(room_bookings),
-        cancelled_equipment_reservations=len(reservations),
-        cancelled_events=cancelled_events,
-    )
+    for reservation in found:
+        cancel_equipment_reservation(db, now, actor.id, reservation, CLOSURE_REASON)
+    return len(found)
 
 
 def remove_closure(db: Session, now: datetime.datetime, actor: User, closure: Closure) -> None:
