@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Container
-from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -14,16 +13,13 @@ from lms.auth.models import User
 from lms.core.calendar import is_working_day
 from lms.core.errors import Conflict, NotFound, ValidationFailed
 from lms.staff import shifts
+from lms.staff.errors import rule_error
 from lms.staff.models import LeaveRequest, Shift, StaffProfile
 
 MAX_LEAVE_DAYS = 30
 SICK_BACKDATE_DAYS = 7
 SICK_AUTO_APPROVE_DAYS = 2
 _DAY = datetime.timedelta(days=1)
-
-
-def _error(code: str, message: str, **details: Any) -> Conflict:
-    return Conflict(message, code=code, details=details)
 
 
 def get_leave_or_404(db: Session, leave_id: int) -> LeaveRequest:
@@ -116,15 +112,15 @@ def _check_balance(
     if leave_kind != "annual":
         return
     for year in range(first.year, last.year + 1):
-        lo, hi = max(first, _year_bounds(year)[0]), min(last, _year_bounds(year)[1])
-        needed = working_days(lo, hi, holidays)
+        year_first, year_last = _year_bounds(year)
+        needed = working_days(max(first, year_first), min(last, year_last), holidays)
         remaining = (
             entitled_days(profile, year)
             - _annual_days(db, profile.id, "approved", year, holidays, exclude_id=exclude_id)
             - _annual_days(db, profile.id, "pending", year, holidays, exclude_id=exclude_id)
         )
         if needed > remaining:
-            raise _error("LEAVE_BALANCE_EXCEEDED", "The annual leave balance is exceeded", remaining=remaining)
+            raise rule_error("LEAVE_BALANCE_EXCEEDED", "The annual leave balance is exceeded", remaining=remaining)
 
 
 # --- request, decide, cancel ---------------------------------------------------------------------------
@@ -154,26 +150,23 @@ def request_leave(
     note: str,
 ) -> tuple[LeaveRequest, list[int]]:
     """LIB-STF-34, LIB-STF-35, LIB-STF-42."""
-    problems: list[dict[str, str]] = []
     if from_date > to_date:
-        problems.append({"field": "to_date", "problem": "to_date must not be before from_date"})
-    elif (to_date - from_date).days + 1 > MAX_LEAVE_DAYS:
-        problems.append({"field": "to_date", "problem": "a leave request covers at most 30 calendar days"})
-    if problems:
-        raise ValidationFailed(problems)
+        raise ValidationFailed.single("to_date", "to_date must not be before from_date")
+    if (to_date - from_date).days + 1 > MAX_LEAVE_DAYS:
+        raise ValidationFailed.single("to_date", "a leave request covers at most 30 calendar days")
 
     profile = db.scalar(sa.select(StaffProfile).where(StaffProfile.user_id == actor.id))
     if profile is None:
         raise Conflict("The user has no staff profile", code="NOT_STAFF")
     if not profile.is_active:
-        raise _error("STAFF_INACTIVE", "The staff profile is inactive")
+        raise rule_error("STAFF_INACTIVE", "The staff profile is inactive")
     today = now.date()
     earliest = today - datetime.timedelta(days=SICK_BACKDATE_DAYS) if kind == "sick" else today
     if from_date < earliest:
-        raise _error("LEAVE_IN_PAST", "The leave starts too far in the past")
+        raise rule_error("LEAVE_IN_PAST", "The leave starts too far in the past")
     days = working_days(from_date, to_date, holidays)
     if days == 0:
-        raise _error("NO_WORKING_DAYS", "The leave contains no working days")
+        raise rule_error("NO_WORKING_DAYS", "The leave contains no working days")
     overlap = db.scalar(
         sa.select(sa.func.min(LeaveRequest.id)).where(
             LeaveRequest.staff_id == profile.id,
@@ -183,7 +176,7 @@ def request_leave(
         )
     )
     if overlap is not None:
-        raise _error("LEAVE_OVERLAP", "The leave overlaps another request", leave_id=overlap)
+        raise rule_error("LEAVE_OVERLAP", "The leave overlaps another request", leave_id=overlap)
     _check_balance(db, profile, kind, from_date, to_date, holidays)
 
     leave = LeaveRequest(
@@ -235,9 +228,9 @@ def decide(
 ) -> tuple[LeaveRequest, list[int]]:
     """LIB-STF-38, LIB-STF-39."""
     if leave.status != "pending":
-        raise _error("LEAVE_NOT_PENDING", "The leave request is not pending", status=leave.status)
+        raise rule_error("LEAVE_NOT_PENDING", "The leave request is not pending", status=leave.status)
     if own_staff_id is not None and leave.staff_id == own_staff_id:
-        raise _error("OWN_LEAVE", "An admin cannot decide on their own leave")
+        raise rule_error("OWN_LEAVE", "An admin cannot decide on their own leave")
     cancelled: list[int] = []
     if approve:
         profile = db.get(StaffProfile, leave.staff_id)
@@ -283,7 +276,7 @@ def cancel(
         actor.role == "admin" and leave.status in ("pending", "approved") and leave.from_date > now.date()
     )
     if not allowed:
-        raise _error("LEAVE_NOT_CANCELLABLE", "The leave request cannot be cancelled", status=leave.status)
+        raise rule_error("LEAVE_NOT_CANCELLABLE", "The leave request cannot be cancelled", status=leave.status)
     return mark_cancelled(db, now, actor.id, leave)
 
 

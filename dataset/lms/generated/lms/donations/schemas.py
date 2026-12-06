@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
 
@@ -19,7 +19,7 @@ DonationStatus = Literal["offered", "accepted", "rejected", "partially_received"
 Condition = Literal["new", "good", "fair", "poor"]
 Decision = Literal["pending", "accepted", "declined"]
 DeclineReason = Literal["duplicate", "poor_condition", "out_of_scope", "too_old", "other"]
-DECLINE_REASONS = ("duplicate", "poor_condition", "out_of_scope", "too_old", "other")
+DECLINE_REASONS = get_args(DeclineReason)
 
 DonorName = Annotated[str, Field(min_length=1, max_length=200)]
 MIN_ESTIMATED = Decimal("0.01")

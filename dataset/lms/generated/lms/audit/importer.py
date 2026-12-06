@@ -125,10 +125,7 @@ def _check_unique(
         seen.add(value)
 
 
-def _check_consistency(
-    parsed: dict[str, list[Any]], data: Any, today: datetime.date, problems: _Problems
-) -> None:
-    ids = {name: _raw_ids(data, name) for name in LISTS}
+def _check_uniqueness(parsed: dict[str, list[Any]], problems: _Problems) -> None:
     for name in LISTS:
         _check_unique(parsed, name, lambda r: r.id, "id", "id is used more than once", problems)
 
@@ -140,32 +137,55 @@ def _check_consistency(
     _check_unique(
         parsed,
         "members",
-        lambda r: normalize(r.university_id) if r.university_id is not None else None,
+        lambda r: _university_key(r.university_id),
         "university_id",
         "university_id is already used",
         problems,
     )
 
-    def ref(name: str, index: int, field: str, value: int | None, target: str) -> None:
-        if value is not None and value not in ids[target]:
-            problems.add(_path(name, index, field), f"{target} id {value} does not exist")
 
+def _university_key(university_id: str | None) -> str | None:
+    return normalize(university_id) if university_id is not None else None
+
+
+class _References:
+    """Checks that an id points at a record of the same document."""
+
+    def __init__(self, data: Any, problems: _Problems) -> None:
+        self._ids = {name: _raw_ids(data, name) for name in LISTS}
+        self._problems = problems
+
+    def check(self, name: str, index: int, field: str, value: int | None, target: str) -> None:
+        if value is not None and value not in self._ids[target]:
+            self._problems.add(_path(name, index, field), f"{target} id {value} does not exist")
+
+    def check_authors(self, index: int, author_ids: list[int]) -> None:
+        for author_id in author_ids:
+            if author_id not in self._ids["authors"]:
+                self._problems.add(_path("books", index, "author_ids"), f"author {author_id} does not exist")
+
+
+def _check_books(
+    parsed: dict[str, list[Any]], refs: _References, today: datetime.date, problems: _Problems
+) -> None:
     for index, book in enumerate(parsed["books"]):
         if book is None:
             continue
-        ref("books", index, "publisher_id", book.publisher_id, "publishers")
-        for author_id in book.author_ids:
-            if author_id not in ids["authors"]:
-                problems.add(_path("books", index, "author_ids"), f"author {author_id} does not exist")
+        refs.check("books", index, "publisher_id", book.publisher_id, "publishers")
+        refs.check_authors(index, book.author_ids)
         if book.publication_year > today.year:
             problems.add(_path("books", index, "publication_year"), f"publication_year must not be after {today.year}")
 
+
+def _check_copies(
+    parsed: dict[str, list[Any]], refs: _References, today: datetime.date, problems: _Problems
+) -> None:
     for index, copy in enumerate(parsed["copies"]):
         if copy is None:
             continue
-        ref("copies", index, "book_id", copy.book_id, "books")
-        ref("copies", index, "home_branch_id", copy.home_branch_id, "branches")
-        ref("copies", index, "current_branch_id", copy.current_branch_id, "branches")
+        refs.check("copies", index, "book_id", copy.book_id, "books")
+        refs.check("copies", index, "home_branch_id", copy.home_branch_id, "branches")
+        refs.check("copies", index, "current_branch_id", copy.current_branch_id, "branches")
         if copy.acquired_on > today:
             problems.add(_path("copies", index, "acquired_on"), "acquired_on must not be after today")
         if copy.current_branch_id is None and copy.status in ("available", "on_loan", "damaged"):
@@ -173,53 +193,77 @@ def _check_consistency(
                 _path("copies", index, "current_branch_id"), f"a copy with status {copy.status} needs a current branch"
             )
 
-    members: dict[int, Any] = {}
+
+def _check_members(parsed: dict[str, list[Any]], refs: _References, problems: _Problems) -> None:
     for index, member in enumerate(parsed["members"]):
         if member is None:
             continue
-        members[member.id] = member
-        ref("members", index, "home_branch_id", member.home_branch_id, "branches")
+        refs.check("members", index, "home_branch_id", member.home_branch_id, "branches")
         for issue in type_field_problems(member.membership_type, member.phone, member.university_id):
             problems.add(_path("members", index, issue["field"]), issue["problem"])
         if member.valid_until < member.membership_start:
             problems.add(_path("members", index, "valid_until"), "valid_until must not be before membership_start")
 
+
+def _check_loan_dates_and_return(index: int, loan: Any, problems: _Problems) -> bool:
+    """Checks the dates and return fields of one loan. Returns ``False`` for a returned loan, which
+    has no further checks."""
+    if loan.due_date < loan.loan_date:
+        problems.add(_path("loans", index, "due_date"), "due_date must not be before loan_date")
+    if loan.status == "returned":
+        if loan.returned_on is None:
+            problems.add(_path("loans", index, "returned_on"), "returned_on is required for a returned loan")
+        elif loan.returned_on < loan.loan_date:
+            problems.add(_path("loans", index, "returned_on"), "returned_on must not be before loan_date")
+        if loan.return_branch_id is None:
+            problems.add(_path("loans", index, "return_branch_id"), "return_branch_id is required for a returned loan")
+        return False
+    if loan.returned_on is not None:
+        problems.add(_path("loans", index, "returned_on"), f"returned_on must be null for a {loan.status} loan")
+    if loan.return_branch_id is not None:
+        problems.add(_path("loans", index, "return_branch_id"), f"return_branch_id must be null for a {loan.status} loan")
+    return True
+
+
+def _check_loan_copy_state(index: int, loan: Any, copy: Any, problems: _Problems) -> None:
+    if loan.status == "open" and copy.status != "on_loan":
+        problems.add(_path("loans", index, "copy_id"), "the copy of an open loan must have status on_loan")
+    if loan.status == "lost" and (copy.status not in ("lost", "withdrawn") or copy.current_branch_id is not None):
+        problems.add(
+            _path("loans", index, "copy_id"),
+            "the copy of a lost loan must have status lost and no current branch",
+        )
+
+
+def _check_loans(parsed: dict[str, list[Any]], refs: _References, problems: _Problems) -> None:
     copies = {copy.id: copy for copy in parsed["copies"] if copy is not None}
     open_or_lost_copies: set[int] = set()
     for index, loan in enumerate(parsed["loans"]):
         if loan is None:
             continue
-        ref("loans", index, "copy_id", loan.copy_id, "copies")
-        ref("loans", index, "member_id", loan.member_id, "members")
-        ref("loans", index, "branch_id", loan.branch_id, "branches")
-        ref("loans", index, "return_branch_id", loan.return_branch_id, "branches")
-        if loan.due_date < loan.loan_date:
-            problems.add(_path("loans", index, "due_date"), "due_date must not be before loan_date")
-        if loan.status == "returned":
-            if loan.returned_on is None:
-                problems.add(_path("loans", index, "returned_on"), "returned_on is required for a returned loan")
-            elif loan.returned_on < loan.loan_date:
-                problems.add(_path("loans", index, "returned_on"), "returned_on must not be before loan_date")
-            if loan.return_branch_id is None:
-                problems.add(_path("loans", index, "return_branch_id"), "return_branch_id is required for a returned loan")
+        refs.check("loans", index, "copy_id", loan.copy_id, "copies")
+        refs.check("loans", index, "member_id", loan.member_id, "members")
+        refs.check("loans", index, "branch_id", loan.branch_id, "branches")
+        refs.check("loans", index, "return_branch_id", loan.return_branch_id, "branches")
+        if not _check_loan_dates_and_return(index, loan, problems):
             continue
-        if loan.returned_on is not None:
-            problems.add(_path("loans", index, "returned_on"), f"returned_on must be null for a {loan.status} loan")
-        if loan.return_branch_id is not None:
-            problems.add(_path("loans", index, "return_branch_id"), f"return_branch_id must be null for a {loan.status} loan")
         if loan.copy_id in open_or_lost_copies:
             problems.add(_path("loans", index, "copy_id"), "the copy already has an open or lost loan")
         open_or_lost_copies.add(loan.copy_id)
         copy = copies.get(loan.copy_id)
-        if copy is None:
-            continue
-        if loan.status == "open" and copy.status != "on_loan":
-            problems.add(_path("loans", index, "copy_id"), "the copy of an open loan must have status on_loan")
-        if loan.status == "lost" and (copy.status not in ("lost", "withdrawn") or copy.current_branch_id is not None):
-            problems.add(
-                _path("loans", index, "copy_id"),
-                "the copy of a lost loan must have status lost and no current branch",
-            )
+        if copy is not None:
+            _check_loan_copy_state(index, loan, copy, problems)
+
+
+def _check_consistency(
+    parsed: dict[str, list[Any]], data: Any, today: datetime.date, problems: _Problems
+) -> None:
+    refs = _References(data, problems)
+    _check_uniqueness(parsed, problems)
+    _check_books(parsed, refs, today, problems)
+    _check_copies(parsed, refs, today, problems)
+    _check_members(parsed, refs, problems)
+    _check_loans(parsed, refs, problems)
 
 
 # --- writing ------------------------------------------------------------------------------
@@ -229,13 +273,7 @@ def _is_empty(db: Session) -> bool:
     return all(db.scalar(sa.select(model.id).limit(1)) is None for model in (Branch, Book, Member, Room))
 
 
-def _write(
-    db: Session,
-    now: datetime.datetime,
-    created_by: int,
-    holidays: Container[datetime.date],
-    parsed: dict[str, list[Any]],
-) -> dict[str, int]:
+def _write_catalog(db: Session, now: datetime.datetime, parsed: dict[str, list[Any]]) -> None:
     db.add_all(
         Branch(id=r.id, code=r.code, name=r.name, address=r.address, is_active=r.is_active, created_at=now)
         for r in parsed["branches"]
@@ -280,6 +318,8 @@ def _write(
     )
     db.flush()
 
+
+def _write_members(db: Session, now: datetime.datetime, parsed: dict[str, list[Any]]) -> None:
     users: dict[int, User] = {}
     for r in parsed["members"]:
         users[r.id] = User(
@@ -302,7 +342,7 @@ def _write(
             phone=r.phone,
             membership_type=r.membership_type,
             university_id=r.university_id,
-            university_id_key=normalize(r.university_id) if r.university_id is not None else None,
+            university_id_key=_university_key(r.university_id),
             home_branch_id=r.home_branch_id,
             status=r.status,
             membership_start=r.membership_start,
@@ -316,6 +356,14 @@ def _write(
     for member_id, user in users.items():
         user.member_id = member_id
 
+
+def _write_loans(
+    db: Session,
+    now: datetime.datetime,
+    created_by: int,
+    holidays: Container[datetime.date],
+    parsed: dict[str, list[Any]],
+) -> None:
     types = {r.id: MEMBERSHIP_TYPES[r.membership_type] for r in parsed["members"]}
     today = now.date()
     loans = []
@@ -349,6 +397,18 @@ def _write(
         )
     db.add_all(loans)
     db.flush()
+
+
+def _write(
+    db: Session,
+    now: datetime.datetime,
+    created_by: int,
+    holidays: Container[datetime.date],
+    parsed: dict[str, list[Any]],
+) -> dict[str, int]:
+    _write_catalog(db, now, parsed)
+    _write_members(db, now, parsed)
+    _write_loans(db, now, created_by, holidays, parsed)
     return {name: len(parsed[name]) for name in LISTS}
 
 
