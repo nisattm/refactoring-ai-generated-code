@@ -7,13 +7,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Path, Query, Request, Response
 
+from lms.api import _common
 from lms.auth.deps import AdminOnly, AnyUser, CurrentPrincipal, StaffOnly
 from lms.branches.service import get_branch_or_404
-from lms.core.clock import local_now
 from lms.core.db import SessionDep
-from lms.core.errors import Forbidden, NotFound, ValidationFailed
+from lms.core.errors import Forbidden, ValidationFailed
 from lms.core.pagination import Page, PageDep, paginate, paginate_sequence
-from lms.core.timeutil import parse_date
 from lms.staff import hours as hours_service
 from lms.staff import leave as leave_service
 from lms.staff import profiles
@@ -59,21 +58,41 @@ ClosureId = Annotated[int, Path(ge=1)]
 ShiftId = Annotated[int, Path(ge=1)]
 LeaveId = Annotated[int, Path(ge=1)]
 
+STAFF_HOURS_MAX_DAYS = 92
+COVERAGE_MAX_DAYS = 31
 
-def _date_param(name: str, raw: str | None, problems: list[dict[str, str]], *, required: bool = False) -> datetime.date | None:
-    if raw is None:
-        if required:
-            problems.append({"field": name, "problem": "field required"})
+
+def _date_param(
+    name: str, raw: str | None, problems: list[dict[str, str]], *, required: bool = False
+) -> datetime.date | None:
+    """A ``YYYY-MM-DD`` query parameter; a missing (when ``required``) or invalid one is added to ``problems``."""
+    if raw is None and not required:
         return None
-    try:
-        return parse_date(raw.strip())
-    except ValueError:
-        problems.append({"field": name, "problem": "expected a valid date in the form YYYY-MM-DD"})
-        return None
+    return _common.parse_required_date(name, raw, problems)
+
+
+def _optional_range(first: str | None, to: str | None) -> tuple[datetime.date | None, datetime.date | None]:
+    """The optional ``from`` and ``to`` parameters; every invalid one is reported at once."""
+    problems: list[dict[str, str]] = []
+    start = _date_param("from", first, problems)
+    end = _date_param("to", to, problems)
+    if problems:
+        raise ValidationFailed(problems)
+    return start, end
 
 
 def _shift_out(db: SessionDep, shift: Shift) -> ShiftOut:
     return shift_out(shift, shift_service.staff_name(db, shift.staff_id))
+
+
+def _restrict_to_own_profile(db: SessionDep, staff: StaffOnly, staff_id: int | None, message: str) -> int | None:
+    """Admins may address any staff member, other staff only themselves (``message`` is the ``403`` wording)."""
+    if staff.user.role == "admin":
+        return staff_id
+    own = profiles.own_profile(db, staff.user)
+    if staff_id is not None and staff_id != own.id:
+        raise Forbidden(message)
+    return own.id
 
 
 # --- staff profiles ------------------------------------------------------------------------------
@@ -81,7 +100,7 @@ def _shift_out(db: SessionDep, shift: Shift) -> ShiftOut:
 
 @router.post("/staff", response_model=StaffOut, status_code=201)
 def create_staff(body: StaffCreateIn, request: Request, db: SessionDep, admin: AdminOnly) -> StaffOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     profile = profiles.create_profile(
         db,
         now,
@@ -116,7 +135,7 @@ def get_own_staff(db: SessionDep, staff: StaffOnly) -> StaffOut:
 
 @router.post("/staff/process", response_model=ProcessOut)
 def process_staff(request: Request, db: SessionDep, admin: AdminOnly) -> ProcessOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     missed, auto = shift_service.process(db, now, admin.user)
     return ProcessOut(missed=missed, auto_checked_out=auto)
 
@@ -129,14 +148,13 @@ def get_staff(staff_id: StaffId, db: SessionDep, staff: StaffOnly) -> StaffOut:
 
 
 @router.patch("/staff/{staff_id}", response_model=StaffOut)
-def update_staff(staff_id: StaffId, body: StaffPatchIn, request: Request, db: SessionDep, admin: AdminOnly) -> StaffOut:
-    now = local_now(request.app.state.settings.clock)
+def update_staff(
+    staff_id: StaffId, body: StaffPatchIn, request: Request, db: SessionDep, admin: AdminOnly
+) -> StaffOut:
+    now = _common.now(request)
     profile = profiles.get_profile_or_404(db, staff_id)
-    fields = {name: getattr(body, name) for name in body.model_fields_set}
-    if any(value is None for value in fields.values()):
-        raise ValidationFailed(
-            [{"field": name, "problem": "value must not be null"} for name, value in fields.items() if value is None]
-        )
+    fields = _common.patch_fields(body)
+    _common.reject_null_fields(fields)
     return profiles.to_out(db, profiles.update_profile(db, now, admin.user, profile, fields))
 
 
@@ -148,10 +166,10 @@ def leave_balance(
     staff: StaffOnly,
     year: Annotated[int | None, Query(ge=1900, le=2100)] = None,
 ) -> LeaveBalanceOut:
-    settings = request.app.state.settings
+    settings, now = _common.settings_and_now(request)
     profile = profiles.get_profile_or_404(db, staff_id)
     profiles.require_own_or_admin(db, staff.user, staff_id)
-    chosen = year if year is not None else local_now(settings.clock).year
+    chosen = year if year is not None else now.year
     return LeaveBalanceOut(**leave_service.balance(db, profile, chosen, settings.holidays))
 
 
@@ -166,7 +184,7 @@ def get_hours(branch_id: BranchId, db: SessionDep, _: AnyUser) -> HoursOut:
 
 @router.put("/branches/{branch_id}/hours", response_model=HoursOut)
 def put_hours(branch_id: BranchId, body: HoursIn, request: Request, db: SessionDep, admin: AdminOnly) -> HoursOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     branch = get_branch_or_404(db, branch_id)
     return hours_service.set_hours(db, now, admin.user, branch, body.opens_at, body.closes_at, body.min_staff)
 
@@ -175,18 +193,15 @@ def put_hours(branch_id: BranchId, body: HoursIn, request: Request, db: SessionD
 def add_closure(
     branch_id: BranchId, body: ClosureIn, request: Request, db: SessionDep, admin: AdminOnly
 ) -> ClosureCreatedOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+    settings, now = _common.settings_and_now(request)
     branch = get_branch_or_404(db, branch_id)
     return hours_service.add_closure(db, now, admin.user, settings.holidays, branch, body.date, body.reason)
 
 
 @router.delete("/closures/{closure_id}", status_code=204)
 def remove_closure(closure_id: ClosureId, request: Request, db: SessionDep, admin: AdminOnly) -> Response:
-    now = local_now(request.app.state.settings.clock)
-    closure = db.get(Closure, closure_id)
-    if closure is None:
-        raise NotFound(f"Closure {closure_id} does not exist", details={"resource": "closure", "id": closure_id})
+    now = _common.now(request)
+    closure = _common.get_or_404(db, Closure, closure_id, "closure")
     hours_service.remove_closure(db, now, admin.user, closure)
     return Response(status_code=204)
 
@@ -200,11 +215,7 @@ def list_closures(
     first: Annotated[str | None, Query(alias="from")] = None,
     to: Annotated[str | None, Query()] = None,
 ) -> Page[ClosureOut]:
-    problems: list[dict[str, str]] = []
-    start = _date_param("from", first, problems)
-    end = _date_param("to", to, problems)
-    if problems:
-        raise ValidationFailed(problems)
+    start, end = _optional_range(first, to)
     stmt = hours_service.closure_list_stmt(branch_id=branch_id, first=start, last=end)
     return paginate(db, stmt, page, hours_service.closure_out)
 
@@ -218,16 +229,12 @@ def open_days(
     first: Annotated[str | None, Query(alias="from")] = None,
     to: Annotated[str | None, Query()] = None,
 ) -> OpenDaysOut:
-    problems: list[dict[str, str]] = []
-    start = _date_param("from", first, problems, required=True)
-    end = _date_param("to", to, problems, required=True)
-    if problems:
-        raise ValidationFailed(problems)
-    assert start is not None and end is not None
-    if start > end:
-        raise ValidationFailed.single("from", "from must not be after to")
-    if (end - start).days + 1 > hours_service.MAX_OPEN_DAYS:
-        raise ValidationFailed.single("to", "the range must not be longer than 62 days")
+    start, end = _common.date_range(
+        first,
+        to,
+        max_days=hours_service.MAX_OPEN_DAYS,
+        too_long="the range must not be longer than 62 days",
+    )
     get_branch_or_404(db, branch_id)
     days = hours_service.open_days(db, request.app.state.settings.holidays, branch_id, start, end)
     return OpenDaysOut(branch_id=branch_id, days=days)
@@ -238,8 +245,7 @@ def open_days(
 
 @router.post("/shifts", response_model=ShiftOut, status_code=201)
 def create_shift(body: ShiftCreateIn, request: Request, db: SessionDep, admin: AdminOnly) -> ShiftOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+    settings, now = _common.settings_and_now(request)
     shift = shift_service.create_shift(
         db,
         now,
@@ -256,8 +262,7 @@ def create_shift(body: ShiftCreateIn, request: Request, db: SessionDep, admin: A
 
 @router.post("/shifts/copy-week", response_model=CopyWeekOut)
 def copy_week(body: CopyWeekIn, request: Request, db: SessionDep, admin: AdminOnly) -> CopyWeekOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+    settings, now = _common.settings_and_now(request)
     created, skipped = shift_service.copy_week(
         db,
         now,
@@ -281,36 +286,26 @@ def list_shifts(
     first: Annotated[str | None, Query(alias="from")] = None,
     to: Annotated[str | None, Query()] = None,
 ) -> Page[ShiftOut]:
-    problems: list[dict[str, str]] = []
-    start = _date_param("from", first, problems)
-    end = _date_param("to", to, problems)
-    if problems:
-        raise ValidationFailed(problems)
-    if staff.user.role != "admin":
-        own = profiles.own_profile(db, staff.user)
-        if staff_id is not None and staff_id != own.id:
-            raise Forbidden("Only your own shifts can be read")
-        staff_id = own.id
+    start, end = _optional_range(first, to)
+    staff_id = _restrict_to_own_profile(db, staff, staff_id, "Only your own shifts can be read")
     stmt = shift_service.shift_list_stmt(staff_id=staff_id, branch_id=branch_id, status=status, first=start, last=end)
     return paginate(db, stmt, page, lambda s: _shift_out(db, s))
 
 
 @router.patch("/shifts/{shift_id}", response_model=ShiftOut)
-def update_shift(shift_id: ShiftId, body: ShiftPatchIn, request: Request, db: SessionDep, admin: AdminOnly) -> ShiftOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+def update_shift(
+    shift_id: ShiftId, body: ShiftPatchIn, request: Request, db: SessionDep, admin: AdminOnly
+) -> ShiftOut:
+    settings, now = _common.settings_and_now(request)
     shift = shift_service.get_shift_or_404(db, shift_id)
-    fields = {name: getattr(body, name) for name in body.model_fields_set}
-    if any(value is None for value in fields.values()):
-        raise ValidationFailed(
-            [{"field": name, "problem": "value must not be null"} for name, value in fields.items() if value is None]
-        )
+    fields = _common.patch_fields(body)
+    _common.reject_null_fields(fields)
     return _shift_out(db, shift_service.update_shift(db, now, admin.user, settings.holidays, shift, fields))
 
 
 @router.post("/shifts/{shift_id}/cancel", response_model=ShiftOut)
 def cancel_shift(shift_id: ShiftId, request: Request, db: SessionDep, admin: AdminOnly) -> ShiftOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     shift = shift_service.get_shift_or_404(db, shift_id)
     return _shift_out(db, shift_service.cancel_by_request(db, now, admin.user, shift))
 
@@ -325,14 +320,14 @@ def _own_shift(db: SessionDep, shift_id: int, staff: StaffOnly) -> Shift:
 
 @router.post("/shifts/{shift_id}/check-in", response_model=ShiftOut)
 def check_in(shift_id: ShiftId, request: Request, db: SessionDep, staff: StaffOnly) -> ShiftOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     shift = _own_shift(db, shift_id, staff)
     return _shift_out(db, shift_service.check_in(db, now, staff.user, shift))
 
 
 @router.post("/shifts/{shift_id}/check-out", response_model=ShiftOut)
 def check_out(shift_id: ShiftId, request: Request, db: SessionDep, staff: StaffOnly) -> ShiftOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     shift = _own_shift(db, shift_id, staff)
     return _shift_out(db, shift_service.check_out(db, now, staff.user, shift))
 
@@ -342,8 +337,7 @@ def check_out(shift_id: ShiftId, request: Request, db: SessionDep, staff: StaffO
 
 @router.post("/leave-requests", response_model=LeaveOut, status_code=201)
 def create_leave(body: LeaveCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> LeaveOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+    settings, now = _common.settings_and_now(request)
     leave, cancelled = leave_service.request_leave(
         db,
         now,
@@ -367,11 +361,7 @@ def list_leave(
     kind: Annotated[LeaveKind | None, Query()] = None,
     year: Annotated[int | None, Query(ge=1900, le=2100)] = None,
 ) -> Page[LeaveOut]:
-    if staff.user.role != "admin":
-        own = profiles.own_profile(db, staff.user)
-        if staff_id is not None and staff_id != own.id:
-            raise Forbidden("Only your own leave requests can be read")
-        staff_id = own.id
+    staff_id = _restrict_to_own_profile(db, staff, staff_id, "Only your own leave requests can be read")
     stmt = leave_service.leave_list_stmt(staff_id=staff_id, status=status, kind=kind, year=year)
     return paginate(db, stmt, page, leave_out)
 
@@ -379,8 +369,7 @@ def list_leave(
 def _decide(
     leave_id: int, body: DecisionIn | None, request: Request, db: SessionDep, admin: CurrentPrincipal, approve: bool
 ) -> LeaveOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+    settings, now = _common.settings_and_now(request)
     leave = leave_service.get_leave_or_404(db, leave_id)
     own = profiles.profile_of_user(db, admin.user.id)
     leave, cancelled = leave_service.decide(
@@ -412,7 +401,7 @@ def reject_leave(
 
 @router.post("/leave-requests/{leave_id}/cancel", response_model=LeaveOut)
 def cancel_leave(leave_id: LeaveId, request: Request, db: SessionDep, staff: StaffOnly) -> LeaveOut:
-    now = local_now(request.app.state.settings.clock)
+    now = _common.now(request)
     leave = leave_service.get_leave_or_404(db, leave_id)
     own = profiles.profile_of_user(db, staff.user.id)
     is_owner = own is not None and own.id == leave.staff_id
@@ -434,16 +423,12 @@ def staff_hours_report(
     to: Annotated[str | None, Query()] = None,
     branch_id: Annotated[int | None, Query()] = None,
 ) -> Page[StaffHoursOut]:
-    problems: list[dict[str, str]] = []
-    start = _date_param("from", first, problems, required=True)
-    end = _date_param("to", to, problems, required=True)
-    if problems:
-        raise ValidationFailed(problems)
-    assert start is not None and end is not None
-    if start > end:
-        raise ValidationFailed.single("from", "from must not be after to")
-    if (end - start).days + 1 > 92:
-        raise ValidationFailed.single("to", "the range must not be longer than 92 days")
+    start, end = _common.date_range(
+        first,
+        to,
+        max_days=STAFF_HOURS_MAX_DAYS,
+        too_long=f"the range must not be longer than {STAFF_HOURS_MAX_DAYS} days",
+    )
     items = report_service.staff_hours(db, request.app.state.settings.holidays, start, end, branch_id=branch_id)
     return paginate_sequence(items, page)
 
@@ -470,9 +455,11 @@ def branch_coverage_report(
         return report_service.coverage(db, holidays, branch_id, one_day)
     if start is None or end is None:
         raise ValidationFailed.single("date", "either date or from and to is required")
-    if start > end:
-        raise ValidationFailed.single("from", "from must not be after to")
-    if (end - start).days + 1 > 31:
-        raise ValidationFailed.single("to", "the range must not be longer than 31 days")
+    _common.check_range(
+        start,
+        end,
+        max_days=COVERAGE_MAX_DAYS,
+        too_long=f"the range must not be longer than {COVERAGE_MAX_DAYS} days",
+    )
     get_branch_or_404(db, branch_id)
     return report_service.understaffed_days(db, holidays, branch_id, start, end)
