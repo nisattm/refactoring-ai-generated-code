@@ -39,29 +39,14 @@ def _date(value: object) -> object:
 DateField = Annotated[datetime.date, BeforeValidator(_date)]
 
 
-def _isbn(value: str) -> str:
-    return normalize_isbn(value)
-
-
-def _unique_authors(value: list[int]) -> list[int]:
-    if len(set(value)) != len(value):
-        raise ValueError("author_ids must not contain duplicates")
+def check_barcode(value: str) -> str:
+    value = value.upper()
+    if not _BARCODE_RE.match(value):
+        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
     return value
 
 
-def _language(value: str) -> str:
-    if not _LANGUAGE_RE.match(value):
-        raise ValueError("language must be two lower-case letters")
-    return value
-
-
-def _classification(value: str) -> str:
-    if not _CLASSIFICATION_RE.match(value):
-        raise ValueError("classification must be three digits, optionally a dot and 1-6 digits")
-    return value
-
-
-def _price(value: Decimal) -> Decimal:
+def _check_price(value: Decimal) -> Decimal:
     if not MIN_PRICE <= value <= MAX_PRICE:
         raise ValueError("price must be between 0.01 and 100000.00")
     return value
@@ -98,22 +83,28 @@ class _BookChecks:
     @field_validator("isbn", check_fields=False)
     @classmethod
     def _isbn(cls, value: str) -> str:
-        return _isbn(value)
+        return normalize_isbn(value)
 
     @field_validator("author_ids", check_fields=False)
     @classmethod
-    def _authors(cls, value: list[int]) -> list[int]:
-        return _unique_authors(value)
+    def _unique_authors(cls, value: list[int]) -> list[int]:
+        if len(set(value)) != len(value):
+            raise ValueError("author_ids must not contain duplicates")
+        return value
 
     @field_validator("language", check_fields=False)
     @classmethod
     def _language(cls, value: str) -> str:
-        return _language(value)
+        if not _LANGUAGE_RE.match(value):
+            raise ValueError("language must be two lower-case letters")
+        return value
 
     @field_validator("classification", check_fields=False)
     @classmethod
     def _classification(cls, value: str) -> str:
-        return _classification(value)
+        if not _CLASSIFICATION_RE.match(value):
+            raise ValueError("classification must be three digits, optionally a dot and 1-6 digits")
+        return value
 
 
 class BookCreateIn(_BookChecks, RequestModel):
@@ -180,7 +171,7 @@ class CopyCreateIn(RequestModel):
     @field_validator("price")
     @classmethod
     def _price(cls, value: Decimal) -> Decimal:
-        return _price(value)
+        return _check_price(value)
 
 
 class CopyPatchIn(RequestModel):
@@ -193,18 +184,11 @@ class CopyPatchIn(RequestModel):
     @field_validator("price")
     @classmethod
     def _price(cls, value: Decimal) -> Decimal:
-        return _price(value)
+        return _check_price(value)
 
 
 class WithdrawIn(RequestModel):
     reason: Annotated[str, Field(min_length=5, max_length=500)]
-
-
-def check_barcode(value: str) -> str:
-    value = value.upper()
-    if not _BARCODE_RE.match(value):
-        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
-    return value
 
 
 class CopyOut(BaseModel):
@@ -246,5 +230,3 @@ def copy_out(copy: Copy) -> CopyOut:
         open_job_id=open_job_id(session, copy.id) if session is not None else None,
         missing_since=copy.missing_since.isoformat() if copy.missing_since is not None else None,
     )
-
-
