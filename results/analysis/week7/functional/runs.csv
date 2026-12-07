@@ -1,0 +1,6 @@
+run_id,approach,repetition,outcome,run_successful,modules_passed,modules_no_change,modules_skipped,feedback_before,feedback_after,heldout_before,heldout_after,baseline_failing,regressions_confirmed,regressions_unconfirmed,regressions_feedback,regressions_heldout,excluded_flaky,lost_cases,new_passing,compare_file
+sm01b,single,1,success,true,29,0,0,905,905,794,794,1,0,0,0,0,0,0,0,results/experiments/single/sm01b/final/compare/compare.json
+sm02,single,1,success,true,29,0,0,905,905,794,794,1,0,0,0,0,0,0,0,results/experiments/single/sm02/final/compare/compare.json
+sm03,single,2,success,true,29,0,0,905,905,794,794,1,0,0,0,0,0,0,0,results/experiments/single/sm03/final/compare/compare.json
+sm04,single,3,success,true,29,0,0,905,905,794,794,1,0,0,0,0,0,0,0,results/experiments/single/sm04/final/compare/compare.json
+sm05,single,4,failed,false,29,0,0,905,905,794,793,1,1,0,0,1,0,0,0,results/experiments/single/sm05/final/compare/compare.json
