@@ -1,4 +1,4 @@
-"""Placing copies on reserve (LIB-CRS-13, LIB-CRS-19, LIB-CRS-22) and the counts of 29.1.
+"""Placing copies on reserve (LIB-CRS-13, LIB-CRS-19, LIB-CRS-22).
 
 Imports no module that depends on the reservation module, so that the release procedure (LIB-RES-08) can use it.
 """
@@ -10,47 +10,34 @@ import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import record
 from lms.catalog.models import Book, Copy
+from lms.courses.common import audit
 from lms.courses.models import (
+    COURSE_ACTIVE,
+    ITEM_ON_RESERVE,
+    ITEM_REMOVED,
+    ITEM_REQUESTED,
+    KIND_REQUIRED,
     OPEN_COURSE_STATUSES,
     Course,
-    Enrollment,
     ReadingListItem,
-    ReserveLoan,
 )
+from lms.courses.queries import count_reserved, enrolled_member_ids
 from lms.notifications.service import notify_course
 
 
-def copies_on_reserve_of_item(db: Session, item_id: int) -> list[Copy]:
-    stmt = sa.select(Copy).where(Copy.reserve_item_id == item_id, Copy.status == "on_reserve").order_by(Copy.id)
-    return list(db.scalars(stmt))
-
-
-def count_reserved(db: Session, item_id: int) -> int:
-    stmt = sa.select(sa.func.count()).select_from(Copy).where(Copy.reserve_item_id == item_id, Copy.status == "on_reserve")
-    return db.scalar(stmt) or 0
-
-
-def count_reserved_for_course(db: Session, course_id: int) -> int:
-    stmt = sa.select(sa.func.count()).select_from(Copy).where(
-        Copy.reserve_course_id == course_id, Copy.status == "on_reserve"
-    )
-    return db.scalar(stmt) or 0
-
-
-def open_loan_ids(db: Session, *conditions: sa.ColumnElement[bool]) -> list[int]:
-    stmt = sa.select(ReserveLoan.id).where(ReserveLoan.status == "open", *conditions).order_by(ReserveLoan.id)
-    return list(db.scalars(stmt))
-
-
-def enrolled_member_ids(db: Session, course_id: int) -> list[int]:
-    stmt = (
-        sa.select(Enrollment.member_id)
-        .where(Enrollment.course_id == course_id, Enrollment.status == "enrolled")
-        .order_by(Enrollment.id)
-    )
-    return list(db.scalars(stmt))
+def _announce_item(db: Session, now: datetime.datetime, item: ReadingListItem, course: Course) -> None:
+    """Tell the enrolled members that the item has its first copy on reserve."""
+    title = db.scalar(sa.select(Book.title).where(Book.id == item.book_id)) or f"book {item.book_id}"
+    for member_id in enrolled_member_ids(db, course.id):
+        notify_course(
+            db,
+            now,
+            member_id,
+            "reserve_item_available",
+            f'"{title}" is now available on reserve for {course.code}.',
+            course_id=course.id,
+        )
 
 
 def place_copy(
@@ -66,35 +53,27 @@ def place_copy(
     copy.status = "on_reserve"
     copy.reserve_item_id = item.id
     copy.reserve_course_id = course.id
-    first = item.status == "requested"
-    item.status = "on_reserve"
+    first = item.status == ITEM_REQUESTED
+    item.status = ITEM_ON_RESERVE
     db.flush()
-    record(
+    audit(
         db,
-        at=now,
-        event="reserve_copy_placed",
-        actor_user_id=actor_user_id,
-        entity_type="copy",
-        entity_id=copy.id,
-        details={"item_id": item.id, "course_id": course.id, "book_id": copy.book_id},
+        now,
+        actor_user_id,
+        "reserve_copy_placed",
+        "copy",
+        copy.id,
+        {"item_id": item.id, "course_id": course.id, "book_id": copy.book_id},
     )
-    if first and course.status == "active":
-        title = db.scalar(sa.select(Book.title).where(Book.id == item.book_id)) or f"book {item.book_id}"
-        for member_id in enrolled_member_ids(db, course.id):
-            notify_course(
-                db,
-                now,
-                member_id,
-                "reserve_item_available",
-                f'"{title}" is now available on reserve for {course.code}.',
-                course_id=course.id,
-            )
+    if first and course.status == COURSE_ACTIVE:
+        _announce_item(db, now, item, course)
 
 
 def place_available_copies(
     db: Session, now: datetime.datetime, actor_user_id: int | None, item: ReadingListItem, course: Course
 ) -> None:
-    """LIB-CRS-13: ``available`` copies of the book at the course's branch, in order of ``id``, up to ``copies_wanted``."""
+    """LIB-CRS-13: ``available`` copies of the book at the course's branch, in order of ``id``, up to
+    ``copies_wanted``."""
     candidates = db.scalars(
         sa.select(Copy)
         .where(Copy.book_id == item.book_id, Copy.status == "available", Copy.current_branch_id == course.branch_id)
@@ -120,8 +99,8 @@ def place_on_release(db: Session, copy: Copy, now: datetime.datetime, actor_user
             Course.branch_id == copy.current_branch_id,
             Course.status.in_(OPEN_COURSE_STATUSES),
             ReadingListItem.book_id == copy.book_id,
-            ReadingListItem.kind == "required",
-            ReadingListItem.status != "removed",
+            ReadingListItem.kind == KIND_REQUIRED,
+            ReadingListItem.status != ITEM_REMOVED,
         )
         .order_by(ReadingListItem.added_at, ReadingListItem.id)
     ).all()

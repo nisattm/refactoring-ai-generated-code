@@ -11,12 +11,14 @@ from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime
 from lms.rooms.schemas import HHMM, DateValue, format_time
 from lms.staff.models import LeaveRequest, Shift, StaffProfile
+from lms.staff.rules import format_hours
 
 Employment = Literal["full_time", "part_time"]
 ShiftStatus = Literal["planned", "cancelled", "completed", "missed"]
 LeaveKind = Literal["annual", "sick", "unpaid"]
 LeaveStatus = Literal["pending", "approved", "rejected", "cancelled"]
 Id = StrictInt
+Note500 = Annotated[str, Field(max_length=500)]
 
 
 # --- requests --------------------------------------------------------------------------------
@@ -76,11 +78,11 @@ class LeaveCreateIn(RequestModel):
     kind: LeaveKind
     from_date: DateValue
     to_date: DateValue
-    note: Annotated[str, Field(max_length=500)] = ""
+    note: Note500 = ""
 
 
 class DecisionIn(RequestModel):
-    note: Annotated[str, Field(max_length=500)] | None = None
+    note: Note500 | None = None
 
 
 # --- responses -------------------------------------------------------------------------------
@@ -248,7 +250,7 @@ def staff_out(profile: StaffProfile, full_name: str, email: str) -> StaffOut:
 
 
 def shift_hours(shift: Shift) -> float:
-    return round(shift.minutes / 60, 1)
+    return format_hours(shift.minutes)
 
 
 def shift_out(shift: Shift, staff_name: str) -> ShiftOut:
@@ -283,6 +285,7 @@ def leave_out(leave: LeaveRequest, cancelled_shift_ids: list[int] | None = None)
         decided_by=leave.decided_by,
         decided_at=_dt(leave.decided_at),
         decision_note=leave.decision_note,
+        # ``created_at`` is never null, so it uses ``format_datetime`` directly to keep the type ``str``.
         created_at=format_datetime(leave.created_at),
         cancelled_shift_ids=cancelled_shift_ids or [],
     )

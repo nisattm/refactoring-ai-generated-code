@@ -9,9 +9,9 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.access.models import DayPass, DeniedScan, Visit
+from lms.access.rules import COUNTABLE_PASS_STATUSES, day_bounds
 from lms.access.schemas import VisitsReportOut
 from lms.branches.models import Branch
-from lms.core.clock import LOCAL_TZ
 from lms.core.money import ZERO, format_amount
 
 
@@ -41,8 +41,7 @@ def _mean_minutes(visits: list[Visit]) -> str | None:
 def visits_report(
     db: Session, first: datetime.date, last: datetime.date, branch_id: int | None
 ) -> list[VisitsReportOut]:
-    start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
-    end = datetime.datetime.combine(last + datetime.timedelta(days=1), datetime.time.min, LOCAL_TZ)
+    start, end = day_bounds(first, last)
     stmt = sa.select(Visit).where(Visit.entered_at >= start, Visit.entered_at < end).order_by(Visit.id)
     if branch_id is not None:
         stmt = stmt.where(Visit.branch_id == branch_id)
@@ -51,29 +50,28 @@ def visits_report(
         by_branch.setdefault(visit.branch_id, []).append(visit)
     codes = dict(db.execute(sa.select(Branch.id, Branch.code).where(Branch.id.in_(by_branch or [0]))).all())
 
+    revenue_of: dict[int, Decimal] = {}
+    for day_pass in db.scalars(
+        sa.select(DayPass).where(
+            DayPass.branch_id.in_(list(by_branch)),
+            DayPass.status.in_(COUNTABLE_PASS_STATUSES),
+            DayPass.sold_at >= start,
+            DayPass.sold_at < end,
+        )
+    ):
+        revenue_of[day_pass.branch_id] = revenue_of.get(day_pass.branch_id, ZERO) + day_pass.price
+    denied_of = dict(
+        db.execute(
+            sa.select(DeniedScan.branch_id, sa.func.count())
+            .where(DeniedScan.branch_id.in_(list(by_branch)), DeniedScan.at >= start, DeniedScan.at < end)
+            .group_by(DeniedScan.branch_id)
+        ).all()
+    )
+
     rows: list[VisitsReportOut] = []
     for bid in sorted(by_branch, key=lambda b: (codes[b], b)):
         visits = by_branch[bid]
         members = [v for v in visits if v.member_id is not None]
-        revenue = sum(
-            (
-                p.price
-                for p in db.scalars(
-                    sa.select(DayPass).where(
-                        DayPass.branch_id == bid,
-                        DayPass.status.in_(("used", "unused")),
-                        DayPass.sold_at >= start,
-                        DayPass.sold_at < end,
-                    )
-                )
-            ),
-            ZERO,
-        )
-        denied = db.scalar(
-            sa.select(sa.func.count())
-            .select_from(DeniedScan)
-            .where(DeniedScan.branch_id == bid, DeniedScan.at >= start, DeniedScan.at < end)
-        )
         rows.append(
             VisitsReportOut(
                 branch_id=bid,
@@ -83,8 +81,8 @@ def visits_report(
                 pass_visits=len(visits) - len(members),
                 average_minutes=_mean_minutes(visits),
                 peak_occupancy=peak_occupancy(visits),
-                pass_revenue=format_amount(revenue),
-                denied=denied or 0,
+                pass_revenue=format_amount(revenue_of.get(bid, ZERO)),
+                denied=denied_of.get(bid, 0),
             )
         )
     return rows
