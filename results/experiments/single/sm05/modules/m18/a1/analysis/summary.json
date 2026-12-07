@@ -1,0 +1,287 @@
+{
+  "label": "sm05-modules-m18-a1",
+  "primary": {
+    "mean_cc": 2.9047,
+    "mean_cognitive": 2.0081,
+    "mi_weighted": 39.2911,
+    "duplication_pct": 1.9936,
+    "smell_count": 352
+  },
+  "smell_counts": {
+    "S01": 71,
+    "S02": 0,
+    "S03": 203,
+    "S07": 4,
+    "S09": 2,
+    "S10": 0,
+    "S11": 22,
+    "S18": 1,
+    "S19": 0,
+    "S20": 0,
+    "S21": 0,
+    "S22": 0,
+    "S23": 49
+  },
+  "secondary": {
+    "files": 261,
+    "files_excluded_by_d1": 0,
+    "sloc": 30133,
+    "loc": 38101,
+    "cc_units": 1878,
+    "cognitive_units": 1863,
+    "nested_units": 15,
+    "classes": 485,
+    "classes_by_kind": {
+      "orm": 85,
+      "plain": 37,
+      "schema": 363
+    },
+    "mi_plain_mean": 55.4626,
+    "duplication_pct_union": 2.7722,
+    "duplicated_lines_union": 1054,
+    "duplication_pct_of_sloc": 3.4978,
+    "duplicated_lines_jscpd": 758,
+    "clones": 78,
+    "jscpd_files_read": 229,
+    "jscpd_token_warnings": {
+      "core/schemas.py": {
+        "estimated_tokens": 52,
+        "read_by_jscpd": false
+      },
+      "search/schemas.py": {
+        "estimated_tokens": 40,
+        "read_by_jscpd": false
+      }
+    },
+    "suppressions": {
+      "noqa": 36,
+      "type_ignore": 104,
+      "pylint_disable": 0,
+      "jscpd_ignore": 0
+    },
+    "raw_findings_by_rule": {
+      "ruff:ANN401": 54,
+      "ruff:F401": 4,
+      "ruff:PLR0913": 203,
+      "ruff:PLR0916": 1,
+      "ruff:PLR2004": 31,
+      "ruff:SIM401": 1
+    },
+    "ruff_f401_preview": 28,
+    "s03_route_handlers": 54,
+    "s03_other": 149,
+    "s18_without_function_level_imports": 0,
+    "s18_files_in_cycles": 26,
+    "package_cycles_module_level_sizes": [
+      26
+    ],
+    "pylint_secondary": {
+      "R0401": 25
+    },
+    "not_measured": [
+      "S04",
+      "S05",
+      "S08",
+      "S12",
+      "S13",
+      "S14",
+      "S15",
+      "S16",
+      "S17"
+    ],
+    "modules_not_generated": [],
+    "module_stats_valid": true,
+    "with_secondary": true,
+    "layer_violations": {
+      "api_persistence": 53,
+      "domain_imports_api": 0,
+      "core_imports_domain": 0,
+      "total": 53
+    },
+    "r0401_check": {
+      "pylint_messages": 25,
+      "pylint_files_in_cycles": 26,
+      "our_files_in_cycles": 26,
+      "agree": true
+    },
+    "static_cases": {
+      "T-TECH-02-a": "passed",
+      "T-TECH-04-a": "passed",
+      "T-TECH-06-a": "passed",
+      "T-TECH-10-a": "partial",
+      "T-TECH-11-a": "passed",
+      "T-TECH-12-a": "passed"
+    },
+    "vulture": {
+      "findings": 7,
+      "by_kind": {
+        "unused variable": 7
+      }
+    },
+    "pyexamine": {
+      "rows": 1488,
+      "by_type": {
+        "Architectural": 458,
+        "Code": 924,
+        "Structural": 106
+      },
+      "by_name": {
+        "Data Clumps": 66,
+        "Feature Envy": 493,
+        "God Object": 24,
+        "High Fan-in": 28,
+        "High Fan-out": 43,
+        "High Lines of Code (LOC)": 17,
+        "High Number of Classes (NOC)": 1,
+        "High Number of Classes (NOCC)": 13,
+        "Long File": 2,
+        "Long Method": 68,
+        "Long Parameter List": 135,
+        "Message Chains": 23,
+        "Parallel Inheritance Hierarchies": 6,
+        "Potential Improper API Usage": 128,
+        "Potential Redundant Abstractions": 4,
+        "Potential Shotgun Surgery": 130,
+        "Primitive Obsession": 1,
+        "Scattered Functionality": 98,
+        "Speculative Generality": 1,
+        "Temporary Field": 1,
+        "Too Many Branches": 2,
+        "Unstable Dependency": 204
+      },
+      "crashed_files": [
+        "auth/schemas.py",
+        "catalog/schemas.py",
+        "donations/schemas.py",
+        "events/schemas.py",
+        "ill/schemas.py",
+        "messaging/schemas.py",
+        "preservation/schemas.py",
+        "programs/schemas.py",
+        "purchasing/schemas.py",
+        "suggestions/schemas.py"
+      ]
+    }
+  },
+  "frozen_smell_list": [
+    {
+      "id": "S01",
+      "tool": "ast",
+      "rule": "function longer than 45 lines, docstring excluded"
+    },
+    {
+      "id": "S02",
+      "tool": "ast",
+      "rule": "plain class with more than 15 methods"
+    },
+    {
+      "id": "S03",
+      "tool": "ruff",
+      "rule": "PLR0913"
+    },
+    {
+      "id": "S07",
+      "tool": "ruff",
+      "rule": "F401, F841"
+    },
+    {
+      "id": "S09",
+      "tool": "ruff",
+      "rule": "PLR0916 (preview run), SIM"
+    },
+    {
+      "id": "S10",
+      "tool": "pylint",
+      "rule": "R1702"
+    },
+    {
+      "id": "S11",
+      "tool": "ruff",
+      "rule": "PLR2004"
+    },
+    {
+      "id": "S18",
+      "tool": "ast",
+      "rule": "import cycles (SCC > 1 at file level, function-level imports included)"
+    },
+    {
+      "id": "S19",
+      "tool": "ruff",
+      "rule": "S110, BLE001"
+    },
+    {
+      "id": "S20",
+      "tool": "ruff",
+      "rule": "B006"
+    },
+    {
+      "id": "S21",
+      "tool": "ruff",
+      "rule": "RET"
+    },
+    {
+      "id": "S22",
+      "tool": "ast",
+      "rule": "import outside the library list of LIB-TECH-02"
+    },
+    {
+      "id": "S23",
+      "tool": "ruff",
+      "rule": "ANN401, PGH003, cast( calls"
+    }
+  ],
+  "unassigned_sloc_pct": 0.0,
+  "code_sha": "c41be281a3f518b02693473a55b5e315e4920572",
+  "code_dirty": false,
+  "code_last_change_sha": "c41be281a3f518b02693473a55b5e315e4920572",
+  "code_content_hash": "4e2f44d6cdfe7a3c31d365cc6360f3d4c1f3b1d7a6923ee1eba7aa179833b8c3",
+  "analyzer_sha": "8086a51b8ad75b0b459d3ab59c2ba865b18f0417",
+  "analyzer_dirty": false,
+  "image_id": "sha256:213b052362ead0d70857b04c1380229671a50053a53a18a4ccf56028cd267128",
+  "tool_versions": {
+    "python": "3.14.10",
+    "radon": "6.0.1",
+    "complexipy": "8.3.0",
+    "ruff": "0.17.3",
+    "pylint": "4.1.3",
+    "vulture": "2.16",
+    "code-quality-analyzer": "0.2.3",
+    "jscpd": "jscpd 5.4.2"
+  },
+  "schema_version": "1.0",
+  "started_at": "2026-12-06T20:54:35+00:00",
+  "duration_s": 31.51,
+  "tool_seconds": {
+    "radon_raw": 0.66,
+    "radon_mi": 1.15,
+    "radon_cc": 0.54,
+    "ruff_stable": 0.02,
+    "ruff_preview": 0.01,
+    "ruff_f401_preview": 0.01,
+    "ruff_files": 0.01,
+    "pylint": 13.05,
+    "jscpd": 0.1,
+    "vulture": 0.7,
+    "pyexamine": 5.89
+  },
+  "failures": [],
+  "secondary_failures": [
+    {
+      "tool": "pyexamine",
+      "kind": "fileset",
+      "reason": "a detector crashed on 10 file(s) although the exit code was 0",
+      "files": [
+        "auth/schemas.py",
+        "catalog/schemas.py",
+        "donations/schemas.py",
+        "events/schemas.py",
+        "ill/schemas.py",
+        "messaging/schemas.py",
+        "preservation/schemas.py",
+        "programs/schemas.py",
+        "purchasing/schemas.py",
+        "suggestions/schemas.py"
+      ]
+    }
+  ]
+}

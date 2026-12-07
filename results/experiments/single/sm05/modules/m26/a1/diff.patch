@@ -1,0 +1,433 @@
+diff --git a/lms/programs/entries.py b/lms/programs/entries.py
+index b3e0baf..f7c2d85 100644
+--- a/lms/programs/entries.py
++++ b/lms/programs/entries.py
+@@ -18,8 +18,10 @@ from lms.fines.models import Fee
+ from lms.loans.models import Loan
+ from lms.notifications.service import notify_program
+ from lms.programs import ranking
++from lms.programs.errors import participation_not_active
+ from lms.programs.models import (
+     BOOK_SOURCES,
++    COUNTED_STATUSES,
+     LEVELS,
+     Entry,
+     Participation,
+@@ -60,11 +62,16 @@ def _week_start(day: datetime.date) -> datetime.date:
+     return day - datetime.timedelta(days=day.weekday())
+ 
+ 
++def _entries_of(db: Session, participation: Participation) -> list[Entry]:
++    """All entries of a participation, including the ones added in this request."""
++    db.flush()
++    return list(db.scalars(sa.select(Entry).where(Entry.participation_id == participation.id)))
++
++
+ def recompute(db: Session, participation: Participation, program: Program) -> None:
+     """LIB-RDP-29: ``points``, ``books`` and ``level`` from the entries; a completed participation stays at
+     ``bronze`` or above."""
+-    db.flush()
+-    entries = list(db.scalars(sa.select(Entry).where(Entry.participation_id == participation.id)))
++    entries = _entries_of(db, participation)
+     participation.points = sum(e.points for e in entries)
+     participation.books = len({e.book_id for e in entries if e.source in BOOK_SOURCES and e.book_id is not None})
+     level = ranking.level_for(participation.books, program.goal_books)
+@@ -87,8 +94,7 @@ def _has_book(db: Session, participation_id: int, book_id: int) -> bool:
+ 
+ def _add_weekly_bonus(db: Session, now: datetime.datetime, participation: Participation, on: datetime.date) -> None:
+     """LIB-RDP-24: once, when book entries lie in 3 different calendar weeks."""
+-    db.flush()
+-    entries = list(db.scalars(sa.select(Entry).where(Entry.participation_id == participation.id)))
++    entries = _entries_of(db, participation)
+     if any(e.source == "bonus" for e in entries):
+         return
+     weeks = {_week_start(e.on) for e in entries if e.source in BOOK_SOURCES}
+@@ -227,7 +233,7 @@ def _running_participations(db: Session, member_id: int, day: datetime.date) ->
+         .join(Program, Program.id == Participation.program_id)
+         .where(
+             Participation.member_id == member_id,
+-            Participation.status.in_(("active", "completed")),
++            Participation.status.in_(COUNTED_STATUSES),
+             Program.status == "published",
+             Program.starts_on <= day,
+             Program.ends_on >= day,
+@@ -237,17 +243,25 @@ def _running_participations(db: Session, member_id: int, day: datetime.date) ->
+     return [(p, program) for p, program in db.execute(stmt).all()]
+ 
+ 
++def _eligible_participations(
++    db: Session, now: datetime.datetime, member_id: int, branch_id: int
++) -> list[tuple[Participation, Program]]:
++    """The running participations of a member that already existed at ``now`` and that take part at the branch
++    where something happened."""
++    return [
++        (participation, program)
++        for participation, program in _running_participations(db, member_id, now.date())
++        if participation.joined_at <= now and (program.branch_id is None or program.branch_id == branch_id)
++    ]
++
++
+ def on_loan_returned(db: Session, now: datetime.datetime, actor: User, loan: Loan) -> None:
+     """LIB-RDP-16 to LIB-RDP-18, LIB-RDP-41: called when a loan was returned (not when it was lost)."""
+     day = now.date()
+     book_id = db.scalar(sa.select(Copy.book_id).where(Copy.id == loan.copy_id))
+     if book_id is None:
+         return
+-    for participation, program in _running_participations(db, loan.member_id, day):
+-        if participation.joined_at > now:
+-            continue
+-        if program.branch_id is not None and program.branch_id != loan.branch_id:
+-            continue
++    for participation, program in _eligible_participations(db, now, loan.member_id, loan.branch_id):
+         if _has_book(db, participation.id, book_id):
+             continue
+         late = loan.returned_on is not None and loan.returned_on > loan.due_date
+@@ -270,11 +284,7 @@ def on_event_attended(
+ ) -> None:
+     """LIB-RDP-21."""
+     day = now.date()
+-    for participation, program in _running_participations(db, member_id, day):
+-        if participation.joined_at > now:
+-            continue
+-        if program.branch_id is not None and program.branch_id != branch_id:
+-            continue
++    for participation, program in _eligible_participations(db, now, member_id, branch_id):
+         exists = sa.select(Entry.id).where(Entry.participation_id == participation.id, Entry.event_id == event_id)
+         if db.scalar(exists.limit(1)) is not None:
+             continue
+@@ -286,14 +296,6 @@ def on_event_attended(
+ # --- manual entries -----------------------------------------------------------------------------
+ 
+ 
+-def _not_active(participation: Participation) -> Conflict:
+-    return Conflict(
+-        "The participation is not active",
+-        code="PARTICIPATION_NOT_ACTIVE",
+-        details={"status": participation.status},
+-    )
+-
+-
+ def add_manual(
+     db: Session,
+     now: datetime.datetime,
+@@ -305,7 +307,7 @@ def add_manual(
+ ) -> Entry:
+     """LIB-RDP-19."""
+     if participation.status == "left":
+-        raise _not_active(participation)
++        raise participation_not_active(participation)
+     today = now.date()
+     if not program.is_running(today):
+         raise Conflict("The program is not running", code="PROGRAM_NOT_RUNNING", details={"status": program.status})
+@@ -354,7 +356,7 @@ def remove_manual(db: Session, now: datetime.datetime, actor: User, entry: Entry
+     if entry.source != "manual":
+         raise Conflict("Only manual entries can be removed", code="ENTRY_NOT_MANUAL", details={"source": entry.source})
+     if participation.status == "left":
+-        raise _not_active(participation)
++        raise participation_not_active(participation)
+     entry_id, points, book_id = entry.id, entry.points, entry.book_id
+     db.delete(entry)
+     recompute(db, participation, program)
+@@ -394,4 +396,5 @@ def book_titles(db: Session, entries: list[Entry]) -> dict[int, str]:
+     ids = {e.book_id for e in entries if e.book_id is not None}
+     if not ids:
+         return {}
+-    return {book_id: title for book_id, title in db.execute(sa.select(Book.id, Book.title).where(Book.id.in_(ids))).all()}
++    rows = db.execute(sa.select(Book.id, Book.title).where(Book.id.in_(ids))).all()
++    return {book_id: title for book_id, title in rows}
+diff --git a/lms/programs/errors.py b/lms/programs/errors.py
+new file mode 100644
+index 0000000..369d97f
+--- /dev/null
++++ b/lms/programs/errors.py
+@@ -0,0 +1,20 @@
++"""Conflicts that several parts of module 26 raise in the same form."""
++
++from __future__ import annotations
++
++from lms.core.errors import Conflict
++from lms.programs.models import Participation, Program
++
++
++def participation_not_active(participation: Participation) -> Conflict:
++    return Conflict(
++        "The participation is not active",
++        code="PARTICIPATION_NOT_ACTIVE",
++        details={"status": participation.status},
++    )
++
++
++def invalid_program_status(program: Program) -> Conflict:
++    return Conflict(
++        "The program status does not allow this", code="INVALID_PROGRAM_STATUS", details={"status": program.status}
++    )
+diff --git a/lms/programs/models.py b/lms/programs/models.py
+index b3966b1..6005dc2 100644
+--- a/lms/programs/models.py
++++ b/lms/programs/models.py
+@@ -14,6 +14,8 @@ from lms.core.timeutil import TZDateTime
+ 
+ LEVELS = ("none", "bronze", "silver", "gold")
+ BOOK_SOURCES = ("loan", "manual")
++# Participations that count towards a program: its participants and its ranking.
++COUNTED_STATUSES = ("active", "completed")
+ 
+ 
+ class Program(Base):
+diff --git a/lms/programs/participation.py b/lms/programs/participation.py
+index 3fdacae..8970fca 100644
+--- a/lms/programs/participation.py
++++ b/lms/programs/participation.py
+@@ -17,7 +17,8 @@ from lms.events.rules import EVENT_RULES
+ from lms.fines import service as fines
+ from lms.members.models import Member
+ from lms.programs import ranking
+-from lms.programs.models import Participation, Program
++from lms.programs.errors import invalid_program_status, participation_not_active
++from lms.programs.models import COUNTED_STATUSES, Participation, Program
+ from lms.programs.programs import counts
+ from lms.programs.rules import DEBT_BLOCK, PROGRAM_LIMIT
+ from lms.programs.schemas import (
+@@ -69,11 +70,13 @@ def join(
+             details={"audience": program.audience},
+         )
+     existing = find(db, program.id, member.id)
+-    if existing is not None and existing.status in ("active", "completed"):
++    if existing is not None and existing.status in COUNTED_STATUSES:
+         raise Conflict("The member already joined", code="ALREADY_JOINED", details={"participation_id": existing.id})
+     participants, _ = counts(db, program.id)
+     if program.max_participants is not None and participants >= program.max_participants:
+-        raise Conflict("The program is full", code="PROGRAM_FULL", details={"max_participants": program.max_participants})
++        raise Conflict(
++            "The program is full", code="PROGRAM_FULL", details={"max_participants": program.max_participants}
++        )
+     debt = fines.outstanding_fees(db, member.id) + fines.accrued_late_fees(db, member.id, now, holidays)
+     if debt >= DEBT_BLOCK:
+         raise Conflict(
+@@ -134,15 +137,9 @@ def leave(db: Session, now: datetime.datetime, actor: User, program: Program, me
+             details={"resource": "participation", "program_id": program.id, "member_id": member.id},
+         )
+     if participation.status != "active":
+-        raise Conflict(
+-            "The participation is not active",
+-            code="PARTICIPATION_NOT_ACTIVE",
+-            details={"status": participation.status},
+-        )
++        raise participation_not_active(participation)
+     if program.status == "closed":
+-        raise Conflict(
+-            "The program status does not allow this", code="INVALID_PROGRAM_STATUS", details={"status": program.status}
+-        )
++        raise invalid_program_status(program)
+     participation.status = "left"
+     participation.left_at = now
+     participation.leave_reason = "member_request"
+@@ -170,7 +167,9 @@ def member_programs_stmt(member_id: int) -> sa.Select[tuple[Participation]]:
+     )
+ 
+ 
+-def member_program_out(db: Session, participation: Participation, rank_cache: dict[int, dict[int, int]]) -> MemberProgramOut:
++def member_program_out(
++    db: Session, participation: Participation, rank_cache: dict[int, dict[int, int]]
++) -> MemberProgramOut:
+     program = db.get(Program, participation.program_id)
+     assert program is not None
+     if program.id not in rank_cache:
+@@ -247,7 +246,9 @@ def leaderboard(db: Session, program_id: int, *, staff: bool) -> list[Leaderboar
+ def certificate(db: Session, participation: Participation) -> CertificateOut:
+     """LIB-RDP-34."""
+     if participation.completed_at is None or participation.completion_no is None:
+-        raise Conflict("The participation is not completed", code="NOT_COMPLETED", details={"status": participation.status})
++        raise Conflict(
++            "The participation is not completed", code="NOT_COMPLETED", details={"status": participation.status}
++        )
+     program = db.get(Program, participation.program_id)
+     member = db.get(Member, participation.member_id)
+     assert program is not None and member is not None
+diff --git a/lms/programs/programs.py b/lms/programs/programs.py
+index 53a73fb..576a6de 100644
+--- a/lms/programs/programs.py
++++ b/lms/programs/programs.py
+@@ -16,7 +16,8 @@ from lms.core.errors import Conflict, NotFound, ValidationFailed
+ from lms.core.money import format_amount
+ from lms.core.text import normalize
+ from lms.notifications.service import notify_program
+-from lms.programs.models import Participation, Program, ProgramBook
++from lms.programs.errors import invalid_program_status
++from lms.programs.models import COUNTED_STATUSES, Participation, Program, ProgramBook
+ from lms.programs.rules import MAX_DAYS, MIN_DAYS
+ from lms.programs.schemas import ProgramOut, program_out
+ 
+@@ -30,12 +31,6 @@ def get_program_or_404(db: Session, program_id: int) -> Program:
+     return program
+ 
+ 
+-def _status_error(program: Program) -> Conflict:
+-    return Conflict(
+-        "The program status does not allow this", code="INVALID_PROGRAM_STATUS", details={"status": program.status}
+-    )
+-
+-
+ # --- figures ------------------------------------------------------------------------------------
+ 
+ 
+@@ -43,7 +38,7 @@ def counts(db: Session, program_id: int) -> tuple[int, int]:
+     """``(participants, completed)``: ``active`` and ``completed`` participations, and the completed ones."""
+     rows = db.execute(
+         sa.select(Participation.status, sa.func.count())
+-        .where(Participation.program_id == program_id, Participation.status.in_(("active", "completed")))
++        .where(Participation.program_id == program_id, Participation.status.in_(COUNTED_STATUSES))
+         .group_by(Participation.status)
+     ).all()
+     by_status = {status: n for status, n in rows}
+@@ -80,11 +75,16 @@ def check_branch(db: Session, branch_id: int | None) -> Branch | None:
+     return branch
+ 
+ 
+-def check_name_free(db: Session, name: str, *, except_id: int | None = None) -> None:
++def _name_taken(db: Session, name: str, *, except_id: int | None = None) -> bool:
++    """Whether a program that is not ``cancelled`` has this name (LIB-COM-30)."""
+     stmt = sa.select(Program.id).where(Program.name_key == normalize(name), Program.status != "cancelled")
+     if except_id is not None:
+         stmt = stmt.where(Program.id != except_id)
+-    if db.scalar(stmt.limit(1)) is not None:
++    return db.scalar(stmt.limit(1)) is not None
++
++
++def check_name_free(db: Session, name: str, *, except_id: int | None = None) -> None:
++    if _name_taken(db, name, except_id=except_id):
+         raise Conflict("A program with this name exists", code="CONFLICT", details={"field": "name"})
+ 
+ 
+@@ -127,7 +127,7 @@ def update_program(
+ ) -> Program:
+     """LIB-RDP-02."""
+     if program.status in ("closed", "cancelled"):
+-        raise _status_error(program)
++        raise invalid_program_status(program)
+     today = now.date()
+     if program.status == "published":
+         locked = [name for name in fields if name not in PUBLISHED_FIELDS]
+@@ -191,9 +191,11 @@ def _jsonable(change: dict[str, Any]) -> dict[str, Any]:
+ def publish(db: Session, now: datetime.datetime, actor: User, program: Program) -> Program:
+     """LIB-RDP-03."""
+     if program.status != "draft":
+-        raise _status_error(program)
++        raise invalid_program_status(program)
+     if program.ends_on < now.date():
+-        raise Conflict("The program has already ended", code="PROGRAM_ENDED", details={"ends_on": program.ends_on.isoformat()})
++        raise Conflict(
++            "The program has already ended", code="PROGRAM_ENDED", details={"ends_on": program.ends_on.isoformat()}
++        )
+     program.status = "published"
+     program.published_at = now
+     record(
+@@ -211,7 +213,7 @@ def publish(db: Session, now: datetime.datetime, actor: User, program: Program)
+ def cancel(db: Session, now: datetime.datetime, actor: User, program: Program) -> Program:
+     """LIB-RDP-04."""
+     if program.status not in ("draft", "published"):
+-        raise _status_error(program)
++        raise invalid_program_status(program)
+     program.status = "cancelled"
+     active = db.scalars(
+         sa.select(Participation)
+@@ -269,7 +271,7 @@ def set_books(
+     if problems:
+         raise ValidationFailed(problems)
+     if program.status not in ("draft", "published"):
+-        raise _status_error(program)
++        raise invalid_program_status(program)
+     db.execute(sa.delete(ProgramBook).where(ProgramBook.program_id == program.id))
+     for book_id in book_ids:
+         db.add(ProgramBook(program_id=program.id, book_id=book_id))
+@@ -289,12 +291,14 @@ def set_books(
+ # --- copy ---------------------------------------------------------------------------------------
+ 
+ 
++def select_books(program_id: int) -> sa.Select[tuple[int]]:
++    return sa.select(ProgramBook.book_id).where(ProgramBook.program_id == program_id).order_by(ProgramBook.book_id)
++
++
+ def _copy_name(db: Session, name: str) -> str:
+     candidate = f"{name} (copy)"
+     n = 1
+-    while db.scalar(
+-        sa.select(Program.id).where(Program.name_key == normalize(candidate), Program.status != "cancelled").limit(1)
+-    ):
++    while _name_taken(db, candidate):
+         n += 1
+         candidate = f"{name} (copy {n})"
+     return candidate
+@@ -328,10 +332,6 @@ def copy_program(
+     return program
+ 
+ 
+-def select_books(program_id: int) -> sa.Select[tuple[int]]:
+-    return sa.select(ProgramBook.book_id).where(ProgramBook.program_id == program_id).order_by(ProgramBook.book_id)
+-
+-
+ # --- reading ------------------------------------------------------------------------------------
+ 
+ 
+diff --git a/lms/programs/ranking.py b/lms/programs/ranking.py
+index a6f2a3b..5c495f4 100644
+--- a/lms/programs/ranking.py
++++ b/lms/programs/ranking.py
+@@ -5,7 +5,7 @@ from __future__ import annotations
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.programs.models import LEVELS, Participation
++from lms.programs.models import COUNTED_STATUSES, LEVELS, Participation
+ 
+ 
+ def level_for(books: int, goal_books: int) -> str:
+@@ -37,7 +37,7 @@ def _key(p: Participation) -> tuple:
+ def counted(db: Session, program_id: int) -> list[Participation]:
+     """The ``active`` and ``completed`` participations of a program."""
+     stmt = sa.select(Participation).where(
+-        Participation.program_id == program_id, Participation.status.in_(("active", "completed"))
++        Participation.program_id == program_id, Participation.status.in_(COUNTED_STATUSES)
+     )
+     return list(db.scalars(stmt))
+ 
+diff --git a/lms/programs/usage.py b/lms/programs/usage.py
+index d1dad54..8f7c662 100644
+--- a/lms/programs/usage.py
++++ b/lms/programs/usage.py
+@@ -14,7 +14,7 @@ from lms.audit.service import record
+ from lms.catalog.models import Book
+ from lms.core.clock import LOCAL_TZ
+ from lms.core.money import ZERO, format_amount
+-from lms.programs.models import BOOK_SOURCES, Entry, Participation, Program
++from lms.programs.models import BOOK_SOURCES, COUNTED_STATUSES, Entry, Participation, Program
+ from lms.programs.schemas import ProgramReportOut, ProgramSummaryOut, TopBookOut
+ 
+ TOP_BOOKS = 3
+@@ -94,9 +94,16 @@ def report_stmt(first: datetime.date, last: datetime.date) -> sa.Select[tuple[Pr
+     )
+ 
+ 
++def _titles(db: Session, book_ids: list[int]) -> dict[int, str]:
++    if not book_ids:
++        return {}
++    rows = db.execute(sa.select(Book.id, Book.title).where(Book.id.in_(book_ids))).all()
++    return {book_id: title for book_id, title in rows}
++
++
+ def report_out(db: Session, program: Program) -> ProgramReportOut:
+     participations = db.scalars(sa.select(Participation).where(Participation.program_id == program.id)).all()
+-    counted = [p for p in participations if p.status in ("active", "completed")]
++    counted = [p for p in participations if p.status in COUNTED_STATUSES]
+     completed = sum(1 for p in counted if p.status == "completed")
+     rate = "0.0"
+     if counted:
+@@ -108,7 +115,7 @@ def report_out(db: Session, program: Program) -> ProgramReportOut:
+         .group_by(Entry.book_id)
+     ).all()
+     top = sorted(per_book, key=lambda row: (-row[1], row[0]))[:TOP_BOOKS]
+-    titles = {book_id: title for book_id, title in db.execute(sa.select(Book.id, Book.title).where(Book.id.in_([b for b, _ in top]))).all()} if top else {}
++    titles = _titles(db, [book_id for book_id, _ in top])
+     waived = sum((p.reward_waived for p in participations), ZERO)
+     return ProgramReportOut(
+         program_id=program.id,

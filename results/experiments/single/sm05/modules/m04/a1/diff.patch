@@ -1,0 +1,395 @@
+diff --git a/lms/catalog/schemas.py b/lms/catalog/schemas.py
+index 8adc222..b2966c7 100644
+--- a/lms/catalog/schemas.py
++++ b/lms/catalog/schemas.py
+@@ -39,8 +39,11 @@ def _date(value: object) -> object:
+ DateField = Annotated[datetime.date, BeforeValidator(_date)]
+ 
+ 
+-def _isbn(value: str) -> str:
+-    return normalize_isbn(value)
++def check_barcode(value: str) -> str:
++    value = value.upper()
++    if not _BARCODE_RE.match(value):
++        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
++    return value
+ 
+ 
+ def _unique_authors(value: list[int]) -> list[int]:
+@@ -94,28 +97,37 @@ class PublisherOut(BaseModel):
+ # --- books ------------------------------------------------------------------------
+ 
+ 
++# Field checks shared by the create and the patch model of a book.
+ class _BookChecks:
+     @field_validator("isbn", check_fields=False)
+     @classmethod
+-    def _isbn(cls, value: str) -> str:
+-        return _isbn(value)
++    def _check_isbn(cls, value: str) -> str:
++        return normalize_isbn(value)
+ 
+     @field_validator("author_ids", check_fields=False)
+     @classmethod
+-    def _authors(cls, value: list[int]) -> list[int]:
++    def _check_authors(cls, value: list[int]) -> list[int]:
+         return _unique_authors(value)
+ 
+     @field_validator("language", check_fields=False)
+     @classmethod
+-    def _language(cls, value: str) -> str:
++    def _check_language(cls, value: str) -> str:
+         return _language(value)
+ 
+     @field_validator("classification", check_fields=False)
+     @classmethod
+-    def _classification(cls, value: str) -> str:
++    def _check_classification(cls, value: str) -> str:
+         return _classification(value)
+ 
+ 
++# Price range check shared by the create and the patch model of a copy.
++class _PriceCheck:
++    @field_validator("price", check_fields=False)
++    @classmethod
++    def _check_price(cls, value: Decimal) -> Decimal:
++        return _price(value)
++
++
+ class BookCreateIn(_BookChecks, RequestModel):
+     isbn: str
+     title: Name
+@@ -165,7 +177,7 @@ class BookOut(BaseModel):
+ # --- copies -----------------------------------------------------------------------
+ 
+ 
+-class CopyCreateIn(RequestModel):
++class CopyCreateIn(_PriceCheck, RequestModel):
+     barcode: str
+     home_branch_id: StrictInt
+     price: Money
+@@ -177,36 +189,19 @@ class CopyCreateIn(RequestModel):
+     def _barcode(cls, value: str) -> str:
+         return check_barcode(value)
+ 
+-    @field_validator("price")
+-    @classmethod
+-    def _price(cls, value: Decimal) -> Decimal:
+-        return _price(value)
+-
+ 
+-class CopyPatchIn(RequestModel):
++class CopyPatchIn(_PriceCheck, RequestModel):
+     """Any subset of the fields. Only ``shelf_location`` may be ``null``."""
+ 
+     price: Money = None  # type: ignore[assignment]
+     shelf_location: ShelfLocation | None = None
+     home_branch_id: StrictInt = None  # type: ignore[assignment]
+ 
+-    @field_validator("price")
+-    @classmethod
+-    def _price(cls, value: Decimal) -> Decimal:
+-        return _price(value)
+-
+ 
+ class WithdrawIn(RequestModel):
+     reason: Annotated[str, Field(min_length=5, max_length=500)]
+ 
+ 
+-def check_barcode(value: str) -> str:
+-    value = value.upper()
+-    if not _BARCODE_RE.match(value):
+-        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
+-    return value
+-
+-
+ class CopyOut(BaseModel):
+     id: int
+     book_id: int
+@@ -246,5 +241,3 @@ def copy_out(copy: Copy) -> CopyOut:
+         open_job_id=open_job_id(session, copy.id) if session is not None else None,
+         missing_since=copy.missing_since.isoformat() if copy.missing_since is not None else None,
+     )
+-
+-
+diff --git a/lms/catalog/service.py b/lms/catalog/service.py
+index b5031d7..bc59b35 100644
+--- a/lms/catalog/service.py
++++ b/lms/catalog/service.py
+@@ -21,7 +21,7 @@ from lms.catalog.schemas import (
+     BookOut,
+     PublisherOut,
+ )
+-from lms.catalog.status import GONE_STATUSES, invalid_status, set_status
++from lms.catalog.status import GONE_STATUSES, WITHDRAWABLE_STATUSES, invalid_status, set_status
+ from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_found
+ from lms.core.text import normalize
+ from lms.core.timeutil import format_datetime
+@@ -35,7 +35,41 @@ from lms.suggestions import usage as suggestion_usage
+ 
+ 
+ def _not_found(resource: str, resource_id: int) -> NotFound:
+-    return NotFound(f"{resource.capitalize()} {resource_id} does not exist", details={"resource": resource, "id": resource_id})
++    return NotFound(
++        f"{resource.capitalize()} {resource_id} does not exist", details={"resource": resource, "id": resource_id}
++    )
++
++
++def _exists(db: Session, stmt: sa.Select) -> bool:
++    return db.scalar(stmt.limit(1)) is not None
++
++
++def _in_use(message: str, entity_id: int) -> Conflict:
++    return Conflict(message, code="IN_USE", details={"id": entity_id})
++
++
++def _audit(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    event: str,
++    entity_type: str,
++    entity_id: int,
++    details: dict[str, Any],
++) -> None:
++    record(
++        db,
++        at=now,
++        event=event,
++        actor_user_id=actor.id,
++        entity_type=entity_type,
++        entity_id=entity_id,
++        details=details,
++    )
++
++
++def _amount(price: Any) -> str:
++    return format(price, ".2f")
+ 
+ 
+ # --- authors and publishers ---------------------------------------------------
+@@ -70,8 +104,8 @@ def update_author(author: Author, name: str | None) -> Author:
+ 
+ 
+ def delete_author(db: Session, author: Author) -> None:
+-    if db.scalar(sa.select(BookAuthor.book_id).where(BookAuthor.author_id == author.id).limit(1)) is not None:
+-        raise Conflict("The author is used by a book", code="IN_USE", details={"id": author.id})
++    if _exists(db, sa.select(BookAuthor.book_id).where(BookAuthor.author_id == author.id)):
++        raise _in_use("The author is used by a book", author.id)
+     db.delete(author)
+ 
+ 
+@@ -100,8 +134,8 @@ def update_publisher(db: Session, publisher: Publisher, name: str | None) -> Pub
+ 
+ 
+ def delete_publisher(db: Session, publisher: Publisher) -> None:
+-    if db.scalar(sa.select(Book.id).where(Book.publisher_id == publisher.id).limit(1)) is not None:
+-        raise Conflict("The publisher is used by a book", code="IN_USE", details={"id": publisher.id})
++    if _exists(db, sa.select(Book.id).where(Book.publisher_id == publisher.id)):
++        raise _in_use("The publisher is used by a book", publisher.id)
+     db.delete(publisher)
+ 
+ 
+@@ -186,24 +220,17 @@ def create_book(
+     db.add(book)
+     db.flush()
+     _set_authors(db, book, author_ids)
+-    record(
+-        db,
+-        at=now,
+-        event="book_created",
+-        actor_user_id=actor.id,
+-        entity_type="book",
+-        entity_id=book.id,
+-        details={
+-            "isbn": isbn,
+-            "title": title,
+-            "subtitle": subtitle,
+-            "author_ids": author_ids,
+-            "publisher_id": publisher_id,
+-            "publication_year": publication_year,
+-            "language": language,
+-            "classification": classification,
+-        },
+-    )
++    details = {
++        "isbn": isbn,
++        "title": title,
++        "subtitle": subtitle,
++        "author_ids": author_ids,
++        "publisher_id": publisher_id,
++        "publication_year": publication_year,
++        "language": language,
++        "classification": classification,
++    }
++    _audit(db, now, actor, "book_created", "book", book.id, details)
+     return book
+ 
+ 
+@@ -227,35 +254,32 @@ def update_book(db: Session, now: datetime.datetime, actor: User, book: Book, fi
+     if "title" in fields:
+         book.title_key = normalize(book.title)
+     if diff:
+-        record(
+-            db, at=now, event="book_updated", actor_user_id=actor.id, entity_type="book", entity_id=book.id, details=diff
+-        )
++        _audit(db, now, actor, "book_updated", "book", book.id, diff)
+     return book
+ 
+ 
+ def delete_book(db: Session, now: datetime.datetime, actor: User, book: Book) -> None:
+     """LIB-CAT-06."""
+-    if db.scalar(sa.select(Copy.id).where(Copy.book_id == book.id).limit(1)) is not None:
++    if _exists(db, sa.select(Copy.id).where(Copy.book_id == book.id)):
+         raise Conflict("The book has copies", code="BOOK_HAS_COPIES", details={"id": book.id})
+-    if db.scalar(sa.select(IllOutgoing.id).where(IllOutgoing.book_id == book.id).limit(1)) is not None:  # LIB-ILL-40
+-        raise Conflict("The book has interlibrary requests", code="IN_USE", details={"id": book.id})
++    if _exists(db, sa.select(IllOutgoing.id).where(IllOutgoing.book_id == book.id)):  # LIB-ILL-40
++        raise _in_use("The book has interlibrary requests", book.id)
+     if book_has_items(db, book.id):  # a book on a reading list (module 21)
+-        raise Conflict("The book is on a reading list", code="IN_USE", details={"id": book.id})
++        raise _in_use("The book is on a reading list", book.id)
+     if book_has_donation_items(db, book.id):  # LIB-DON-39
+-        raise Conflict("The book is part of a donation", code="IN_USE", details={"id": book.id})
++        raise _in_use("The book is part of a donation", book.id)
+     if suggestion_usage.book_in_use(db, book.id):  # LIB-SUG-39
+-        raise Conflict("The book is used by a purchase suggestion", code="IN_USE", details={"id": book.id})
++        raise _in_use("The book is used by a purchase suggestion", book.id)
+     details = {"isbn": book.isbn, "title": book.title}
+     db.execute(sa.delete(BookAuthor).where(BookAuthor.book_id == book.id))
+     db.delete(book)
+     db.flush()
+-    record(db, at=now, event="book_deleted", actor_user_id=actor.id, entity_type="book", entity_id=book.id, details=details)
++    _audit(db, now, actor, "book_deleted", "book", book.id, details)
+ 
+ 
+ def is_lendable(db: Session, book_id: int) -> bool:
+     """LIB-CAT-12."""
+-    stmt = sa.select(Copy.id).where(Copy.book_id == book_id, Copy.status.not_in(GONE_STATUSES)).limit(1)
+-    return db.scalar(stmt) is not None
++    return _exists(db, sa.select(Copy.id).where(Copy.book_id == book_id, Copy.status.not_in(GONE_STATUSES)))
+ 
+ 
+ def availability(db: Session, book_id: int) -> list[AvailabilityOut]:
+@@ -350,7 +374,7 @@ def add_copy(
+     """LIB-CAT-07. Also used for received purchase-order lines (LIB-PUR-06) and donations (LIB-DON-19).
+     ``release=False``: the caller releases the copy itself (LIB-SUG-30)."""
+     require_active_branch(db, "home_branch_id", home_branch_id)
+-    if db.scalar(sa.select(Copy.id).where(Copy.barcode == barcode)) is not None:
++    if _exists(db, sa.select(Copy.id).where(Copy.barcode == barcode)):
+         raise Conflict("A copy with this barcode already exists", details={"field": "barcode"})
+     copy = Copy(
+         book_id=book.id,
+@@ -365,22 +389,15 @@ def add_copy(
+     )
+     db.add(copy)
+     db.flush()
+-    record(
+-        db,
+-        at=now,
+-        event="copy_added",
+-        actor_user_id=actor.id,
+-        entity_type="copy",
+-        entity_id=copy.id,
+-        details={
+-            "book_id": book.id,
+-            "barcode": barcode,
+-            "home_branch_id": home_branch_id,
+-            "price": format(price, ".2f"),
+-            "acquired_on": acquired_on.isoformat(),
+-            "shelf_location": shelf_location,
+-        },
+-    )
++    details = {
++        "book_id": book.id,
++        "barcode": barcode,
++        "home_branch_id": home_branch_id,
++        "price": _amount(price),
++        "acquired_on": acquired_on.isoformat(),
++        "shelf_location": shelf_location,
++    }
++    _audit(db, now, actor, "copy_added", "copy", copy.id, details)
+     if release:
+         release_copy(db, copy, now, holidays, actor.id)
+     return copy
+@@ -401,10 +418,8 @@ def update_copy(db: Session, now: datetime.datetime, actor: User, copy: Copy, fi
+     if "home_branch_id" in diff:
+         copy.current_branch_id = copy.home_branch_id
+     if diff:
+-        shown = {k: {f: (format(v, ".2f") if k == "price" else v) for f, v in d.items()} for k, d in diff.items()}
+-        record(
+-            db, at=now, event="copy_updated", actor_user_id=actor.id, entity_type="copy", entity_id=copy.id, details=shown
+-        )
++        shown = {k: {f: (_amount(v) if k == "price" else v) for f, v in d.items()} for k, d in diff.items()}
++        _audit(db, now, actor, "copy_updated", "copy", copy.id, shown)
+     return copy
+ 
+ 
+@@ -412,7 +427,7 @@ def withdraw_copy(db: Session, now: datetime.datetime, actor: User, copy: Copy,
+     """LIB-CAT-10."""
+     require_no_open_job(db, copy.id)  # LIB-PRE-28: before the status check
+     require_not_in_count(db, copy.id)  # LIB-INV-13
+-    if copy.status not in ("available", "damaged", "lost", "missing"):
++    if copy.status not in WITHDRAWABLE_STATUSES:
+         raise invalid_status(copy, "withdrawal")
+     if copy.donation_id is not None and copy.status != "lost":  # LIB-DON-25
+         until = keep_until(copy.acquired_on)
+@@ -425,15 +440,7 @@ def withdraw_copy(db: Session, now: datetime.datetime, actor: User, copy: Copy,
+     set_status(copy, "withdrawn")
+     copy.withdrawn_reason = reason
+     copy.missing_since = None
+-    record(
+-        db,
+-        at=now,
+-        event="copy_withdrawn",
+-        actor_user_id=actor.id,
+-        entity_type="copy",
+-        entity_id=copy.id,
+-        details={"reason": reason},
+-    )
++    _audit(db, now, actor, "copy_withdrawn", "copy", copy.id, {"reason": reason})
+     return copy
+ 
+ 
+@@ -444,6 +451,6 @@ def repair_copy(
+     require_no_open_job(db, copy.id)  # LIB-PRE-28: before the status check
+     if copy.status != "damaged":
+         raise invalid_status(copy, "repair")
+-    record(db, at=now, event="copy_repaired", actor_user_id=actor.id, entity_type="copy", entity_id=copy.id, details={})
++    _audit(db, now, actor, "copy_repaired", "copy", copy.id, {})
+     release_copy(db, copy, now, holidays, actor.id)
+     return copy
+diff --git a/lms/catalog/status.py b/lms/catalog/status.py
+index a83f4d2..8f06594 100644
+--- a/lms/catalog/status.py
++++ b/lms/catalog/status.py
+@@ -8,7 +8,17 @@ from lms.catalog.models import Copy
+ from lms.core.errors import Conflict
+ 
+ CopyStatus = Literal[
+-    "available", "on_loan", "on_hold", "in_transfer", "damaged", "lost", "withdrawn", "at_partner", "on_reserve", "in_repair", "missing"
++    "available",
++    "on_loan",
++    "on_hold",
++    "in_transfer",
++    "damaged",
++    "lost",
++    "withdrawn",
++    "at_partner",
++    "on_reserve",
++    "in_repair",
++    "missing",
+ ]
+ 
+ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
+@@ -37,6 +47,10 @@ ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
+ GONE_STATUSES = ("lost", "withdrawn", "missing")
+ 
+ 
++# Statuses from which a copy may be withdrawn (LIB-CAT-10).
++WITHDRAWABLE_STATUSES = ("available", "damaged", "lost", "missing")
++
++
+ def invalid_status(copy: Copy, action: str) -> Conflict:
+     return Conflict(
+         f"Copy {copy.id} has status {copy.status}: {action} is not allowed",
