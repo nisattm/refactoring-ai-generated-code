@@ -11,7 +11,7 @@ from lms.core.clock import LOCAL_TZ
 from lms.core.money import format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime, parse_datetime
-from lms.messaging.models import MEMBERSHIP_TYPES, Announcement, Message, Thread
+from lms.messaging.models import MEMBERSHIP_TYPES, OPEN, Announcement, Message, Thread
 
 Priority = Literal["normal", "important"]
 AnnouncementStatus = Literal["draft", "published", "withdrawn"]
@@ -123,7 +123,7 @@ class RateIn(RequestModel):
 # --- responses -------------------------------------------------------------------------------
 
 
-def _dt(value: datetime.datetime | None) -> str | None:
+def optional_datetime(value: datetime.datetime | None) -> str | None:
     return None if value is None else format_datetime(value)
 
 
@@ -156,12 +156,12 @@ def announcement_out(a: Announcement, now: datetime.datetime) -> AnnouncementOut
         priority=a.priority,
         pinned=a.pinned,
         publish_at=format_datetime(a.publish_at),
-        expires_at=_dt(a.expires_at),
+        expires_at=optional_datetime(a.expires_at),
         status=a.status,
-        published_at=_dt(a.published_at),
-        withdrawn_at=_dt(a.withdrawn_at),
+        published_at=optional_datetime(a.published_at),
+        withdrawn_at=optional_datetime(a.withdrawn_at),
         live=a.is_live(now),
-        scheduled=a.status == "published" and a.publish_at > now,
+        scheduled=a.is_scheduled(now),
     )
 
 
@@ -202,7 +202,7 @@ def message_out(m: Message) -> MessageOut:
         body=m.body,
         internal=m.internal,
         created_at=format_datetime(m.created_at),
-        read_at=_dt(m.read_at),
+        read_at=optional_datetime(m.read_at),
     )
 
 
@@ -256,8 +256,11 @@ class ThreadOut(BaseModel):
 def thread_out(
     t: Thread, *, last_message_at: datetime.datetime | None, unread: int, now: datetime.datetime
 ) -> ThreadOut:
-    overdue = t.status == "open" and t.due_at is not None and now > t.due_at
-    hours = int((now - t.due_at).total_seconds() // 3600) if overdue and t.due_at is not None else None
+    overdue = False
+    hours: int | None = None
+    if t.status == OPEN and t.due_at is not None and now > t.due_at:
+        overdue = True
+        hours = int((now - t.due_at).total_seconds() // 3600)
     return ThreadOut(
         id=t.id,
         member_id=t.member_id,
@@ -268,13 +271,13 @@ def thread_out(
         fee_id=t.fee_id,
         status=t.status,
         assigned_to=t.assigned_to,
-        due_at=_dt(t.due_at),
+        due_at=optional_datetime(t.due_at),
         close_reason=t.close_reason,
         rating=t.rating,
         created_at=format_datetime(t.created_at),
-        closed_at=_dt(t.closed_at),
-        first_reply_at=_dt(t.first_reply_at),
-        last_message_at=_dt(last_message_at),
+        closed_at=optional_datetime(t.closed_at),
+        first_reply_at=optional_datetime(t.first_reply_at),
+        last_message_at=optional_datetime(last_message_at),
         unread=unread,
         is_overdue=overdue,
         overdue_by_hours=hours,

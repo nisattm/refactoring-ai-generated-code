@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
 
@@ -11,7 +11,7 @@ from lms.catalog.isbn import normalize_isbn
 from lms.catalog.schemas import check_barcode
 from lms.core.money import Money
 from lms.core.schemas import RequestModel
-from lms.donations.rules import MAX_ITEMS, MAX_TOTAL_QUANTITY
+from lms.donations.rules import MAX_ITEMS, MAX_TOTAL_QUANTITY, MIN_YEAR
 from lms.members.schemas import check_email, check_phone
 
 DonorKind = Literal["person", "organization"]
@@ -19,7 +19,7 @@ DonationStatus = Literal["offered", "accepted", "rejected", "partially_received"
 Condition = Literal["new", "good", "fair", "poor"]
 Decision = Literal["pending", "accepted", "declined"]
 DeclineReason = Literal["duplicate", "poor_condition", "out_of_scope", "too_old", "other"]
-DECLINE_REASONS = ("duplicate", "poor_condition", "out_of_scope", "too_old", "other")
+DECLINE_REASONS = get_args(DeclineReason)
 
 DonorName = Annotated[str, Field(min_length=1, max_length=200)]
 MIN_ESTIMATED = Decimal("0.01")
@@ -114,7 +114,7 @@ class ItemIn(RequestModel):
     title: Annotated[str, Field(min_length=1, max_length=300)]
     author_text: Annotated[str, Field(max_length=200)] = ""
     isbn: str | None = None
-    publication_year: Annotated[StrictInt, Field(ge=1450)]
+    publication_year: Annotated[StrictInt, Field(ge=MIN_YEAR)]
     condition: Condition
     quantity: Annotated[StrictInt, Field(ge=1, le=20)]
 
@@ -136,27 +136,24 @@ def _check_items(items: list[ItemIn]) -> list[ItemIn]:
 Items = Annotated[list[ItemIn], Field(min_length=1, max_length=MAX_ITEMS)]
 
 
-class DonationCreateIn(RequestModel):
+class _ItemsChecks:
+    @field_validator("items", check_fields=False)
+    @classmethod
+    def _items(cls, value: list[ItemIn]) -> list[ItemIn]:
+        return _check_items(value)
+
+
+class DonationCreateIn(_ItemsChecks, RequestModel):
     donor_id: StrictInt | None = None
     branch_id: StrictInt
     note: Annotated[str, Field(max_length=500)] = ""
     items: Items
 
-    @field_validator("items")
-    @classmethod
-    def _items(cls, value: list[ItemIn]) -> list[ItemIn]:
-        return _check_items(value)
 
-
-class DonationPatchIn(RequestModel):
+class DonationPatchIn(_ItemsChecks, RequestModel):
     branch_id: StrictInt = None  # type: ignore[assignment]
     note: Annotated[str, Field(max_length=500)] = None  # type: ignore[assignment]
     items: Items = None  # type: ignore[assignment]
-
-    @field_validator("items")
-    @classmethod
-    def _items(cls, value: list[ItemIn]) -> list[ItemIn]:
-        return _check_items(value)
 
 
 class ItemOut(BaseModel):
@@ -214,21 +211,29 @@ class ReviewItemIn(RequestModel):
     accepted_quantity: Annotated[StrictInt, Field(ge=1)] | None = None
     estimated_value: Money | None = None
 
+    def _accepted_fields(self) -> tuple[object, ...]:
+        return (self.book_id, self.accepted_quantity, self.estimated_value)
+
+    def _check_accepted(self) -> None:
+        if any(v is None for v in self._accepted_fields()):
+            raise ValueError("an accepted item needs book_id, accepted_quantity and estimated_value")
+        if self.decline_reason is not None:
+            raise ValueError("an accepted item must not have a decline_reason")
+        if not MIN_ESTIMATED <= self.estimated_value <= MAX_ESTIMATED:  # type: ignore[operator]
+            raise ValueError(f"estimated_value must be between {MIN_ESTIMATED} and {MAX_ESTIMATED}")
+
+    def _check_declined(self) -> None:
+        if self.decline_reason is None:
+            raise ValueError("a declined item needs a decline_reason")
+        if any(v is not None for v in self._accepted_fields()):
+            raise ValueError("a declined item must not have book_id, accepted_quantity or estimated_value")
+
     @model_validator(mode="after")
     def _by_decision(self) -> ReviewItemIn:
-        accepted_fields = (self.book_id, self.accepted_quantity, self.estimated_value)
         if self.decision == "accepted":
-            if any(v is None for v in accepted_fields):
-                raise ValueError("an accepted item needs book_id, accepted_quantity and estimated_value")
-            if self.decline_reason is not None:
-                raise ValueError("an accepted item must not have a decline_reason")
-            if not MIN_ESTIMATED <= self.estimated_value <= MAX_ESTIMATED:  # type: ignore[operator]
-                raise ValueError("estimated_value must be between 0.01 and 5000.00")
+            self._check_accepted()
         else:
-            if self.decline_reason is None:
-                raise ValueError("a declined item needs a decline_reason")
-            if any(v is not None for v in accepted_fields):
-                raise ValueError("a declined item must not have book_id, accepted_quantity or estimated_value")
+            self._check_declined()
         return self
 
 

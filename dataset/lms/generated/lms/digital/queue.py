@@ -33,8 +33,7 @@ def cancel_hold(
         reason=reason,
     )
     if reason != "member_request":
-        resource = db.get(DigitalResource, hold.resource_id)
-        assert resource is not None
+        resource = state.get_resource_or_404(db, hold.resource_id)
         notify_digital(
             db,
             now,
@@ -50,20 +49,22 @@ def move_queue(db: Session, now: datetime.datetime, actor_id: int | None, resour
     """LIB-DIG-26: returns the number of holds that became ``ready``."""
     if not resource.is_active or resource.kind != "ebook":
         return 0
-    capacity = state.capacity_at(db, resource.id, now)
-    active = state.active_loan_count(db, resource.id, now)
+    free = (
+        state.capacity_at(db, resource.id, now)
+        - state.active_loan_count(db, resource.id, now)
+        - state.kept_copy_count(db, resource.id, now)
+    )
+    if free <= 0:
+        return 0
+    # Every promotion keeps one more copy (``ready_until`` lies in the future), so ``free`` holds can move.
+    waiting = db.scalars(
+        sa.select(DigitalHold)
+        .where(DigitalHold.resource_id == resource.id, DigitalHold.status == "waiting")
+        .order_by(*state.HOLD_QUEUE_ORDER)
+        .limit(free)
+    )
     moved = 0
-    while True:
-        kept = state.kept_copy_count(db, resource.id, now)
-        if capacity - active - kept <= 0:
-            break
-        hold = db.scalars(
-            sa.select(DigitalHold)
-            .where(DigitalHold.resource_id == resource.id, DigitalHold.status == "waiting")
-            .order_by(DigitalHold.created_at, DigitalHold.id)
-        ).first()
-        if hold is None:
-            break
+    for hold in list(waiting):
         hold.status = "ready"
         hold.ready_at = now
         hold.ready_until = now + HOLD_KEEP

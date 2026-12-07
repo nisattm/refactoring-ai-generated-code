@@ -20,6 +20,14 @@ Direction = Literal["in", "out"]
 PassStatus = Literal["unused", "used", "cancelled"]
 
 
+def _iso(value: datetime.date | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
+def _dt(value: datetime.datetime | None) -> str | None:
+    return format_datetime(value) if value is not None else None
+
+
 # --- requests --------------------------------------------------------------------------------
 
 
@@ -46,7 +54,9 @@ class SettingsIn(RequestModel):
     @classmethod
     def _price(cls, value: Decimal) -> Decimal:
         if not ZERO <= value <= MAX_DAY_PASS_PRICE:
-            raise ValueError("day_pass_price must be between 0.00 and 100.00")
+            raise ValueError(
+                f"day_pass_price must be between {format_amount(ZERO)} and {format_amount(MAX_DAY_PASS_PRICE)}"
+            )
         return value
 
 
@@ -105,7 +115,7 @@ def card_out(card: Card) -> CardOut:
         expires_on=card.expires_on.isoformat(),
         replaces_id=card.replaces_id,
         fee_id=card.fee_id,
-        ended_on=card.ended_on.isoformat() if card.ended_on is not None else None,
+        ended_on=_iso(card.ended_on),
     )
 
 
@@ -161,7 +171,7 @@ def visit_out(visit: Visit) -> VisitOut:
         day_pass_id=visit.day_pass_id,
         card_id=visit.card_id,
         entered_at=format_datetime(visit.entered_at),
-        left_at=format_datetime(visit.left_at) if visit.left_at is not None else None,
+        left_at=_dt(visit.left_at),
         closed_by=visit.closed_by,
         minutes=visit.minutes,
     )
@@ -217,7 +227,7 @@ def ban_out(ban: AccessBan, today: datetime.date) -> BanOut:
         reason=ban.reason,
         starts_on=ban.starts_on.isoformat(),
         ends_on=ban.ends_on.isoformat(),
-        lifted_at=format_datetime(ban.lifted_at) if ban.lifted_at is not None else None,
+        lifted_at=_dt(ban.lifted_at),
         created_by=ban.created_by,
         in_force=ban.in_force_on(today),
     )

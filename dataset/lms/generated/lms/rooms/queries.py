@@ -11,6 +11,18 @@ from sqlalchemy.orm import Session
 from lms.rooms.models import Room, RoomBan, RoomBooking, RoomBookingParticipant
 from lms.rooms.rules import ACTIVE_STATUSES, NO_SHOW_GRACE, QUOTA_STATUSES
 
+BOOKING_ORDER = (RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
+
+
+def ordered(stmt: sa.Select[tuple[RoomBooking]]) -> sa.Select[tuple[RoomBooking]]:
+    """The statement ordered by date, start time and id."""
+    return stmt.order_by(*BOOKING_ORDER)
+
+
+def _select_bookings(statuses: Iterable[str], *conditions: sa.ColumnElement[bool]) -> sa.Select[tuple[RoomBooking]]:
+    """The bookings with one of the statuses that satisfy all conditions."""
+    return sa.select(RoomBooking).where(RoomBooking.status.in_(tuple(statuses)), *conditions)
+
 
 def is_due_no_show(booking: RoomBooking, now: datetime.datetime) -> bool:
     """LIB-ROOM-28: a ``booked`` booking more than 15 minutes past its start."""
@@ -38,18 +50,14 @@ def is_person(booking: RoomBooking, member_id: int) -> bool:
 
 
 def bookings_on(db: Session, day: datetime.date, statuses: Iterable[str] = ACTIVE_STATUSES) -> list[RoomBooking]:
-    stmt = sa.select(RoomBooking).where(RoomBooking.date == day, RoomBooking.status.in_(tuple(statuses)))
-    return list(db.scalars(stmt.order_by(RoomBooking.date, RoomBooking.start_time, RoomBooking.id)))
+    return list(db.scalars(ordered(_select_bookings(statuses, RoomBooking.date == day))))
 
 
 def active_bookings_of_room(
     db: Session, room_id: int, day: datetime.date, now: datetime.datetime
 ) -> list[RoomBooking]:
-    stmt = sa.select(RoomBooking).where(
-        RoomBooking.room_id == room_id, RoomBooking.date == day, RoomBooking.status.in_(ACTIVE_STATUSES)
-    )
-    stmt = stmt.order_by(RoomBooking.start_time, RoomBooking.id)
-    return [b for b in db.scalars(stmt) if is_active(b, now)]
+    stmt = _select_bookings(ACTIVE_STATUSES, RoomBooking.room_id == room_id, RoomBooking.date == day)
+    return [b for b in db.scalars(stmt.order_by(RoomBooking.start_time, RoomBooking.id)) if is_active(b, now)]
 
 
 def overlaps(a_start: datetime.time, a_end: datetime.time, b_start: datetime.time, b_end: datetime.time) -> bool:
@@ -67,9 +75,7 @@ def overlapping_active_of_members(
     *,
     exclude_booking_id: int | None = None,
 ) -> list[RoomBooking]:
-    stmt = sa.select(RoomBooking).where(
-        RoomBooking.date == day, RoomBooking.status.in_(ACTIVE_STATUSES), involving(member_ids)
-    )
+    stmt = _select_bookings(ACTIVE_STATUSES, RoomBooking.date == day, involving(member_ids))
     return [
         b
         for b in db.scalars(stmt)
@@ -79,23 +85,21 @@ def overlapping_active_of_members(
 
 def quota_minutes(db: Session, member_id: int, first: datetime.date, last: datetime.date) -> int:
     """Minutes of bookings that count for quota (23.1) in which the member is a person, dates inclusive."""
-    stmt = sa.select(RoomBooking).where(
-        RoomBooking.date >= first,
-        RoomBooking.date <= last,
-        RoomBooking.status.in_(QUOTA_STATUSES),
-        involving([member_id]),
+    stmt = _select_bookings(
+        QUOTA_STATUSES, RoomBooking.date >= first, RoomBooking.date <= last, involving([member_id])
     )
     return sum(b.duration_minutes for b in db.scalars(stmt))
 
 
+def _upcoming_active(db: Session, now: datetime.datetime, *conditions: sa.ColumnElement[bool]) -> int:
+    """Active bookings that satisfy the conditions and start after now."""
+    stmt = _select_bookings(ACTIVE_STATUSES, RoomBooking.date >= now.date(), *conditions)
+    return sum(1 for b in db.scalars(stmt) if b.start_at > now and is_active(b, now))
+
+
 def future_organized_count(db: Session, member_id: int, now: datetime.datetime) -> int:
     """Active bookings with a start after now in which the member is the organizer."""
-    stmt = sa.select(RoomBooking).where(
-        RoomBooking.member_id == member_id,
-        RoomBooking.status.in_(ACTIVE_STATUSES),
-        RoomBooking.date >= now.date(),
-    )
-    return sum(1 for b in db.scalars(stmt) if b.start_at > now and is_active(b, now))
+    return _upcoming_active(db, now, RoomBooking.member_id == member_id)
 
 
 def bans_in_force(db: Session, member_id: int, *days: datetime.date) -> list[RoomBan]:

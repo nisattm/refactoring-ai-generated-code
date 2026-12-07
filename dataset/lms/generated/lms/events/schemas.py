@@ -26,8 +26,8 @@ Description = Annotated[str, Field(max_length=2000)]
 Capacity = Annotated[StrictInt, Field(ge=1, le=200)]
 
 
-def _check_fee(value: Decimal) -> Decimal:
-    if not ZERO <= value <= MAX_FEE:
+def _check_fee(value: Decimal | None) -> Decimal | None:
+    if value is not None and not ZERO <= value <= MAX_FEE:
         raise ValueError("fee must be between 0.00 and 200.00")
     return value
 
@@ -50,7 +50,7 @@ class _EventFields(RequestModel):
 
     @field_validator("fee")
     @classmethod
-    def _fee(cls, value: Decimal) -> Decimal:
+    def _fee(cls, value: Decimal) -> Decimal | None:
         return _check_fee(value)
 
 
@@ -79,7 +79,7 @@ class EventPatchIn(RequestModel):
     @field_validator("fee")
     @classmethod
     def _fee(cls, value: Decimal | None) -> Decimal | None:
-        return None if value is None else _check_fee(value)
+        return _check_fee(value)
 
 
 class RegistrationCreateIn(RequestModel):
