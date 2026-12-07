@@ -26,6 +26,8 @@ from lms.preservation.schemas import JobOut, check_supplier_rule
 from lms.purchasing.models import Supplier
 
 SENDABLE_COPY_STATUSES = ("damaged", "available")
+CANCEL_BY_STAFF = "staff_request"
+CANCEL_EXPIRED = "expired"
 
 
 def get_job_or_404(db: Session, job_id: int) -> RepairJob:
@@ -87,20 +89,16 @@ def job_out(db: Session, job: RepairJob, today: datetime.date) -> JobOut:
     )
 
 
-def _unknown(field: str, what: str, value: int) -> ValidationFailed:
-    return ValidationFailed.single(field, f"{what} {value} does not exist")
-
-
 def _require_supplier(db: Session, supplier_id: int | None) -> Supplier | None:
     if supplier_id is None:
         return None
     supplier = db.get(Supplier, supplier_id)
     if supplier is None:
-        raise _unknown("supplier_id", "supplier", supplier_id)
+        raise ValidationFailed.single("supplier_id", f"supplier {supplier_id} does not exist")
     return supplier
 
 
-def _check_supplier_active(supplier: Supplier | None) -> None:
+def check_supplier_active(supplier: Supplier | None) -> None:
     if supplier is not None and not supplier.is_active:
         raise Conflict(
             f"Supplier {supplier.id} is inactive",
@@ -172,12 +170,8 @@ def create_job(
 
     if copy.status not in SENDABLE_COPY_STATUSES:
         raise invalid_status(copy, "a repair job")
-    job_id = usage.open_job_id(db, copy.id)
-    if job_id is not None:
-        raise Conflict(
-            f"Copy {copy.id} has an open repair job", code="COPY_HAS_REPAIR_JOB", details={"job_id": job_id}
-        )
-    _check_supplier_active(supplier)
+    usage.require_no_open_job(db, copy.id)
+    check_supplier_active(supplier)
     assert copy.current_branch_id is not None
     branch = db.get(Branch, copy.current_branch_id)
     assert branch is not None
@@ -218,7 +212,7 @@ def update_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob,
     supplier = _require_supplier(db, supplier_id)
     if job.status != "requested":
         raise invalid_job_status(job, "change")
-    _check_supplier_active(supplier)
+    check_supplier_active(supplier)
 
     values = dict(fields)
     old = {k: getattr(job, k) for k in values}
@@ -266,8 +260,8 @@ def cancel_job(db: Session, now: datetime.datetime, actor: User, job: RepairJob)
     if job.status not in ("requested", "approved"):
         raise invalid_job_status(job, "cancellation")
     job.status = "cancelled"
-    job.cancel_reason = "staff_request"
-    _emit(db, now, actor, "repair_job_cancelled", job, cancel_reason="staff_request")
+    job.cancel_reason = CANCEL_BY_STAFF
+    _emit(db, now, actor, "repair_job_cancelled", job, cancel_reason=CANCEL_BY_STAFF)
     return job
 
 
@@ -406,7 +400,7 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
     ).all()
     for job in stale:
         job.status = "cancelled"
-        job.cancel_reason = "expired"
+        job.cancel_reason = CANCEL_EXPIRED
     record(
         db,
         at=now,
@@ -423,5 +417,4 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
         },
     )
     return len(overdue), len(newly), len(stale)
-
 
