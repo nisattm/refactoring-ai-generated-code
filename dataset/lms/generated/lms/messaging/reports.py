@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.core.clock import LOCAL_TZ
+from lms.messaging.helpers import format_tenths
 from lms.messaging.models import CATEGORIES, Announcement, ReadMark, Thread
 from lms.messaging.schemas import AnnouncementsReportOut, ByCategoryOut, MessagingReportOut
 
@@ -16,8 +17,7 @@ from lms.messaging.schemas import AnnouncementsReportOut, ByCategoryOut, Messagi
 def _mean(values: list[Decimal]) -> str | None:
     if not values:
         return None
-    mean = (sum(values, Decimal(0)) / Decimal(len(values))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
-    return format(mean, "f")
+    return format_tenths(sum(values, Decimal(0)) / Decimal(len(values)))
 
 
 def messaging_report(
