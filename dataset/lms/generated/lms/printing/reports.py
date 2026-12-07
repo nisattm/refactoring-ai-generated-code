@@ -61,8 +61,8 @@ def printing_report(
             PrintingReportOut(
                 branch_id=branch.id,
                 jobs_printed=len(jobs),
-                pages=sum(j.pages * j.copies for j in jobs),
-                color_pages=sum(j.pages * j.copies for j in jobs if j.color),
+                pages=sum(j.printed_pages for j in jobs),
+                color_pages=sum(j.printed_pages for j in jobs if j.color),
                 sheets=sum(j.sheets for j in jobs),
                 free_pages=sum(j.free_pages for j in jobs),
                 pack_pages=sum(j.pack_pages for j in jobs),
