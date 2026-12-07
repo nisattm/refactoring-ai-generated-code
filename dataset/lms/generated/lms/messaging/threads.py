@@ -19,6 +19,8 @@ from lms.core.money import format_amount
 from lms.fines.models import Fee
 from lms.loans.models import Loan
 from lms.members.models import Member
+from lms.messaging import usage
+from lms.messaging.helpers import branch_inactive_error
 from lms.messaging.models import Message, Thread
 from lms.messaging.rules import (
     DAILY_MESSAGE_LIMIT,
@@ -34,7 +36,6 @@ from lms.messaging.schemas import (
     message_out,
     thread_out,
 )
-from lms.messaging.usage import close_thread
 from lms.notifications.service import notify_message_reply
 
 
@@ -81,19 +82,56 @@ def _message_audit(db: Session, now: datetime.datetime, actor_user_id: int | Non
 # --- write --------------------------------------------------------------------------------------
 
 
-def open_thread_count(db: Session, member_id: int) -> int:
-    return (
-        db.scalar(
-            sa.select(sa.func.count()).select_from(Thread).where(Thread.member_id == member_id, Thread.status != "closed")
-        )
-        or 0
-    )
-
-
 def _limit_error() -> Conflict:
     return Conflict(
         "The member has too many threads that are not closed", code="THREAD_LIMIT_REACHED", details={"limit": THREAD_LIMIT}
     )
+
+
+def _check_reference_fields(data: dict[str, Any]) -> None:
+    """``loan_id`` and ``fee_id`` need the matching category."""
+    if data["loan_id"] is not None and data["category"] != "loan":
+        raise ValidationFailed.single("loan_id", "loan_id needs the category loan")
+    if data["fee_id"] is not None and data["category"] != "fee":
+        raise ValidationFailed.single("fee_id", "fee_id needs the category fee")
+
+
+def _load_references(db: Session, data: dict[str, Any]) -> tuple[Branch, Loan | None, Fee | None]:
+    """The branch, loan and fee a new thread refers to; an unknown one is ``404``."""
+    branch = db.get(Branch, data["branch_id"])
+    if branch is None:
+        raise reference_not_found("branch_id", data["branch_id"])
+    loan = None
+    if data["loan_id"] is not None:
+        loan = db.get(Loan, data["loan_id"])
+        if loan is None:
+            raise reference_not_found("loan_id", data["loan_id"])
+    fee = None
+    if data["fee_id"] is not None:
+        fee = db.get(Fee, data["fee_id"])
+        if fee is None:
+            raise reference_not_found("fee_id", data["fee_id"])
+    return branch, loan, fee
+
+
+def _not_own_record(kind: str, field: str) -> Conflict:
+    return Conflict(f"The {kind} is not a {kind} of the member", code="NOT_OWN_RECORD", details={"field": field})
+
+
+def _check_can_open(
+    db: Session, member: Member, branch: Branch, loan: Loan | None, fee: Fee | None
+) -> None:
+    """The business rules for a new thread of the member."""
+    if member.status == "passive":
+        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
+    if not branch.is_active:
+        raise branch_inactive_error(branch)
+    if usage.open_thread_count(db, member.id) >= THREAD_LIMIT:
+        raise _limit_error()
+    if loan is not None and loan.member_id != member.id:
+        raise _not_own_record("loan", "loan_id")
+    if fee is not None and fee.member_id != member.id:
+        raise _not_own_record("fee", "fee_id")
 
 
 def create_thread(
@@ -105,34 +143,9 @@ def create_thread(
     data: dict[str, Any],
 ) -> Thread:
     """LIB-MSG-14, LIB-MSG-15 and LIB-MSG-20."""
-    if data["loan_id"] is not None and data["category"] != "loan":
-        raise ValidationFailed.single("loan_id", "loan_id needs the category loan")
-    if data["fee_id"] is not None and data["category"] != "fee":
-        raise ValidationFailed.single("fee_id", "fee_id needs the category fee")
-    branch = db.get(Branch, data["branch_id"])
-    if branch is None:
-        raise reference_not_found("branch_id", data["branch_id"])
-    loan = db.get(Loan, data["loan_id"]) if data["loan_id"] is not None else None
-    if data["loan_id"] is not None and loan is None:
-        raise reference_not_found("loan_id", data["loan_id"])
-    fee = db.get(Fee, data["fee_id"]) if data["fee_id"] is not None else None
-    if data["fee_id"] is not None and fee is None:
-        raise reference_not_found("fee_id", data["fee_id"])
-
-    if member.status == "passive":
-        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
-    if not branch.is_active:
-        raise Conflict(
-            f"Branch {branch.code} is inactive",
-            code="BRANCH_INACTIVE",
-            details={"field": "branch_id", "id": branch.id},
-        )
-    if open_thread_count(db, member.id) >= THREAD_LIMIT:
-        raise _limit_error()
-    if loan is not None and loan.member_id != member.id:
-        raise Conflict("The loan is not a loan of the member", code="NOT_OWN_RECORD", details={"field": "loan_id"})
-    if fee is not None and fee.member_id != member.id:
-        raise Conflict("The fee is not a fee of the member", code="NOT_OWN_RECORD", details={"field": "fee_id"})
+    _check_reference_fields(data)
+    branch, loan, fee = _load_references(db, data)
+    _check_can_open(db, member, branch, loan, fee)
 
     thread = Thread(
         member_id=member.id,
@@ -254,7 +267,7 @@ def close(db: Session, now: datetime.datetime, actor: User, thread: Thread) -> T
     """LIB-MSG-26."""
     if thread.status == "closed":
         raise _closed_error(thread)
-    close_thread(db, now, actor.id, thread, "member_request" if actor.role == "member" else "staff_request")
+    usage.close_thread(db, now, actor.id, thread, "member_request" if actor.role == "member" else "staff_request")
     return thread
 
 
@@ -272,7 +285,7 @@ def reopen(db: Session, now: datetime.datetime, holidays: Container[datetime.dat
             code="THREAD_REOPEN_NOT_ALLOWED",
             details={"close_reason": thread.close_reason},
         )
-    if open_thread_count(db, thread.member_id) >= THREAD_LIMIT:
+    if usage.open_thread_count(db, thread.member_id) >= THREAD_LIMIT:
         raise _limit_error()
     thread.status = "open"
     thread.due_at = due_at_for(now, holidays)
@@ -365,29 +378,24 @@ def _last_message_at(db: Session, thread_id: int, staff: bool) -> datetime.datet
     )
 
 
-def _unread(db: Session, thread_id: int, staff: bool) -> int:
+def _unread_of_other_side(thread_id: int, staff: bool) -> list[sa.ColumnElement[bool]]:
     """Messages of the other side without ``read_at``; internal notes never count."""
-    stmt = sa.select(sa.func.count()).select_from(Message).where(
+    return [
         Message.thread_id == thread_id,
         Message.author == ("member" if staff else "staff"),
         Message.internal.is_(False),
         Message.read_at.is_(None),
-    )
+    ]
+
+
+def _unread(db: Session, thread_id: int, staff: bool) -> int:
+    stmt = sa.select(sa.func.count()).select_from(Message).where(*_unread_of_other_side(thread_id, staff))
     return db.scalar(stmt) or 0
 
 
 def mark_read(db: Session, now: datetime.datetime, thread: Thread, staff: bool) -> None:
     """LIB-MSG-17: the other side's messages are read."""
-    db.execute(
-        sa.update(Message)
-        .where(
-            Message.thread_id == thread.id,
-            Message.author == ("member" if staff else "staff"),
-            Message.internal.is_(False),
-            Message.read_at.is_(None),
-        )
-        .values(read_at=now)
-    )
+    db.execute(sa.update(Message).where(*_unread_of_other_side(thread.id, staff)).values(read_at=now))
     db.flush()
 
 

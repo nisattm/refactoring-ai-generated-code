@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from typing import Any
 
 import sqlalchemy as sa
@@ -13,13 +13,14 @@ from lms.audit.service import changes, record
 from lms.auth.models import User
 from lms.branches.models import Branch
 from lms.core.errors import Conflict, NotFound, ValidationFailed
+from lms.core.timeutil import format_datetime
 from lms.members.models import Member
 from lms.messaging import usage
+from lms.messaging.helpers import branch_inactive_error, format_tenths
 from lms.messaging.models import Announcement, ReadMark
 from lms.messaging.rules import MAX_ANNOUNCEMENT_DAYS, PIN_LIMIT
 from lms.messaging.schemas import AnnouncementOut, ReadOut, StatsOut, announcement_out
 from lms.notifications.service import notify_announcement
-from lms.core.timeutil import format_datetime
 
 
 def get_announcement_or_404(db: Session, announcement_id: int) -> Announcement:
@@ -61,9 +62,7 @@ def check_branch(db: Session, branch_id: int | None) -> None:
     if branch is None:
         raise ValidationFailed.single("branch_id", f"branch {branch_id} does not exist")
     if not branch.is_active:
-        raise Conflict(
-            f"Branch {branch.code} is inactive", code="BRANCH_INACTIVE", details={"field": "branch_id", "id": branch_id}
-        )
+        raise branch_inactive_error(branch)
 
 
 def _iso(value: Any) -> Any:
@@ -164,7 +163,7 @@ def publish(db: Session, now: datetime.datetime, actor: User, announcement: Anno
                 Announcement.id != announcement.id,
                 Announcement.status == "published",
                 Announcement.pinned.is_(True),
-                sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
+                usage.not_expired_clause(now),
                 Announcement.branch_id.is_(None)
                 if announcement.branch_id is None
                 else Announcement.branch_id == announcement.branch_id,
@@ -249,11 +248,7 @@ def list_stmt(
         stmt = stmt.where(Announcement.status == status)
     if branch_id is not None:
         stmt = stmt.where(Announcement.branch_id == branch_id)
-    is_live = sa.and_(
-        Announcement.status == "published",
-        Announcement.publish_at <= now,
-        sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
-    )
+    is_live = usage.live_clause(now)
     if live is not None:
         stmt = stmt.where(is_live if live else sa.not_(is_live))
     if scheduled is not None:
@@ -296,5 +291,5 @@ def stats(db: Session, announcement: Announcement) -> StatsOut:
     ) or 0
     rate = "0.0"
     if audience_size:
-        rate = format((Decimal(reads) * 100 / Decimal(audience_size)).quantize(Decimal("0.1"), ROUND_HALF_UP), "f")
+        rate = format_tenths(Decimal(reads) * 100 / Decimal(audience_size))
     return StatsOut(audience_size=audience_size, reads=reads, read_rate=rate)
