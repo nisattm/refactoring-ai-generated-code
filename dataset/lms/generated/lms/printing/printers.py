@@ -97,6 +97,12 @@ def update_printer(db: Session, now: datetime.datetime, actor: User, printer: Pr
             entity_id=printer.id,
             details=diff,
         )
+    _cancel_unprintable_jobs(db, now, actor, printer)
+    return printer
+
+
+def _cancel_unprintable_jobs(db: Session, now: datetime.datetime, actor: User, printer: Printer) -> None:
+    """LIB-PRT-04: the queued jobs the printer can no longer print are cancelled and their members notified."""
     queued = db.scalars(
         sa.select(PrintJob).where(PrintJob.printer_id == printer.id, PrintJob.status == "queued").order_by(PrintJob.id)
     )
@@ -113,7 +119,6 @@ def update_printer(db: Session, now: datetime.datetime, actor: User, printer: Pr
             f'Your print job "{job.title}" was cancelled: {reason}.',
             print_job_id=job.id,
         )
-    return printer
 
 
 def refill(db: Session, now: datetime.datetime, actor: User, printer: Printer, sheets: int) -> Printer:

@@ -38,19 +38,8 @@ def borrow(
     member: Member,
 ) -> DigitalLoan:
     """LIB-DIG-15 to LIB-DIG-17."""
-    if resource.kind != "ebook":
-        raise state.error("WRONG_RESOURCE_KIND", "The resource is a database, not an e-book", kind=resource.kind)
-    state.check_member_and_resource(db, now, holidays, resource, member)
-    already = db.scalar(
-        sa.select(DigitalLoan.id)
-        .where(
-            DigitalLoan.member_id == member.id,
-            DigitalLoan.resource_id == resource.id,
-            DigitalLoan.status == "open",
-            DigitalLoan.due_at > now,
-        )
-        .limit(1)
-    )
+    state.require_usable(db, now, holidays, resource, member, "ebook")
+    already = state.open_loan_id(db, member.id, resource.id, now)
     if already is not None:
         raise state.error("ALREADY_BORROWED", "The member has already borrowed this e-book", loan_id=already)
     limit = DIGITAL_RULES[member.membership_type].loans
@@ -167,7 +156,7 @@ def loan_list_stmt(
     if resource_id is not None:
         stmt = stmt.where(DigitalLoan.resource_id == resource_id)
     if status == "open":
-        stmt = stmt.where(DigitalLoan.status == "open", DigitalLoan.due_at > now)
+        stmt = stmt.where(*state.active_loan_clauses(now))
     elif status == "expired":
         stmt = stmt.where(
             sa.or_(DigitalLoan.status == "expired", sa.and_(DigitalLoan.status == "open", DigitalLoan.due_at <= now))
