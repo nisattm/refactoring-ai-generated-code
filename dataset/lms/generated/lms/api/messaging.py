@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query, Request
+from fastapi import APIRouter, Query, Request
 
-from lms.auth.deps import AnyUser, Principal, StaffOnly, require_roles
-from lms.core.clock import local_now
+from lms.api.common import MemberOnly, PathId, holidays_of, is_member, now_of, own_member, provided_fields
+from lms.auth.deps import AnyUser, Principal, StaffOnly
 from lms.core.db import SessionDep
 from lms.core.errors import Forbidden, NotFound, ValidationFailed
 from lms.core.pagination import Page, PageDep, paginate, paginate_sequence
-from lms.members.models import Member
 from lms.messaging import announcements, process, threads, usage
 from lms.messaging.models import Thread
 from lms.messaging.schemas import (
@@ -37,26 +35,6 @@ from lms.messaging.schemas import (
 
 router = APIRouter(tags=["messaging"])
 
-AnnouncementId = Annotated[int, Path(ge=1)]
-ThreadId = Annotated[int, Path(ge=1)]
-
-MemberOnly = Annotated[Principal, Depends(require_roles("member"))]
-
-
-def _now(request: Request) -> datetime.datetime:
-    return local_now(request.app.state.settings.clock)
-
-
-def _is_member(principal: Principal) -> bool:
-    return principal.user.role == "member"
-
-
-def _own_member(db: SessionDep, principal: Principal) -> Member:
-    member = db.get(Member, principal.user.member_id) if principal.user.member_id is not None else None
-    if member is None:
-        raise Forbidden("The authenticated user has no member record")
-    return member
-
 
 def _announcement_not_found(announcement_id: int) -> NotFound:
     return NotFound(
@@ -72,7 +50,7 @@ def _announcement_not_found(announcement_id: int) -> NotFound:
 def create_announcement(
     body: AnnouncementCreateIn, request: Request, db: SessionDep, staff: StaffOnly
 ) -> AnnouncementOut:
-    now = _now(request)
+    now = now_of(request)
     announcement = announcements.create_announcement(db, now, staff.user, body.model_dump())
     return announcements.announcement_out(announcement, now)
 
@@ -88,9 +66,9 @@ def list_announcements(
     live: Annotated[bool | None, Query()] = None,
     scheduled: Annotated[bool | None, Query()] = None,
 ) -> FeedPage | Page[AnnouncementOut]:
-    now = _now(request)
-    if _is_member(principal):
-        member = _own_member(db, principal)
+    now = now_of(request)
+    if is_member(principal):
+        member = own_member(db, principal)
         feed = usage.live_for_member(db, now, member)
         seen = usage.read_ids(db, member.id)
         chunk = paginate_sequence(feed, page)
@@ -107,13 +85,13 @@ def list_announcements(
 
 @router.get("/announcements/{announcement_id}", response_model=AnnouncementOut, response_model_exclude_unset=True)
 def get_announcement(
-    announcement_id: AnnouncementId, request: Request, db: SessionDep, principal: AnyUser
+    announcement_id: PathId, request: Request, db: SessionDep, principal: AnyUser
 ) -> AnnouncementOut:
-    now = _now(request)
+    now = now_of(request)
     announcement = announcements.get_announcement_or_404(db, announcement_id)
-    if not _is_member(principal):
+    if not is_member(principal):
         return announcements.announcement_out(announcement, now)
-    member = _own_member(db, principal)
+    member = own_member(db, principal)
     if not announcements.member_visible(announcement, member, now):
         raise _announcement_not_found(announcement_id)
     announcements.mark_read(db, now, announcement, member)
@@ -122,15 +100,15 @@ def get_announcement(
 
 @router.patch("/announcements/{announcement_id}", response_model=AnnouncementOut, response_model_exclude_unset=True)
 def update_announcement(
-    announcement_id: AnnouncementId,
+    announcement_id: PathId,
     body: AnnouncementPatchIn,
     request: Request,
     db: SessionDep,
     staff: StaffOnly,
 ) -> AnnouncementOut:
-    now = _now(request)
+    now = now_of(request)
     announcement = announcements.get_announcement_or_404(db, announcement_id)
-    fields = {name: getattr(body, name) for name in body.model_fields_set}
+    fields = provided_fields(body)
     announcements.update_announcement(db, now, staff.user, announcement, fields)
     return announcements.announcement_out(announcement, now)
 
@@ -139,9 +117,9 @@ def update_announcement(
     "/announcements/{announcement_id}/publish", response_model=AnnouncementOut, response_model_exclude_unset=True
 )
 def publish_announcement(
-    announcement_id: AnnouncementId, request: Request, db: SessionDep, staff: StaffOnly
+    announcement_id: PathId, request: Request, db: SessionDep, staff: StaffOnly
 ) -> AnnouncementOut:
-    now = _now(request)
+    now = now_of(request)
     announcement = announcements.get_announcement_or_404(db, announcement_id)
     announcements.publish(db, now, staff.user, announcement)
     return announcements.announcement_out(announcement, now)
@@ -151,9 +129,9 @@ def publish_announcement(
     "/announcements/{announcement_id}/withdraw", response_model=AnnouncementOut, response_model_exclude_unset=True
 )
 def withdraw_announcement(
-    announcement_id: AnnouncementId, request: Request, db: SessionDep, staff: StaffOnly
+    announcement_id: PathId, request: Request, db: SessionDep, staff: StaffOnly
 ) -> AnnouncementOut:
-    now = _now(request)
+    now = now_of(request)
     announcement = announcements.get_announcement_or_404(db, announcement_id)
     announcements.withdraw(db, now, staff.user, announcement)
     return announcements.announcement_out(announcement, now)
@@ -161,18 +139,18 @@ def withdraw_announcement(
 
 @router.post("/announcements/{announcement_id}/read", response_model=ReadOut)
 def read_announcement(
-    announcement_id: AnnouncementId, request: Request, db: SessionDep, principal: MemberOnly
+    announcement_id: PathId, request: Request, db: SessionDep, principal: MemberOnly
 ) -> ReadOut:
-    now = _now(request)
+    now = now_of(request)
     announcement = announcements.get_announcement_or_404(db, announcement_id)
-    member = _own_member(db, principal)
+    member = own_member(db, principal)
     if not announcements.member_visible(announcement, member, now):
         raise _announcement_not_found(announcement_id)
     return announcements.read_out(announcement, announcements.mark_read(db, now, announcement, member))
 
 
 @router.get("/announcements/{announcement_id}/stats", response_model=StatsOut)
-def announcement_stats(announcement_id: AnnouncementId, db: SessionDep, _: StaffOnly) -> StatsOut:
+def announcement_stats(announcement_id: PathId, db: SessionDep, _: StaffOnly) -> StatsOut:
     return announcements.stats(db, announcements.get_announcement_or_404(db, announcement_id))
 
 
@@ -182,7 +160,7 @@ def announcement_stats(announcement_id: AnnouncementId, db: SessionDep, _: Staff
 def _thread_for(db: SessionDep, thread_id: int, principal: Principal, *, hide: bool = False) -> Thread:
     """LIB-AUTH-25: a member's access to another member's thread is ``403``; reading it is ``404`` (LIB-MSG-17)."""
     thread = threads.get_thread_or_404(db, thread_id)
-    if _is_member(principal) and thread.member_id != principal.user.member_id:
+    if is_member(principal) and thread.member_id != principal.user.member_id:
         if hide:
             raise NotFound(f"Thread {thread_id} does not exist", details={"resource": "thread", "id": thread_id})
         raise Forbidden("Only your own threads can be accessed")
@@ -191,10 +169,10 @@ def _thread_for(db: SessionDep, thread_id: int, principal: Principal, *, hide: b
 
 @router.post("/threads", response_model=ThreadOut, status_code=201, response_model_exclude_unset=True)
 def create_thread(body: ThreadCreateIn, request: Request, db: SessionDep, principal: MemberOnly) -> ThreadOut:
-    now = _now(request)
-    member = _own_member(db, principal)
+    now = now_of(request)
+    member = own_member(db, principal)
     thread = threads.create_thread(
-        db, now, request.app.state.settings.holidays, principal.user, member, body.model_dump()
+        db, now, holidays_of(request), principal.user, member, body.model_dump()
     )
     return threads.to_out(db, now, thread, staff=False, with_messages=True)
 
@@ -212,9 +190,9 @@ def list_threads(
     overdue: Annotated[bool | None, Query()] = None,
     member_id: Annotated[int | None, Query()] = None,
 ) -> Page[ThreadOut]:
-    now = _now(request)
-    if _is_member(principal):
-        own = _own_member(db, principal)
+    now = now_of(request)
+    if is_member(principal):
+        own = own_member(db, principal)
         stmt = threads.list_stmt(now, staff=False, member_id=own.id, status=status)
         return paginate(db, stmt, page, lambda t: threads.to_out(db, now, t, staff=False))
     assignee: int | None = None
@@ -240,58 +218,58 @@ def list_threads(
 
 
 @router.get("/threads/{thread_id}", response_model=ThreadOut, response_model_exclude_unset=True)
-def get_thread(thread_id: ThreadId, request: Request, db: SessionDep, principal: AnyUser) -> ThreadOut:
-    now = _now(request)
+def get_thread(thread_id: PathId, request: Request, db: SessionDep, principal: AnyUser) -> ThreadOut:
+    now = now_of(request)
     thread = _thread_for(db, thread_id, principal, hide=True)
-    staff = not _is_member(principal)
+    staff = not is_member(principal)
     threads.mark_read(db, now, thread, staff)
     return threads.to_out(db, now, thread, staff=staff, with_messages=True)
 
 
 @router.post("/threads/{thread_id}/messages", response_model=MessageOut, status_code=201)
 def add_message(
-    thread_id: ThreadId, body: MessageIn, request: Request, db: SessionDep, principal: AnyUser
+    thread_id: PathId, body: MessageIn, request: Request, db: SessionDep, principal: AnyUser
 ) -> MessageOut:
-    if _is_member(principal) and body.internal:
+    if is_member(principal) and body.internal:
         raise ValidationFailed.single("internal", "members cannot send internal notes")
     thread = _thread_for(db, thread_id, principal)
     message = threads.reply(
-        db, _now(request), request.app.state.settings.holidays, principal.user, thread, body.body, body.internal
+        db, now_of(request), holidays_of(request), principal.user, thread, body.body, body.internal
     )
     return message_out(message)
 
 
 @router.post("/threads/{thread_id}/assign", response_model=ThreadOut, response_model_exclude_unset=True)
 def assign_thread(
-    thread_id: ThreadId, body: AssignIn, request: Request, db: SessionDep, staff: StaffOnly
+    thread_id: PathId, body: AssignIn, request: Request, db: SessionDep, staff: StaffOnly
 ) -> ThreadOut:
-    now = _now(request)
+    now = now_of(request)
     thread = threads.get_thread_or_404(db, thread_id)
     threads.assign(db, now, staff.user, thread, body.user_id)
     return threads.to_out(db, now, thread, staff=True)
 
 
 @router.post("/threads/{thread_id}/close", response_model=ThreadOut, response_model_exclude_unset=True)
-def close_thread(thread_id: ThreadId, request: Request, db: SessionDep, principal: AnyUser) -> ThreadOut:
-    now = _now(request)
+def close_thread(thread_id: PathId, request: Request, db: SessionDep, principal: AnyUser) -> ThreadOut:
+    now = now_of(request)
     thread = _thread_for(db, thread_id, principal)
     threads.close(db, now, principal.user, thread)
-    return threads.to_out(db, now, thread, staff=not _is_member(principal))
+    return threads.to_out(db, now, thread, staff=not is_member(principal))
 
 
 @router.post("/threads/{thread_id}/reopen", response_model=ThreadOut, response_model_exclude_unset=True)
-def reopen_thread(thread_id: ThreadId, request: Request, db: SessionDep, principal: MemberOnly) -> ThreadOut:
-    now = _now(request)
+def reopen_thread(thread_id: PathId, request: Request, db: SessionDep, principal: MemberOnly) -> ThreadOut:
+    now = now_of(request)
     thread = _thread_for(db, thread_id, principal)
-    threads.reopen(db, now, request.app.state.settings.holidays, principal.user, thread)
+    threads.reopen(db, now, holidays_of(request), principal.user, thread)
     return threads.to_out(db, now, thread, staff=False)
 
 
 @router.post("/threads/{thread_id}/rate", response_model=ThreadOut, response_model_exclude_unset=True)
 def rate_thread(
-    thread_id: ThreadId, body: RateIn, request: Request, db: SessionDep, principal: MemberOnly
+    thread_id: PathId, body: RateIn, request: Request, db: SessionDep, principal: MemberOnly
 ) -> ThreadOut:
-    now = _now(request)
+    now = now_of(request)
     thread = _thread_for(db, thread_id, principal)
     threads.rate(db, now, principal.user, thread, body.rating)
     return threads.to_out(db, now, thread, staff=False)
@@ -302,4 +280,4 @@ def rate_thread(
 
 @router.post("/messaging/process", response_model=ProcessOut)
 def process_messaging(request: Request, db: SessionDep, staff: StaffOnly) -> ProcessOut:
-    return process.process(db, _now(request), staff.user)
+    return process.process(db, now_of(request), staff.user)
