@@ -35,35 +35,38 @@ def _parse_date_value(value: Any) -> datetime.date:
 DateValue = Annotated[datetime.date, BeforeValidator(_parse_date_value)]
 
 
-def _check_loan_days(value: int | None) -> int | None:
-    if value is not None and not 1 <= value <= 21:
-        raise ValueError("loan_days must be between 1 and 21")
-    return value
+class _LoanDaysCheck:
+    # Mixin of the request models with a ``loan_days`` field.
+    @field_validator("loan_days", check_fields=False)
+    @classmethod
+    def _loan_days(cls, value: int | None) -> int | None:
+        if value is not None and not 1 <= value <= 21:
+            raise ValueError("loan_days must be between 1 and 21")
+        return value
 
 
-def _check_cost(value: Decimal) -> Decimal:
-    if not Decimal("0.00") <= value <= MAX_COST:
-        raise ValueError("cost must be between 0.00 and 1000000.00")
-    return value
+class _CostCheck:
+    # Mixin of the request models with a ``cost`` field.
+    @field_validator("cost", check_fields=False)
+    @classmethod
+    def _cost(cls, value: Decimal) -> Decimal:
+        if not Decimal("0.00") <= value <= MAX_COST:
+            raise ValueError("cost must be between 0.00 and 1000000.00")
+        return value
 
 
 # --- resources -------------------------------------------------------------------------------
 
 
-class ResourceCreateIn(RequestModel):
+class ResourceCreateIn(_LoanDaysCheck, RequestModel):
     kind: ResourceKind
     title: Title
     provider: Provider
     book_id: Id | None = None
     loan_days: Id | None = None
 
-    @field_validator("loan_days")
-    @classmethod
-    def _loan_days(cls, value: int | None) -> int | None:
-        return _check_loan_days(value)
 
-
-class ResourcePatchIn(RequestModel):
+class ResourcePatchIn(_LoanDaysCheck, RequestModel):
     """Any subset of the fields; ``kind`` cannot be changed (unknown field, 422)."""
 
     title: Title = None  # type: ignore[assignment]
@@ -71,11 +74,6 @@ class ResourcePatchIn(RequestModel):
     book_id: Id | None = None
     loan_days: Id | None = None
     is_active: StrictBool = None  # type: ignore[assignment]
-
-    @field_validator("loan_days")
-    @classmethod
-    def _loan_days(cls, value: int | None) -> int | None:
-        return _check_loan_days(value)
 
 
 class ResourceOut(BaseModel):
@@ -125,7 +123,7 @@ class CalendarOut(BaseModel):
 # --- licenses --------------------------------------------------------------------------------
 
 
-class LicenseCreateIn(RequestModel):
+class LicenseCreateIn(_CostCheck, RequestModel):
     model: LicenseModel
     copies: Id
     starts_on: DateValue
@@ -133,32 +131,17 @@ class LicenseCreateIn(RequestModel):
     cost: Money
     order_id: Id | None = None
 
-    @field_validator("cost")
-    @classmethod
-    def _cost(cls, value: Decimal) -> Decimal:
-        return _check_cost(value)
 
-
-class LicensePatchIn(RequestModel):
+class LicensePatchIn(_CostCheck, RequestModel):
     copies: Id = None  # type: ignore[assignment]
     cost: Money = None  # type: ignore[assignment]
     ends_on: DateValue | None = None
 
-    @field_validator("cost")
-    @classmethod
-    def _cost(cls, value: Decimal) -> Decimal:
-        return _check_cost(value)
 
-
-class LicenseRenewIn(RequestModel):
+class LicenseRenewIn(_CostCheck, RequestModel):
     ends_on: DateValue
     cost: Money
     order_id: Id | None = None
-
-    @field_validator("cost")
-    @classmethod
-    def _cost(cls, value: Decimal) -> Decimal:
-        return _check_cost(value)
 
 
 class LicenseOut(BaseModel):
@@ -178,6 +161,10 @@ class ExpiringLicenseOut(LicenseOut):
     resource_title: str
 
 
+def _iso(value: datetime.date | None) -> str | None:
+    return value.isoformat() if value is not None else None
+
+
 def _license_fields(lic: DigitalLicense, today: datetime.date) -> dict[str, Any]:
     return {
         "id": lic.id,
@@ -185,10 +172,10 @@ def _license_fields(lic: DigitalLicense, today: datetime.date) -> dict[str, Any]
         "model": lic.model,
         "copies": lic.copies,
         "starts_on": lic.starts_on.isoformat(),
-        "ends_on": lic.ends_on.isoformat() if lic.ends_on is not None else None,
+        "ends_on": _iso(lic.ends_on),
         "cost": format_amount(lic.cost),
         "order_id": lic.order_id,
-        "cancelled_on": lic.cancelled_on.isoformat() if lic.cancelled_on is not None else None,
+        "cancelled_on": _iso(lic.cancelled_on),
         "status": lic.status_on(today),
     }
 

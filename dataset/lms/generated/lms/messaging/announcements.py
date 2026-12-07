@@ -9,27 +9,31 @@ from typing import Any
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import changes, record
+from lms.audit.service import changes
 from lms.auth.models import User
 from lms.branches.models import Branch
-from lms.core.errors import Conflict, NotFound, ValidationFailed
+from lms.core.errors import Conflict, ValidationFailed
+from lms.core.timeutil import format_datetime
 from lms.members.models import Member
 from lms.messaging import usage
-from lms.messaging.models import Announcement, ReadMark
+from lms.messaging.common import audit, get_or_404
+from lms.messaging.models import (
+    DRAFT,
+    IMPORTANT,
+    PUBLISHED,
+    WITHDRAWN,
+    Announcement,
+    ReadMark,
+    live_condition,
+    scheduled_condition,
+)
 from lms.messaging.rules import MAX_ANNOUNCEMENT_DAYS, PIN_LIMIT
-from lms.messaging.schemas import AnnouncementOut, ReadOut, StatsOut, announcement_out
+from lms.messaging.schemas import AnnouncementOut, ReadOut, StatsOut, announcement_out, optional_datetime
 from lms.notifications.service import notify_announcement
-from lms.core.timeutil import format_datetime
 
 
 def get_announcement_or_404(db: Session, announcement_id: int) -> Announcement:
-    announcement = db.get(Announcement, announcement_id)
-    if announcement is None:
-        raise NotFound(
-            f"Announcement {announcement_id} does not exist",
-            details={"resource": "announcement", "id": announcement_id},
-        )
-    return announcement
+    return get_or_404(db, Announcement, announcement_id, "Announcement", "announcement")
 
 
 def _status_error(announcement: Announcement) -> Conflict:
@@ -50,7 +54,9 @@ def check_expiry(publish_at: datetime.datetime, expires_at: datetime.datetime | 
     if expires_at <= publish_at:
         raise ValidationFailed.single("expires_at", "expires_at must be after publish_at")
     if expires_at - publish_at > datetime.timedelta(days=MAX_ANNOUNCEMENT_DAYS):
-        raise ValidationFailed.single("expires_at", "expires_at must be at most 90 days after publish_at")
+        raise ValidationFailed.single(
+            "expires_at", f"expires_at must be at most {MAX_ANNOUNCEMENT_DAYS} days after publish_at"
+        )
 
 
 def check_branch(db: Session, branch_id: int | None) -> None:
@@ -78,34 +84,32 @@ def create_announcement(db: Session, now: datetime.datetime, actor: User, data: 
     publish_at = data["publish_at"] if data["publish_at"] is not None else now
     check_expiry(publish_at, data["expires_at"])
     check_branch(db, data["branch_id"])
-    announcement = Announcement(**{**data, "publish_at": publish_at}, status="draft", created_at=now)
+    announcement = Announcement(**{**data, "publish_at": publish_at}, status=DRAFT, created_at=now)
     db.add(announcement)
     db.flush()
-    record(
+    audit(
         db,
-        at=now,
-        event="announcement_created",
-        actor_user_id=actor.id,
-        entity_type="announcement",
-        entity_id=announcement.id,
-        details={
+        now,
+        actor.id,
+        "announcement_created",
+        "announcement",
+        announcement.id,
+        {
             "title": announcement.title,
             "branch_id": announcement.branch_id,
             "audience": list(announcement.audience),
             "priority": announcement.priority,
             "pinned": announcement.pinned,
             "publish_at": format_datetime(announcement.publish_at),
-            "expires_at": _iso(announcement.expires_at),
+            "expires_at": optional_datetime(announcement.expires_at),
         },
     )
     return announcement
 
 
-def update_announcement(
-    db: Session, now: datetime.datetime, actor: User, announcement: Announcement, fields: dict[str, Any]
-) -> Announcement:
-    """LIB-MSG-02."""
-    if announcement.status == "withdrawn":
+def _check_update(db: Session, now: datetime.datetime, announcement: Announcement, fields: dict[str, Any]) -> None:
+    """The checks of LIB-MSG-02, in order: status, expiry, branch, live ``publish_at``."""
+    if announcement.status == WITHDRAWN:
         raise _status_error(announcement)
     publish_at = fields.get("publish_at", announcement.publish_at)
     check_expiry(publish_at, fields.get("expires_at", announcement.expires_at))
@@ -118,21 +122,28 @@ def update_announcement(
             details={"publish_at": format_datetime(announcement.publish_at)},
         )
 
+
+def update_announcement(
+    db: Session, now: datetime.datetime, actor: User, announcement: Announcement, fields: dict[str, Any]
+) -> Announcement:
+    """LIB-MSG-02."""
+    _check_update(db, now, announcement, fields)
+
     old = {name: getattr(announcement, name) for name in fields}
     diff = changes(old, fields)
     for name, value in fields.items():
         setattr(announcement, name, value)
-    if announcement.status == "published" and ("title" in diff or "body" in diff):
+    if announcement.status == PUBLISHED and ("title" in diff or "body" in diff):
         db.execute(sa.delete(ReadMark).where(ReadMark.announcement_id == announcement.id))
     if diff:
-        record(
+        audit(
             db,
-            at=now,
-            event="announcement_updated",
-            actor_user_id=actor.id,
-            entity_type="announcement",
-            entity_id=announcement.id,
-            details={name: {"old": _iso(c["old"]), "new": _iso(c["new"])} for name, c in diff.items()},
+            now,
+            actor.id,
+            "announcement_updated",
+            "announcement",
+            announcement.id,
+            {name: {"old": _iso(c["old"]), "new": _iso(c["new"])} for name, c in diff.items()},
         )
     return announcement
 
@@ -146,9 +157,41 @@ def notify_audience(db: Session, now: datetime.datetime, announcement: Announcem
         notify_announcement(db, now, member.id, announcement.title, announcement_id=announcement.id)
 
 
+def _pinned_count(db: Session, announcement: Announcement, now: datetime.datetime) -> int:
+    """The other pinned announcements that are published, not expired and in the same branch scope."""
+    if announcement.branch_id is None:
+        same_branch = Announcement.branch_id.is_(None)
+    else:
+        same_branch = Announcement.branch_id == announcement.branch_id
+    count = db.scalar(
+        sa.select(sa.func.count())
+        .select_from(Announcement)
+        .where(
+            Announcement.id != announcement.id,
+            Announcement.status == PUBLISHED,
+            Announcement.pinned.is_(True),
+            sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
+            same_branch,
+        )
+    )
+    return count or 0
+
+
+def _check_pin_limit(db: Session, announcement: Announcement, now: datetime.datetime) -> None:
+    """LIB-MSG-04: a pinned announcement needs a free pin slot in its branch scope."""
+    if not announcement.pinned:
+        return
+    if _pinned_count(db, announcement, now) >= PIN_LIMIT:
+        raise Conflict(
+            "Too many pinned announcements",
+            code="PIN_LIMIT_REACHED",
+            details={"limit": PIN_LIMIT},
+        )
+
+
 def publish(db: Session, now: datetime.datetime, actor: User, announcement: Announcement) -> Announcement:
     """LIB-MSG-03 and LIB-MSG-04."""
-    if announcement.status != "draft":
+    if announcement.status != DRAFT:
         raise _status_error(announcement)
     if announcement.expires_at is not None and announcement.expires_at <= now:
         raise Conflict(
@@ -156,59 +199,32 @@ def publish(db: Session, now: datetime.datetime, actor: User, announcement: Anno
             code="ANNOUNCEMENT_EXPIRED",
             details={"expires_at": format_datetime(announcement.expires_at)},
         )
-    if announcement.pinned:
-        pinned = db.scalar(
-            sa.select(sa.func.count())
-            .select_from(Announcement)
-            .where(
-                Announcement.id != announcement.id,
-                Announcement.status == "published",
-                Announcement.pinned.is_(True),
-                sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
-                Announcement.branch_id.is_(None)
-                if announcement.branch_id is None
-                else Announcement.branch_id == announcement.branch_id,
-            )
-        )
-        if (pinned or 0) >= PIN_LIMIT:
-            raise Conflict(
-                "Too many pinned announcements",
-                code="PIN_LIMIT_REACHED",
-                details={"limit": PIN_LIMIT},
-            )
-    announcement.status = "published"
+    _check_pin_limit(db, announcement, now)
+    announcement.status = PUBLISHED
     released = announcement.publish_at <= now
     if released:
         announcement.published_at = now
-    record(
+    audit(
         db,
-        at=now,
-        event="announcement_published",
-        actor_user_id=actor.id,
-        entity_type="announcement",
-        entity_id=announcement.id,
-        details={"publish_at": format_datetime(announcement.publish_at), "scheduled": not released},
+        now,
+        actor.id,
+        "announcement_published",
+        "announcement",
+        announcement.id,
+        {"publish_at": format_datetime(announcement.publish_at), "scheduled": not released},
     )
-    if released and announcement.priority == "important":
+    if released and announcement.priority == IMPORTANT:
         notify_audience(db, now, announcement)
     return announcement
 
 
 def withdraw(db: Session, now: datetime.datetime, actor: User, announcement: Announcement) -> Announcement:
     """LIB-MSG-05."""
-    if announcement.status != "published":
+    if announcement.status != PUBLISHED:
         raise _status_error(announcement)
-    announcement.status = "withdrawn"
+    announcement.status = WITHDRAWN
     announcement.withdrawn_at = now
-    record(
-        db,
-        at=now,
-        event="announcement_withdrawn",
-        actor_user_id=actor.id,
-        entity_type="announcement",
-        entity_id=announcement.id,
-        details={},
-    )
+    audit(db, now, actor.id, "announcement_withdrawn", "announcement", announcement.id, {})
     return announcement
 
 
@@ -217,7 +233,7 @@ def release_due(db: Session, now: datetime.datetime) -> int:
     due = db.scalars(
         sa.select(Announcement)
         .where(
-            Announcement.status == "published",
+            Announcement.status == PUBLISHED,
             Announcement.publish_at <= now,
             Announcement.published_at.is_(None),
         )
@@ -226,7 +242,7 @@ def release_due(db: Session, now: datetime.datetime) -> int:
     for announcement in due:
         announcement.published_at = now
         expired = announcement.expires_at is not None and announcement.expires_at <= now
-        if announcement.priority == "important" and not expired:
+        if announcement.priority == IMPORTANT and not expired:
             notify_audience(db, now, announcement)
     db.flush()
     return len(due)
@@ -244,22 +260,18 @@ def list_stmt(
     scheduled: bool | None,
 ) -> sa.Select[tuple[Announcement]]:
     """LIB-MSG-10."""
-    stmt = sa.select(Announcement).order_by(Announcement.id.desc())
+    conditions: list[Any] = []
     if status is not None:
-        stmt = stmt.where(Announcement.status == status)
+        conditions.append(Announcement.status == status)
     if branch_id is not None:
-        stmt = stmt.where(Announcement.branch_id == branch_id)
-    is_live = sa.and_(
-        Announcement.status == "published",
-        Announcement.publish_at <= now,
-        sa.or_(Announcement.expires_at.is_(None), Announcement.expires_at > now),
-    )
+        conditions.append(Announcement.branch_id == branch_id)
     if live is not None:
-        stmt = stmt.where(is_live if live else sa.not_(is_live))
+        is_live = live_condition(now)
+        conditions.append(is_live if live else sa.not_(is_live))
     if scheduled is not None:
-        is_scheduled = sa.and_(Announcement.status == "published", Announcement.publish_at > now)
-        stmt = stmt.where(is_scheduled if scheduled else sa.not_(is_scheduled))
-    return stmt
+        is_scheduled = scheduled_condition(now)
+        conditions.append(is_scheduled if scheduled else sa.not_(is_scheduled))
+    return sa.select(Announcement).where(*conditions).order_by(Announcement.id.desc())
 
 
 def member_visible(announcement: Announcement, member: Member, now: datetime.datetime) -> bool:
@@ -288,13 +300,21 @@ def read_out(announcement: Announcement, read_at: datetime.datetime) -> ReadOut:
     return ReadOut(announcement_id=announcement.id, read_at=format_datetime(read_at))
 
 
+def _read_rate(reads: int, audience_size: int) -> str:
+    """The percentage of the audience that has read, to one decimal (half up); ``0.0`` without audience."""
+    if not audience_size:
+        return "0.0"
+    rate = (Decimal(reads) * 100 / Decimal(audience_size)).quantize(Decimal("0.1"), ROUND_HALF_UP)
+    return format(rate, "f")
+
+
 def stats(db: Session, announcement: Announcement) -> StatsOut:
     """LIB-MSG-12."""
     audience_size = len(usage.audience_members(db, announcement))
-    reads = db.scalar(
-        sa.select(sa.func.count()).select_from(ReadMark).where(ReadMark.announcement_id == announcement.id)
-    ) or 0
-    rate = "0.0"
-    if audience_size:
-        rate = format((Decimal(reads) * 100 / Decimal(audience_size)).quantize(Decimal("0.1"), ROUND_HALF_UP), "f")
-    return StatsOut(audience_size=audience_size, reads=reads, read_rate=rate)
+    reads = (
+        db.scalar(
+            sa.select(sa.func.count()).select_from(ReadMark).where(ReadMark.announcement_id == announcement.id)
+        )
+        or 0
+    )
+    return StatsOut(audience_size=audience_size, reads=reads, read_rate=_read_rate(reads, audience_size))

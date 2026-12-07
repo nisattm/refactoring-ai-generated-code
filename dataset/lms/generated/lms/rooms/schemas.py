@@ -19,9 +19,8 @@ from pydantic import (
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime, parse_date
 from lms.rooms.models import Room, RoomBan, RoomBooking
+from lms.rooms.rules import minutes_of
 
-RoomKind = Literal["individual", "group"]
-BookingStatus = Literal["booked", "checked_in", "completed", "cancelled", "no_show"]
 FEATURES = ("whiteboard", "projector", "power_outlets", "accessible")
 
 _TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
@@ -52,15 +51,6 @@ def format_time(value: datetime.time) -> str:
     return value.strftime("%H:%M")
 
 
-HHMM = Annotated[datetime.time, BeforeValidator(parse_time)]
-DateValue = Annotated[datetime.date, BeforeValidator(parse_date_value)]
-Id = StrictInt
-
-
-def minutes_of(value: datetime.time) -> int:
-    return value.hour * 60 + value.minute
-
-
 def normalize_features(values: list[str]) -> list[str]:
     unknown = [v for v in values if v not in FEATURES]
     if unknown:
@@ -70,16 +60,29 @@ def normalize_features(values: list[str]) -> list[str]:
     return [f for f in FEATURES if f in values]
 
 
-def room_hours_problems(
-    opens_at: datetime.time, closes_at: datetime.time
-) -> list[dict[str, str]]:
+def _format_optional(value: datetime.datetime | None) -> str | None:
+    return format_datetime(value) if value is not None else None
+
+
+def _problem(field: str, text: str) -> dict[str, str]:
+    return {"field": field, "problem": text}
+
+
+RoomKind = Literal["individual", "group"]
+BookingStatus = Literal["booked", "checked_in", "completed", "cancelled", "no_show"]
+HHMM = Annotated[datetime.time, BeforeValidator(parse_time)]
+DateValue = Annotated[datetime.date, BeforeValidator(parse_date_value)]
+Id = StrictInt
+
+
+def room_hours_problems(opens_at: datetime.time, closes_at: datetime.time) -> list[dict[str, str]]:
     problems: list[dict[str, str]] = []
     if opens_at < datetime.time(7, 0):
-        problems.append({"field": "opens_at", "problem": "opens_at must not be before 07:00"})
+        problems.append(_problem("opens_at", "opens_at must not be before 07:00"))
     if closes_at > datetime.time(23, 0):
-        problems.append({"field": "closes_at", "problem": "closes_at must not be after 23:00"})
+        problems.append(_problem("closes_at", "closes_at must not be after 23:00"))
     if opens_at >= closes_at:
-        problems.append({"field": "closes_at", "problem": "closes_at must be after opens_at"})
+        problems.append(_problem("closes_at", "closes_at must be after opens_at"))
     return problems
 
 
@@ -87,16 +90,14 @@ def room_capacity_problems(kind: str, capacity: int, min_participants: int) -> l
     problems: list[dict[str, str]] = []
     if kind == "individual":
         if capacity != 1:
-            problems.append({"field": "capacity", "problem": "capacity must be 1 for an individual room"})
+            problems.append(_problem("capacity", "capacity must be 1 for an individual room"))
         if min_participants != 1:
-            problems.append({"field": "min_participants", "problem": "min_participants must be 1 for an individual room"})
+            problems.append(_problem("min_participants", "min_participants must be 1 for an individual room"))
     else:
         if not 3 <= capacity <= 12:
-            problems.append({"field": "capacity", "problem": "capacity must be 3-12 for a group room"})
+            problems.append(_problem("capacity", "capacity must be 3-12 for a group room"))
         if not 2 <= min_participants <= capacity:
-            problems.append(
-                {"field": "min_participants", "problem": "min_participants must be between 2 and capacity"}
-            )
+            problems.append(_problem("min_participants", "min_participants must be between 2 and capacity"))
     return problems
 
 
@@ -192,7 +193,7 @@ class AvailabilityOut(BaseModel):
 Purpose = Annotated[str, Field(max_length=200)]
 
 
-def _check_participants(value: list[int]) -> list[int]:
+def _check_participant_ids(value: list[int]) -> list[int]:
     if len(set(value)) != len(value):
         raise ValueError("participant_ids must not contain duplicates")
     if len(value) > 11:
@@ -224,7 +225,7 @@ class RoomBookingCreateIn(RequestModel):
     @field_validator("participant_ids")
     @classmethod
     def _participants(cls, value: list[int]) -> list[int]:
-        return _check_participants(value)
+        return _check_participant_ids(value)
 
 
 class RoomBookingPatchIn(RequestModel):
@@ -234,7 +235,7 @@ class RoomBookingPatchIn(RequestModel):
     @field_validator("participant_ids")
     @classmethod
     def _participants(cls, value: list[int]) -> list[int]:
-        return _check_participants(value)
+        return _check_participant_ids(value)
 
 
 class RoomBookingOut(BaseModel):
@@ -271,8 +272,8 @@ def booking_out(booking: RoomBooking, room: Room) -> RoomBookingOut:
         purpose=booking.purpose,
         created_at=format_datetime(booking.created_at),
         created_by=booking.created_by,
-        checked_in_at=format_datetime(booking.checked_in_at) if booking.checked_in_at is not None else None,
-        closed_at=format_datetime(booking.closed_at) if booking.closed_at is not None else None,
+        checked_in_at=_format_optional(booking.checked_in_at),
+        closed_at=_format_optional(booking.closed_at),
         cancel_reason=booking.cancel_reason,
         late_cancellation=booking.late_cancellation,
         room_code=room.code,
@@ -321,7 +322,7 @@ def ban_out(ban: RoomBan, today: datetime.date) -> RoomBanOut:
         note=ban.note,
         created_at=format_datetime(ban.created_at),
         created_by=ban.created_by,
-        lifted_at=format_datetime(ban.lifted_at) if ban.lifted_at is not None else None,
+        lifted_at=_format_optional(ban.lifted_at),
         lifted_by=ban.lifted_by,
         in_force=ban.in_force_on(today),
     )

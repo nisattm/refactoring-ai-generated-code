@@ -23,3 +23,6 @@ MAX_FEATURED = 30
 MAX_REWARD = Decimal("50.00")
 
 REWARD_REASON = "Reading program reward"
+
+NOTIFIED_LEVELS = ("silver", "gold")
+LEVEL_MULTIPLIERS = (("gold", 3), ("silver", 2), ("bronze", 1))
