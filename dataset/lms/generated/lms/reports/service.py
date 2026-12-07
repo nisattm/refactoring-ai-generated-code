@@ -151,75 +151,107 @@ def _sum(values: Iterable[Decimal]) -> Decimal:
     return sum(values, ZERO)
 
 
-def monthly_summary(db: Session, year: int, month: int, branch_id: int | None) -> MonthlySummaryOut:
-    first, last = month_range(year, month)
-    start, end = _bounds(first, last)
+class _Month:
+    """Filters for one calendar month: local dates ``[first, last]`` and local date-times ``[start, end)``."""
 
-    def in_month(column: sa.ColumnElement[Any]) -> sa.ColumnElement[bool]:
-        return sa.and_(column >= first, column <= last)
+    def __init__(self, year: int, month: int) -> None:
+        self.first, self.last = month_range(year, month)
+        self.start, self.end = _bounds(self.first, self.last)
 
-    def at_in_month(column: sa.ColumnElement[Any]) -> sa.ColumnElement[bool]:
-        return sa.and_(column >= start, column < end)
+    def date_in(self, column: sa.ColumnElement[Any]) -> sa.ColumnElement[bool]:
+        return sa.and_(column >= self.first, column <= self.last)
 
-    # Members
-    members = sa.select(Member.id).where(in_month(Member.membership_start))
-    if branch_id is not None:
-        members = members.where(Member.home_branch_id == branch_id)
+    def at_in(self, column: sa.ColumnElement[Any]) -> sa.ColumnElement[bool]:
+        return sa.and_(column >= self.start, column < self.end)
 
-    # Loans
-    created = sa.select(Loan.id).where(in_month(Loan.loan_date))
-    returned = sa.select(Loan.id).where(Loan.status == "returned", in_month(Loan.returned_on))
-    lost = (
+
+def _where_branch(
+    stmt: sa.Select[Any], column: sa.ColumnElement[Any], branch_id: int | None
+) -> sa.Select[Any]:
+    return stmt if branch_id is None else stmt.where(column == branch_id)
+
+
+def _new_members_stmt(month: _Month, branch_id: int | None) -> sa.Select[Any]:
+    stmt = sa.select(Member.id).where(month.date_in(Member.membership_start))
+    return _where_branch(stmt, Member.home_branch_id, branch_id)
+
+
+def _loans_created_stmt(month: _Month, branch_id: int | None) -> sa.Select[Any]:
+    stmt = sa.select(Loan.id).where(month.date_in(Loan.loan_date))
+    return _where_branch(stmt, Loan.branch_id, branch_id)
+
+
+def _loans_returned_stmt(month: _Month, branch_id: int | None) -> sa.Select[Any]:
+    stmt = sa.select(Loan.id).where(Loan.status == "returned", month.date_in(Loan.returned_on))
+    return _where_branch(stmt, Loan.return_branch_id, branch_id)
+
+
+def _loans_lost_stmt(month: _Month, branch_id: int | None) -> sa.Select[Any]:
+    stmt = (
         sa.select(Loan.id)
         .join(AuditEntry, sa.and_(AuditEntry.entity_type == "loan", AuditEntry.entity_id == Loan.id))
-        .where(Loan.status == "lost", AuditEntry.event == "loan_lost", at_in_month(AuditEntry.at))
+        .where(Loan.status == "lost", AuditEntry.event == "loan_lost", month.at_in(AuditEntry.at))
     )
-    if branch_id is not None:
-        created = created.where(Loan.branch_id == branch_id)
-        returned = returned.where(Loan.return_branch_id == branch_id)
-        lost = lost.where(Loan.branch_id == branch_id)
+    return _where_branch(stmt, Loan.branch_id, branch_id)
 
-    # Reservations
-    res_created = sa.select(Reservation.id).where(at_in_month(Reservation.created_at))
-    res_fulfilled = sa.select(Reservation.id).where(
-        Reservation.status == "fulfilled", at_in_month(Reservation.closed_at)
-    )
-    res_expired = sa.select(Reservation.id).where(Reservation.status == "expired", at_in_month(Reservation.closed_at))
-    if branch_id is not None:
-        res_created = res_created.where(Reservation.pickup_branch_id == branch_id)
-        res_fulfilled = res_fulfilled.where(Reservation.pickup_branch_id == branch_id)
-        res_expired = res_expired.where(Reservation.pickup_branch_id == branch_id)
 
-    # Amounts. With a branch, the branch of the related loan counts and fees without a loan are excluded.
-    fees = sa.select(Fee.amount).where(in_month(Fee.created_on))
-    waived = sa.select(Fee.amount, Fee.paid_amount).where(Fee.status == "waived", at_in_month(Fee.waived_at))
+def _reservations_created_stmt(month: _Month, branch_id: int | None) -> sa.Select[Any]:
+    stmt = sa.select(Reservation.id).where(month.at_in(Reservation.created_at))
+    return _where_branch(stmt, Reservation.pickup_branch_id, branch_id)
+
+
+def _reservations_closed_stmt(month: _Month, status: str, branch_id: int | None) -> sa.Select[Any]:
+    stmt = sa.select(Reservation.id).where(Reservation.status == status, month.at_in(Reservation.closed_at))
+    return _where_branch(stmt, Reservation.pickup_branch_id, branch_id)
+
+
+# Amounts. With a branch, the branch of the related loan counts and fees without a loan are excluded.
+
+
+def _fees_created_stmt(month: _Month, branch_id: int | None) -> sa.Select[Any]:
+    stmt = sa.select(Fee.amount).where(month.date_in(Fee.created_on))
+    if branch_id is not None:
+        stmt = stmt.join(Loan, Loan.id == Fee.loan_id).where(Loan.branch_id == branch_id)
+    return stmt
+
+
+def _fees_waived_stmt(month: _Month, branch_id: int | None) -> sa.Select[Any]:
+    stmt = sa.select(Fee.amount, Fee.paid_amount).where(Fee.status == "waived", month.at_in(Fee.waived_at))
+    if branch_id is not None:
+        stmt = stmt.join(Loan, Loan.id == Fee.loan_id).where(Loan.branch_id == branch_id)
+    return stmt
+
+
+def _payments_stmt(month: _Month, branch_id: int | None) -> sa.Select[Any]:
     if branch_id is None:
-        payments = sa.select(Payment.amount).where(at_in_month(Payment.paid_at))
-    else:
-        fees = fees.join(Loan, Loan.id == Fee.loan_id).where(Loan.branch_id == branch_id)
-        waived = waived.join(Loan, Loan.id == Fee.loan_id).where(Loan.branch_id == branch_id)
-        payments = (
-            sa.select(PaymentAllocation.amount)
-            .join(Payment, Payment.id == PaymentAllocation.payment_id)
-            .join(Fee, Fee.id == PaymentAllocation.fee_id)
-            .join(Loan, Loan.id == Fee.loan_id)
-            .where(Loan.branch_id == branch_id, at_in_month(Payment.paid_at))
-        )
+        return sa.select(Payment.amount).where(month.at_in(Payment.paid_at))
+    return (
+        sa.select(PaymentAllocation.amount)
+        .join(Payment, Payment.id == PaymentAllocation.payment_id)
+        .join(Fee, Fee.id == PaymentAllocation.fee_id)
+        .join(Loan, Loan.id == Fee.loan_id)
+        .where(Loan.branch_id == branch_id, month.at_in(Payment.paid_at))
+    )
 
+
+def monthly_summary(db: Session, year: int, month: int, branch_id: int | None) -> MonthlySummaryOut:
+    period = _Month(year, month)
     return MonthlySummaryOut(
         year=year,
         month=month,
         branch_id=branch_id,
-        new_members=_count(db, members),
-        loans_created=_count(db, created),
-        loans_returned=_count(db, returned),
-        loans_lost=_count(db, lost),
-        reservations_created=_count(db, res_created),
-        reservations_fulfilled=_count(db, res_fulfilled),
-        reservations_expired=_count(db, res_expired),
-        fees_created=format_amount(_sum(db.scalars(fees))),
-        payments_received=format_amount(_sum(db.scalars(payments))),
-        fees_waived=format_amount(_sum(amount - paid for amount, paid in db.execute(waived))),
+        new_members=_count(db, _new_members_stmt(period, branch_id)),
+        loans_created=_count(db, _loans_created_stmt(period, branch_id)),
+        loans_returned=_count(db, _loans_returned_stmt(period, branch_id)),
+        loans_lost=_count(db, _loans_lost_stmt(period, branch_id)),
+        reservations_created=_count(db, _reservations_created_stmt(period, branch_id)),
+        reservations_fulfilled=_count(db, _reservations_closed_stmt(period, "fulfilled", branch_id)),
+        reservations_expired=_count(db, _reservations_closed_stmt(period, "expired", branch_id)),
+        fees_created=format_amount(_sum(db.scalars(_fees_created_stmt(period, branch_id)))),
+        payments_received=format_amount(_sum(db.scalars(_payments_stmt(period, branch_id)))),
+        fees_waived=format_amount(
+            _sum(amount - paid for amount, paid in db.execute(_fees_waived_stmt(period, branch_id)))
+        ),
     )
 
 
