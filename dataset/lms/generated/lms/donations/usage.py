@@ -24,12 +24,19 @@ PENDING_RECEIVE_STATUSES = ("accepted", "partially_received")
 # --- values and levels ----------------------------------------------------------------------
 
 
+def received_in_year(year: int) -> sa.ColumnElement[bool]:
+    """Condition: the receiving took place in ``year``."""
+    return sa.and_(
+        Receiving.received_on >= datetime.date(year, 1, 1), Receiving.received_on <= datetime.date(year, 12, 31)
+    )
+
+
 def year_values(db: Session, year: int, donor_ids: list[int] | None = None) -> dict[int, Decimal]:
     """LIB-DON-30: the value per donor of the receivings with ``received_on`` in ``year``."""
     stmt = (
         sa.select(Donation.donor_id, Receiving.value)
         .join(Donation, Donation.id == Receiving.donation_id)
-        .where(Receiving.received_on >= datetime.date(year, 1, 1), Receiving.received_on <= datetime.date(year, 12, 31))
+        .where(received_in_year(year))
     )
     if donor_ids is not None:
         stmt = stmt.where(Donation.donor_id.in_(donor_ids))
