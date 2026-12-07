@@ -80,11 +80,16 @@ def check_branch(db: Session, branch_id: int | None) -> Branch | None:
     return branch
 
 
-def check_name_free(db: Session, name: str, *, except_id: int | None = None) -> None:
+def _name_taken(db: Session, name: str, *, except_id: int | None = None) -> bool:
+    """Whether a program that is not ``cancelled`` has this name (LIB-COM-30)."""
     stmt = sa.select(Program.id).where(Program.name_key == normalize(name), Program.status != "cancelled")
     if except_id is not None:
         stmt = stmt.where(Program.id != except_id)
-    if db.scalar(stmt.limit(1)) is not None:
+    return db.scalar(stmt.limit(1)) is not None
+
+
+def check_name_free(db: Session, name: str, *, except_id: int | None = None) -> None:
+    if _name_taken(db, name, except_id=except_id):
         raise Conflict("A program with this name exists", code="CONFLICT", details={"field": "name"})
 
 
@@ -174,15 +179,16 @@ def update_program(
     return program
 
 
-def _jsonable(change: dict[str, Any]) -> dict[str, Any]:
-    def convert(value: Any) -> Any:
-        if isinstance(value, datetime.date):
-            return value.isoformat()
-        if hasattr(value, "quantize"):
-            return format_amount(value)
-        return value
+def _json_value(value: Any) -> Any:
+    if isinstance(value, datetime.date):
+        return value.isoformat()
+    if hasattr(value, "quantize"):
+        return format_amount(value)
+    return value
 
-    return {"old": convert(change["old"]), "new": convert(change["new"])}
+
+def _jsonable(change: dict[str, Any]) -> dict[str, Any]:
+    return {"old": _json_value(change["old"]), "new": _json_value(change["new"])}
 
 
 # --- publish and cancel -------------------------------------------------------------------------
@@ -292,9 +298,7 @@ def set_books(
 def _copy_name(db: Session, name: str) -> str:
     candidate = f"{name} (copy)"
     n = 1
-    while db.scalar(
-        sa.select(Program.id).where(Program.name_key == normalize(candidate), Program.status != "cancelled").limit(1)
-    ):
+    while _name_taken(db, candidate):
         n += 1
         candidate = f"{name} (copy {n})"
     return candidate
