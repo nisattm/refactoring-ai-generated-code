@@ -13,7 +13,30 @@ from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
 
 LEVELS = ("none", "bronze", "silver", "gold")
-BOOK_SOURCES = ("loan", "manual")
+
+PROGRAM_DRAFT = "draft"
+PROGRAM_PUBLISHED = "published"
+PROGRAM_CLOSED = "closed"
+PROGRAM_CANCELLED = "cancelled"
+
+PARTICIPATION_ACTIVE = "active"
+PARTICIPATION_LEFT = "left"
+PARTICIPATION_COMPLETED = "completed"
+
+SOURCE_LOAN = "loan"
+SOURCE_MANUAL = "manual"
+SOURCE_EVENT = "event"
+SOURCE_BONUS = "bonus"
+
+LEAVE_MEMBER_REQUEST = "member_request"
+LEAVE_PROGRAM_CANCELLED = "program_cancelled"
+LEAVE_MEMBER_DEACTIVATED = "member_deactivated"
+
+BOOK_SOURCES = (SOURCE_LOAN, SOURCE_MANUAL)
+COUNTED_STATUSES = (PARTICIPATION_ACTIVE, PARTICIPATION_COMPLETED)
+OPEN_PROGRAM_STATUSES = (PROGRAM_DRAFT, PROGRAM_PUBLISHED)
+MEMBER_VISIBLE_STATUSES = (PROGRAM_PUBLISHED, PROGRAM_CLOSED)
+LOCKED_PROGRAM_STATUSES = (PROGRAM_CLOSED, PROGRAM_CANCELLED)
 
 
 class Program(Base):
@@ -32,14 +55,14 @@ class Program(Base):
     goal_books: Mapped[int]
     max_participants: Mapped[int | None] = mapped_column(default=None)
     reward_waiver: Mapped[Decimal] = mapped_column(MoneyType, default=Decimal("0.00"))
-    status: Mapped[str] = mapped_column(sa.String(10), default="draft", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=PROGRAM_DRAFT, index=True)
     published_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
     closed_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
     created_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
 
     def is_running(self, day: datetime.date) -> bool:
         """34.1: ``published`` and ``starts_on`` <= day <= ``ends_on``."""
-        return self.status == "published" and self.starts_on <= day <= self.ends_on
+        return self.status == PROGRAM_PUBLISHED and self.starts_on <= day <= self.ends_on
 
 
 class ProgramBook(Base):
@@ -58,7 +81,7 @@ class Participation(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     program_id: Mapped[int] = mapped_column(sa.ForeignKey("programs.id"), index=True)
     member_id: Mapped[int] = mapped_column(sa.ForeignKey("members.id"), index=True)
-    status: Mapped[str] = mapped_column(sa.String(10), default="active", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=PARTICIPATION_ACTIVE, index=True)
     joined_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
     left_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
     leave_reason: Mapped[str | None] = mapped_column(sa.String(20), default=None)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -59,23 +60,40 @@ def create_ban(
         actor_user_id=actor_id,
         entity_type="room_ban",
         entity_id=ban.id,
-        details={
-            "member_id": member_id,
-            "starts_on": starts_on.isoformat(),
-            "ends_on": ends_on.isoformat(),
-            "reason": reason,
-            "note": note,
-        },
+        details=_ban_details(ban),
     )
-    notify_room(
-        db,
-        now,
-        member_id,
-        "room_ban_started",
-        f"You are banned from booking study rooms from {starts_on.isoformat()} to {ends_on.isoformat()}.",
-    )
+    notify_room(db, now, member_id, "room_ban_started", _ban_message(ban))
     release_member(db, now, actor_id, member_id, "member_banned", first=starts_on, last=ends_on)
     return ban
+
+
+def _ban_details(ban: RoomBan) -> dict[str, Any]:
+    return {
+        "member_id": ban.member_id,
+        "starts_on": ban.starts_on.isoformat(),
+        "ends_on": ban.ends_on.isoformat(),
+        "reason": ban.reason,
+        "note": ban.note,
+    }
+
+
+def _ban_message(ban: RoomBan) -> str:
+    return (
+        f"You are banned from booking study rooms from {ban.starts_on.isoformat()} to {ban.ends_on.isoformat()}."
+    )
+
+
+def _incident_condition() -> sa.ColumnElement[bool]:
+    """No-shows and late cancellations."""
+    return sa.or_(
+        RoomBooking.status == "no_show",
+        sa.and_(RoomBooking.status == "cancelled", RoomBooking.late_cancellation.is_(True)),
+    )
+
+
+def _after_last_ban(booking: RoomBooking, last_ban: RoomBan | None) -> bool:
+    """The booking closed after the ban was created; every booking counts when there is no ban."""
+    return last_ban is None or (booking.closed_at is not None and booking.closed_at > last_ban.created_at)
 
 
 def count_incidents(db: Session, member_id: int, today: datetime.date) -> int:
@@ -92,17 +110,9 @@ def count_incidents(db: Session, member_id: int, today: datetime.date) -> int:
         RoomBooking.member_id == member_id,
         RoomBooking.date >= first,
         RoomBooking.date <= today,
-        sa.or_(
-            RoomBooking.status == "no_show",
-            sa.and_(RoomBooking.status == "cancelled", RoomBooking.late_cancellation.is_(True)),
-        ),
+        _incident_condition(),
     )
-    count = 0
-    for booking in db.scalars(stmt):
-        if last_ban is not None and not (booking.closed_at is not None and booking.closed_at > last_ban.created_at):
-            continue
-        count += 1
-    return count
+    return sum(1 for booking in db.scalars(stmt) if _after_last_ban(booking, last_ban))
 
 
 def apply_incident_ban(db: Session, now: datetime.datetime, actor_id: int | None, member_id: int) -> RoomBan | None:

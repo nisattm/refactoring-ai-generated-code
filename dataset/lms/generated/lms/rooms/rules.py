@@ -14,10 +14,19 @@ INCIDENT_BAN_THRESHOLD = 3
 INCIDENT_WINDOW_DAYS = 30
 INCIDENT_BAN_DAYS = 14
 DEBT_BLOCK = Decimal("50.00")
+SLOT = datetime.timedelta(minutes=30)
 
 ACTIVE_STATUSES = ("booked", "checked_in")
 QUOTA_STATUSES = ("booked", "checked_in", "completed", "no_show")
-SYSTEM_CANCEL_REASONS = ("member_deactivated", "member_banned", "room_closed", "not_enough_participants", "branch_closed")
+USED_STATUSES = ("checked_in", "completed")
+BOOKED_STATUSES = USED_STATUSES + ("no_show",)
+SYSTEM_CANCEL_REASONS = (
+    "member_deactivated",
+    "member_banned",
+    "room_closed",
+    "not_enough_participants",
+    "branch_closed",
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -38,9 +47,14 @@ ROOM_RULES: dict[str, RoomRules] = {
 }
 
 
+def format_tenths(value: Decimal) -> str:
+    """The value with one decimal place (``ROUND_HALF_UP``), for example ``"2.5"``."""
+    return format(value.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP), "f")
+
+
 def format_hours(minutes: int) -> str:
     """Hours with one decimal place (``ROUND_HALF_UP``), for example ``"2.5"``."""
-    return format((Decimal(minutes) / 60).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP), "f")
+    return format_tenths(Decimal(minutes) / 60)
 
 
 def week_start(day: datetime.date) -> datetime.date:
@@ -48,5 +62,15 @@ def week_start(day: datetime.date) -> datetime.date:
     return day - datetime.timedelta(days=day.weekday())
 
 
+def week_bounds(day: datetime.date) -> tuple[datetime.date, datetime.date]:
+    """The Monday and the Sunday of the week of ``day``."""
+    first = week_start(day)
+    return first, first + datetime.timedelta(days=6)
+
+
+def minutes_of(value: datetime.time) -> int:
+    return value.hour * 60 + value.minute
+
+
 def minutes_between(start: datetime.time, end: datetime.time) -> int:
-    return (end.hour * 60 + end.minute) - (start.hour * 60 + start.minute)
+    return minutes_of(end) - minutes_of(start)

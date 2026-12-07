@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from lms.audit.service import record
 from lms.notifications.service import notify_room
 from lms.rooms.models import Room, RoomBooking
-from lms.rooms.queries import involving, is_due_no_show, room_of
+from lms.rooms.queries import involving, is_due_no_show, ordered, room_of
 from lms.rooms.rules import SYSTEM_CANCEL_REASONS
 from lms.rooms.schemas import format_time
 
@@ -21,8 +21,14 @@ def booking_label(room: Room, booking: RoomBooking) -> str:
 
 
 def notify_persons(
-    db: Session, now: datetime.datetime, booking: RoomBooking, type_: str, message: str, member_ids: list[int] | None = None
+    db: Session,
+    now: datetime.datetime,
+    booking: RoomBooking,
+    type_: str,
+    message: str,
+    member_ids: list[int] | None = None,
 ) -> None:
+    """Send the notification to the given members; ``member_ids=None`` means all persons of the booking."""
     for member_id in booking.person_ids if member_ids is None else member_ids:
         notify_room(db, now, member_id, type_, message, room_booking_id=booking.id)
 
@@ -77,12 +83,24 @@ def remove_participant(
 
 
 def _booked_bookings(db: Session, *conditions: sa.ColumnElement[bool]) -> list[RoomBooking]:
-    stmt = (
-        sa.select(RoomBooking)
-        .where(RoomBooking.status == "booked", *conditions)
-        .order_by(RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
-    )
+    stmt = ordered(sa.select(RoomBooking).where(RoomBooking.status == "booked", *conditions))
     return list(db.scalars(stmt))
+
+
+def _date_conditions(first: datetime.date | None, last: datetime.date | None) -> list[sa.ColumnElement[bool]]:
+    """The conditions that restrict booking dates to ``first``..``last``, both inclusive and both optional."""
+    conditions: list[sa.ColumnElement[bool]] = []
+    if first is not None:
+        conditions.append(RoomBooking.date >= first)
+    if last is not None:
+        conditions.append(RoomBooking.date <= last)
+    return conditions
+
+
+def _eligible(booking: RoomBooking, now: datetime.datetime, future_only: bool) -> bool:
+    if future_only:
+        return booking.start_at > now
+    return not is_due_no_show(booking, now)
 
 
 def release_member(
@@ -101,22 +119,12 @@ def release_member(
 
     A booking that is due as a no-show is left to the no-show processing (LIB-ROOM-28); with ``future_only`` only
     bookings that start after now are touched."""
-    date_filter: list[sa.ColumnElement[bool]] = []
-    if first is not None:
-        date_filter.append(RoomBooking.date >= first)
-    if last is not None:
-        date_filter.append(RoomBooking.date <= last)
-
-    def eligible(booking: RoomBooking) -> bool:
-        if future_only:
-            return booking.start_at > now
-        return not is_due_no_show(booking, now)
-
+    date_filter = _date_conditions(first, last)
     for booking in _booked_bookings(db, RoomBooking.member_id == member_id, *date_filter):
-        if eligible(booking):
+        if _eligible(booking, now, future_only):
             cancel_booking(db, now, actor_id, booking, reason)
     for booking in _booked_bookings(db, RoomBooking.member_id != member_id, involving([member_id]), *date_filter):
-        if member_id in booking.participant_ids and eligible(booking):
+        if member_id in booking.participant_ids and _eligible(booking, now, future_only):
             remove_participant(db, now, actor_id, booking, member_id)
 
 
