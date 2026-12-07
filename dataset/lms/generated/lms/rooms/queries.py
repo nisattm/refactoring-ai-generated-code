@@ -11,6 +11,9 @@ from sqlalchemy.orm import Session
 from lms.rooms.models import Room, RoomBan, RoomBooking, RoomBookingParticipant
 from lms.rooms.rules import ACTIVE_STATUSES, NO_SHOW_GRACE, QUOTA_STATUSES
 
+# The order of every booking list: chronological, ties by id.
+BOOKING_ORDER = (RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
+
 
 def is_due_no_show(booking: RoomBooking, now: datetime.datetime) -> bool:
     """LIB-ROOM-28: a ``booked`` booking more than 15 minutes past its start."""
@@ -39,7 +42,7 @@ def is_person(booking: RoomBooking, member_id: int) -> bool:
 
 def bookings_on(db: Session, day: datetime.date, statuses: Iterable[str] = ACTIVE_STATUSES) -> list[RoomBooking]:
     stmt = sa.select(RoomBooking).where(RoomBooking.date == day, RoomBooking.status.in_(tuple(statuses)))
-    return list(db.scalars(stmt.order_by(RoomBooking.date, RoomBooking.start_time, RoomBooking.id)))
+    return list(db.scalars(stmt.order_by(*BOOKING_ORDER)))
 
 
 def active_bookings_of_room(
