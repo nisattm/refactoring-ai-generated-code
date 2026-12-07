@@ -10,7 +10,14 @@ from sqlalchemy.orm import Mapped, mapped_column
 from lms.core.db import Base
 from lms.core.timeutil import TZDateTime
 
-ACTIVE_STATUSES = ("waiting", "in_transit", "ready")
+STATUS_WAITING = "waiting"
+STATUS_IN_TRANSIT = "in_transit"
+STATUS_READY = "ready"
+STATUS_FULFILLED = "fulfilled"
+STATUS_CANCELLED = "cancelled"
+STATUS_EXPIRED = "expired"
+
+ACTIVE_STATUSES = (STATUS_WAITING, STATUS_IN_TRANSIT, STATUS_READY)
 
 
 class Reservation(Base):
@@ -21,7 +28,7 @@ class Reservation(Base):
     book_id: Mapped[int] = mapped_column(sa.ForeignKey("books.id"), index=True)
     member_id: Mapped[int] = mapped_column(sa.ForeignKey("members.id"), index=True)
     pickup_branch_id: Mapped[int] = mapped_column(sa.ForeignKey("branches.id"), index=True)
-    status: Mapped[str] = mapped_column(sa.String(12), default="waiting", index=True)
+    status: Mapped[str] = mapped_column(sa.String(12), default=STATUS_WAITING, index=True)
     created_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
     copy_id: Mapped[int | None] = mapped_column(sa.ForeignKey("copies.id"), default=None, index=True)
     ready_on: Mapped[datetime.date | None] = mapped_column(sa.Date, default=None)
