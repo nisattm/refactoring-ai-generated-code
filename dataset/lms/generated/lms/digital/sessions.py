@@ -34,9 +34,7 @@ def open_session(
     member: Member,
 ) -> DigitalSession:
     """LIB-DIG-28, LIB-DIG-30."""
-    if resource.kind != "database":
-        raise state.error("WRONG_RESOURCE_KIND", "The resource is an e-book, not a database", kind=resource.kind)
-    state.check_member_and_resource(db, now, holidays, resource, member)
+    state.require_usable(db, now, holidays, resource, member, "database")
     own_open = [s for s in state.open_sessions(db, resource.id, now) if s.member_id == member.id]
     if own_open:
         raise state.error("SESSION_ALREADY_OPEN", "The member has an open session of this resource", session_id=own_open[0].id)
@@ -101,6 +99,6 @@ def member_session_stmt(
     if resource_id is not None:
         stmt = stmt.where(DigitalSession.resource_id == resource_id)
     if open_ is not None:
-        is_open = sa.and_(DigitalSession.closed_at.is_(None), DigitalSession.expires_at > now)
+        is_open = sa.and_(*state.open_session_clauses(now))
         stmt = stmt.where(is_open if open_ else sa.not_(is_open))
     return stmt
