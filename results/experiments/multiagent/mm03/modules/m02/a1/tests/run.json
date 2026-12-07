@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-07T06:31:23+00:00",
+  "code": "/exp/measure/modules-m02-a1",
+  "tests": "/exp/modules/m02/tests",
+  "valid": true,
+  "invalid_reasons": [],
+  "timeout_s": 7200,
+  "test_file_changes": {
+    "changed": [],
+    "added": [],
+    "removed": []
+  },
+  "sets": {
+    "feedback": {
+      "tests": 813,
+      "passed": 813,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "missing": 0
+    }
+  }
+}

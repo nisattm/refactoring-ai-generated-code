@@ -1,0 +1,2087 @@
+diff --git a/lms/staff/common.py b/lms/staff/common.py
+new file mode 100644
+index 0000000..a0275d6
+--- /dev/null
++++ b/lms/staff/common.py
+@@ -0,0 +1,77 @@
++"""Service helpers shared by the files of module 19."""
++
++from __future__ import annotations
++
++import datetime
++from typing import Any, TypeVar
++
++import sqlalchemy as sa
++from sqlalchemy.orm import Session
++
++from lms.audit.service import record
++from lms.auth.models import User
++from lms.branches.models import Branch
++from lms.core.errors import Conflict, NotFound, reference_not_found
++from lms.staff.models import StaffProfile
++
++M = TypeVar("M")
++
++
++def error(code: str, message: str, **details: Any) -> Conflict:
++    return Conflict(message, code=code, details=details)
++
++
++def get_or_404(db: Session, model: type[M], entity_id: int, *, label: str, resource: str) -> M:
++    entity = db.get(model, entity_id)
++    if entity is None:
++        raise NotFound(f"{label} {entity_id} does not exist", details={"resource": resource, "id": entity_id})
++    return entity
++
++
++def require_ref(db: Session, model: type[M], field: str, value: int) -> M:
++    """The entity named by a request field; ``404 NOT_FOUND`` with the field when it does not exist."""
++    entity = db.get(model, value)
++    if entity is None:
++        raise reference_not_found(field, value)
++    return entity
++
++
++def require_branch_active(branch: Branch, field: str) -> None:
++    if not branch.is_active:
++        raise Conflict(
++            f"Branch {branch.code} is inactive",
++            code="BRANCH_INACTIVE",
++            details={"field": field, "id": branch.id},
++        )
++
++
++def profile_of_user(db: Session, user_id: int) -> StaffProfile | None:
++    return db.scalar(sa.select(StaffProfile).where(StaffProfile.user_id == user_id))
++
++
++def own_profile(db: Session, user: User) -> StaffProfile:
++    """The staff profile of the authenticated user; ``409 NOT_STAFF`` without one (27.2)."""
++    profile = profile_of_user(db, user.id)
++    if profile is None:
++        raise Conflict("The user has no staff profile", code="NOT_STAFF")
++    return profile
++
++
++def audit(
++    db: Session,
++    now: datetime.datetime,
++    actor_id: int | None,
++    event: str,
++    entity_type: str,
++    entity_id: int | None,
++    details: dict[str, Any],
++) -> None:
++    record(
++        db,
++        at=now,
++        event=event,
++        actor_user_id=actor_id,
++        entity_type=entity_type,
++        entity_id=entity_id,
++        details=details,
++    )
+diff --git a/lms/staff/hours.py b/lms/staff/hours.py
+index 5c012f6..705a56e 100644
+--- a/lms/staff/hours.py
++++ b/lms/staff/hours.py
+@@ -9,7 +9,7 @@ from typing import Any
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import changes, record
++from lms.audit.service import changes
+ from lms.auth.models import User
+ from lms.branches.models import Branch
+ from lms.core.calendar import is_working_day
+@@ -22,42 +22,37 @@ from lms.rooms.lifecycle import cancel_booking
+ from lms.rooms.models import Room, RoomBooking
+ from lms.rooms.schemas import format_time
+ from lms.staff import shifts
+-from lms.staff.models import BranchHours, Closure, Shift
+-from lms.staff.schedule import (
+-    DEFAULT_CLOSES,
+-    DEFAULT_MIN_STAFF,
+-    DEFAULT_OPENS,
+-    has_closure_on,
+-    hours_of,
+-    load_schedule,
+-)
++from lms.staff.common import audit, require_branch_active
++from lms.staff.models import COUNTING_STATUSES, BranchHours, Closure, Shift
++from lms.staff.rules import MAX_OPEN_DAYS as MAX_OPEN_DAYS
++from lms.staff.rules import ONE_DAY, each_day, hours_problems
++from lms.staff.schedule import effective_hours, has_closure_on, hours_of, load_schedule
+ from lms.staff.schemas import ClosureCreatedOut, ClosureOut, HoursOut, OpenDayOut
+ 
+-MAX_OPEN_DAYS = 62
+-
+ 
+ def hours_out(db: Session, branch_id: int) -> HoursOut:
+     """LIB-STF-07: a branch without a record has the default values."""
+-    record_ = hours_of(db, branch_id)
+-    opens, closes, min_staff = (
+-        (DEFAULT_OPENS, DEFAULT_CLOSES, DEFAULT_MIN_STAFF)
+-        if record_ is None
+-        else (record_.opens_at, record_.closes_at, record_.min_staff)
+-    )
++    opens, closes, min_staff = effective_hours(hours_of(db, branch_id))
+     return HoursOut(
+         branch_id=branch_id, opens_at=format_time(opens), closes_at=format_time(closes), min_staff=min_staff
+     )
+ 
+ 
+-def hours_problems(opens_at: datetime.time, closes_at: datetime.time, min_staff: int) -> list[dict[str, str]]:
+-    problems: list[dict[str, str]] = []
+-    if opens_at >= closes_at:
+-        problems.append({"field": "closes_at", "problem": "closes_at must be after opens_at"})
+-    elif (closes_at.hour * 60 + closes_at.minute) - (opens_at.hour * 60 + opens_at.minute) < 240:
+-        problems.append({"field": "closes_at", "problem": "the branch must be open at least 4 hours"})
+-    if not 1 <= min_staff <= 10:
+-        problems.append({"field": "min_staff", "problem": "min_staff must be between 1 and 10"})
+-    return problems
++def _shifts_outside_hours(
++    db: Session, branch_id: int, today: datetime.date, opens_at: datetime.time, closes_at: datetime.time
++) -> list[int]:
++    """Ids of the later counting shifts of the branch that do not fit into the given hours."""
++    stmt = (
++        sa.select(Shift)
++        .where(Shift.branch_id == branch_id, Shift.status.in_(COUNTING_STATUSES), Shift.date > today)
++        .order_by(Shift.id)
++    )
++    return [s.id for s in db.scalars(stmt) if s.start_time < opens_at or s.end_time > closes_at]
++
++
++def _display(values: dict[str, Any]) -> dict[str, Any]:
++    """The values with ``datetime.time`` entries formatted for the audit log."""
++    return {k: format_time(v) if isinstance(v, datetime.time) else v for k, v in values.items()}
+ 
+ 
+ def set_hours(
+@@ -73,15 +68,7 @@ def set_hours(
+     problems = hours_problems(opens_at, closes_at, min_staff)
+     if problems:
+         raise ValidationFailed(problems)
+-    outside = [
+-        s.id
+-        for s in db.scalars(
+-            sa.select(Shift)
+-            .where(Shift.branch_id == branch.id, Shift.status.in_(("planned", "completed")), Shift.date > now.date())
+-            .order_by(Shift.id)
+-        )
+-        if s.start_time < opens_at or s.end_time > closes_at
+-    ]
++    outside = _shifts_outside_hours(db, branch.id, now.date(), opens_at, closes_at)
+     if outside:
+         raise Conflict(
+             "Planned shifts would be outside the new opening hours",
+@@ -89,28 +76,16 @@ def set_hours(
+             details={"shift_ids": outside},
+         )
+     current = hours_of(db, branch.id)
+-    old = {"opens_at": DEFAULT_OPENS, "closes_at": DEFAULT_CLOSES, "min_staff": DEFAULT_MIN_STAFF}
+-    if current is not None:
+-        old = {"opens_at": current.opens_at, "closes_at": current.closes_at, "min_staff": current.min_staff}
+-    else:
++    old_opens, old_closes, old_min_staff = effective_hours(current)
++    old = {"opens_at": old_opens, "closes_at": old_closes, "min_staff": old_min_staff}
++    if current is None:
+         current = BranchHours(branch_id=branch.id)
+         db.add(current)
+     current.opens_at, current.closes_at, current.min_staff = opens_at, closes_at, min_staff
+     new = {"opens_at": opens_at, "closes_at": closes_at, "min_staff": min_staff}
+-    diff = changes(
+-        {k: format_time(v) if isinstance(v, datetime.time) else v for k, v in old.items()},
+-        {k: format_time(v) if isinstance(v, datetime.time) else v for k, v in new.items()},
+-    )
++    diff = changes(_display(old), _display(new))
+     db.flush()
+-    record(
+-        db,
+-        at=now,
+-        event="branch_hours_updated",
+-        actor_user_id=actor.id,
+-        entity_type="branch_hours",
+-        entity_id=branch.id,
+-        details=diff,
+-    )
++    audit(db, now, actor.id, "branch_hours_updated", "branch_hours", branch.id, diff)
+     return hours_out(db, branch.id)
+ 
+ 
+@@ -127,77 +102,83 @@ def closure_out(closure: Closure) -> ClosureOut:
+     )
+ 
+ 
+-def add_closure(
+-    db: Session,
+-    now: datetime.datetime,
+-    actor: User,
+-    holidays: Container[datetime.date],
+-    branch: Branch,
+-    day: datetime.date,
+-    reason: str,
+-) -> ClosureCreatedOut:
+-    """LIB-STF-10, LIB-STF-11."""
+-    if not branch.is_active:
+-        raise Conflict(
+-            f"Branch {branch.code} is inactive", code="BRANCH_INACTIVE", details={"field": "branch_id", "id": branch.id}
+-        )
+-    if day <= now.date():
+-        raise ValidationFailed.single("date", "date must be after today")
+-    if not is_working_day(day, holidays):
+-        raise Conflict("The date is not a working day", code="NOT_A_WORKING_DAY", details={"date": day.isoformat()})
+-    if has_closure_on(db, branch.id, day):
+-        raise Conflict("The branch already has a closure on this date", details={"field": "date"})
+-    closure = Closure(branch_id=branch.id, date=day, reason=reason, created_by=actor.id)
+-    db.add(closure)
+-    db.flush()
+-    record(
+-        db,
+-        at=now,
+-        event="branch_closure_added",
+-        actor_user_id=actor.id,
+-        entity_type="closure",
+-        entity_id=closure.id,
+-        details={"branch_id": branch.id, "date": day.isoformat(), "reason": reason},
+-    )
+-
+-    cancelled_shifts = shifts.planned_shifts(db, Shift.branch_id == branch.id, Shift.date == day)
+-    for shift in cancelled_shifts:
++def _cancel_shifts(db: Session, now: datetime.datetime, actor: User, branch_id: int, day: datetime.date) -> int:
++    found = shifts.planned_shifts(db, Shift.branch_id == branch_id, Shift.date == day)
++    for shift in found:
+         shifts.cancel_shift(db, now, actor.id, shift, "branch_closed")
++    return len(found)
++
+ 
+-    room_bookings = list(
++def _cancel_room_bookings(
++    db: Session, now: datetime.datetime, actor: User, branch_id: int, day: datetime.date
++) -> int:
++    bookings = list(
+         db.scalars(
+             sa.select(RoomBooking)
+             .join(Room, Room.id == RoomBooking.room_id)
+-            .where(Room.branch_id == branch.id, RoomBooking.date == day, RoomBooking.status == "booked")
++            .where(Room.branch_id == branch_id, RoomBooking.date == day, RoomBooking.status == "booked")
+             .order_by(RoomBooking.start_time, RoomBooking.id)
+         )
+     )
+-    for booking in room_bookings:
++    for booking in bookings:
+         cancel_booking(db, now, actor.id, booking, "branch_closed")
++    return len(bookings)
+ 
++
++def _cancel_equipment_reservations(
++    db: Session, now: datetime.datetime, actor: User, branch_id: int, day: datetime.date
++) -> int:
+     start = datetime.datetime.combine(day, datetime.time.min, LOCAL_TZ)
+     reservations = list(
+         db.scalars(
+             sa.select(EquipmentReservation)
+             .where(
+-                EquipmentReservation.branch_id == branch.id,
++                EquipmentReservation.branch_id == branch_id,
+                 EquipmentReservation.status == "booked",
+                 EquipmentReservation.starts_at >= start,
+-                EquipmentReservation.starts_at < start + datetime.timedelta(days=1),
++                EquipmentReservation.starts_at < start + ONE_DAY,
+             )
+             .order_by(EquipmentReservation.starts_at, EquipmentReservation.id)
+         )
+     )
+     for reservation in reservations:
+         cancel_equipment_reservation(db, now, actor.id, reservation, "branch_closed")
++    return len(reservations)
++
+ 
++def add_closure(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    holidays: Container[datetime.date],
++    branch: Branch,
++    day: datetime.date,
++    reason: str,
++) -> ClosureCreatedOut:
++    """LIB-STF-10, LIB-STF-11."""
++    require_branch_active(branch, "branch_id")
++    if day <= now.date():
++        raise ValidationFailed.single("date", "date must be after today")
++    if not is_working_day(day, holidays):
++        raise Conflict("The date is not a working day", code="NOT_A_WORKING_DAY", details={"date": day.isoformat()})
++    if has_closure_on(db, branch.id, day):
++        raise Conflict("The branch already has a closure on this date", details={"field": "date"})
++    closure = Closure(branch_id=branch.id, date=day, reason=reason, created_by=actor.id)
++    db.add(closure)
++    db.flush()
++    details = {"branch_id": branch.id, "date": day.isoformat(), "reason": reason}
++    audit(db, now, actor.id, "branch_closure_added", "closure", closure.id, details)
++
++    cancelled_shifts = _cancel_shifts(db, now, actor, branch.id, day)
++    cancelled_room_bookings = _cancel_room_bookings(db, now, actor, branch.id, day)
++    cancelled_equipment_reservations = _cancel_equipment_reservations(db, now, actor, branch.id, day)
+     cancelled_events = cancel_events_for_closure(db, now, actor, branch.id, day)  # LIB-EVT-12
+ 
+     return ClosureCreatedOut(
+         **closure_out(closure).model_dump(),
+-        cancelled_shifts=len(cancelled_shifts),
+-        cancelled_room_bookings=len(room_bookings),
+-        cancelled_equipment_reservations=len(reservations),
++        cancelled_shifts=cancelled_shifts,
++        cancelled_room_bookings=cancelled_room_bookings,
++        cancelled_equipment_reservations=cancelled_equipment_reservations,
+         cancelled_events=cancelled_events,
+     )
+ 
+@@ -213,15 +194,7 @@ def remove_closure(db: Session, now: datetime.datetime, actor: User, closure: Cl
+     }
+     entity_id = closure.id
+     db.delete(closure)
+-    record(
+-        db,
+-        at=now,
+-        event="branch_closure_removed",
+-        actor_user_id=actor.id,
+-        entity_type="closure",
+-        entity_id=entity_id,
+-        details=details,
+-    )
++    audit(db, now, actor.id, "branch_closure_removed", "closure", entity_id, details)
+ 
+ 
+ def closure_list_stmt(
+@@ -231,14 +204,14 @@ def closure_list_stmt(
+     last: datetime.date | None = None,
+ ) -> sa.Select[tuple[Closure]]:
+     """LIB-STF-13."""
+-    stmt = sa.select(Closure).order_by(Closure.date, Closure.branch_id, Closure.id)
++    conditions: list[sa.ColumnElement[bool]] = []
+     if branch_id is not None:
+-        stmt = stmt.where(Closure.branch_id == branch_id)
++        conditions.append(Closure.branch_id == branch_id)
+     if first is not None:
+-        stmt = stmt.where(Closure.date >= first)
++        conditions.append(Closure.date >= first)
+     if last is not None:
+-        stmt = stmt.where(Closure.date <= last)
+-    return stmt
++        conditions.append(Closure.date <= last)
++    return sa.select(Closure).where(*conditions).order_by(Closure.date, Closure.branch_id, Closure.id)
+ 
+ 
+ def open_days(
+@@ -251,17 +224,16 @@ def open_days(
+     """LIB-STF-14."""
+     schedule = load_schedule(db, branch_id)
+     days: list[OpenDayOut] = []
+-    day = first
+-    while day <= last:
++    for day in each_day(first, last):
+         reason = schedule.closed_reason(day, holidays)
++        is_open = reason is None
+         days.append(
+             OpenDayOut(
+                 date=day,
+-                open=reason is None,
++                open=is_open,
+                 reason=reason,
+-                opens_at=format_time(schedule.opens_at) if reason is None else None,
+-                closes_at=format_time(schedule.closes_at) if reason is None else None,
++                opens_at=format_time(schedule.opens_at) if is_open else None,
++                closes_at=format_time(schedule.closes_at) if is_open else None,
+             )
+         )
+-        day += datetime.timedelta(days=1)
+     return days
+diff --git a/lms/staff/leave.py b/lms/staff/leave.py
+index 38e09f0..2557142 100644
+--- a/lms/staff/leave.py
++++ b/lms/staff/leave.py
+@@ -4,53 +4,38 @@ from __future__ import annotations
+ 
+ import datetime
+ from collections.abc import Container
+-from typing import Any
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import record
+ from lms.auth.models import User
+ from lms.core.calendar import is_working_day
+-from lms.core.errors import Conflict, NotFound, ValidationFailed
++from lms.core.errors import ValidationFailed
+ from lms.staff import shifts
+-from lms.staff.models import LeaveRequest, Shift, StaffProfile
+-
+-MAX_LEAVE_DAYS = 30
+-SICK_BACKDATE_DAYS = 7
+-SICK_AUTO_APPROVE_DAYS = 2
+-_DAY = datetime.timedelta(days=1)
+-
+-
+-def _error(code: str, message: str, **details: Any) -> Conflict:
+-    return Conflict(message, code=code, details=details)
++from lms.staff.common import audit, error, get_or_404, own_profile
++from lms.staff.models import OPEN_LEAVE_STATUSES, LeaveRequest, Shift, StaffProfile
++from lms.staff.rules import (
++    MAX_LEAVE_DAYS,
++    SICK_AUTO_APPROVE_DAYS,
++    SICK_BACKDATE_DAYS,
++    each_day,
++    entitled_days,
++    year_bounds,
++)
+ 
+ 
+ def get_leave_or_404(db: Session, leave_id: int) -> LeaveRequest:
+-    leave = db.get(LeaveRequest, leave_id)
+-    if leave is None:
+-        raise NotFound(f"Leave request {leave_id} does not exist", details={"resource": "leave_request", "id": leave_id})
+-    return leave
++    return get_or_404(db, LeaveRequest, leave_id, label="Leave request", resource="leave_request")
+ 
+ 
+ def working_days(first: datetime.date, last: datetime.date, holidays: Container[datetime.date]) -> int:
+     """Working days from ``first`` to ``last``, both included (LIB-COM-05)."""
+-    total = 0
+-    day = first
+-    while day <= last:
+-        if is_working_day(day, holidays):
+-            total += 1
+-        day += _DAY
+-    return total
+-
+-
+-def _year_bounds(year: int) -> tuple[datetime.date, datetime.date]:
+-    return datetime.date(year, 1, 1), datetime.date(year, 12, 31)
++    return sum(1 for day in each_day(first, last) if is_working_day(day, holidays))
+ 
+ 
+ def days_in_year(leave: LeaveRequest, year: int, holidays: Container[datetime.date]) -> int:
+     """Working days of the request that fall into the calendar ``year``."""
+-    first, last = _year_bounds(year)
++    first, last = year_bounds(year)
+     lo, hi = max(leave.from_date, first), min(leave.to_date, last)
+     return working_days(lo, hi, holidays) if lo <= hi else 0
+ 
+@@ -58,22 +43,16 @@ def days_in_year(leave: LeaveRequest, year: int, holidays: Container[datetime.da
+ # --- balance ---------------------------------------------------------------------------------------
+ 
+ 
+-def entitled_days(profile: StaffProfile, year: int) -> int:
+-    """LIB-STF-40: for the year of ``started_on`` rounded down by the share of the year from that day."""
+-    if year < profile.started_on.year:
+-        return 0
+-    if year > profile.started_on.year:
+-        return profile.annual_leave_days
+-    first, last = _year_bounds(year)
+-    total = (last - first).days + 1
+-    remaining = (last - profile.started_on).days + 1
+-    return profile.annual_leave_days * remaining // total
+-
+-
+ def _annual_days(
+-    db: Session, staff_id: int, status: str, year: int, holidays: Container[datetime.date], *, exclude_id: int | None = None
++    db: Session,
++    staff_id: int,
++    status: str,
++    year: int,
++    holidays: Container[datetime.date],
++    *,
++    exclude_id: int | None = None,
+ ) -> int:
+-    first, last = _year_bounds(year)
++    first, last = year_bounds(year)
+     stmt = sa.select(LeaveRequest).where(
+         LeaveRequest.staff_id == staff_id,
+         LeaveRequest.kind == "annual",
+@@ -86,9 +65,7 @@ def _annual_days(
+     return sum(days_in_year(leave, year, holidays) for leave in db.scalars(stmt))
+ 
+ 
+-def balance(
+-    db: Session, profile: StaffProfile, year: int, holidays: Container[datetime.date]
+-) -> dict[str, int]:
++def balance(db: Session, profile: StaffProfile, year: int, holidays: Container[datetime.date]) -> dict[str, int]:
+     entitled = entitled_days(profile, year)
+     used = _annual_days(db, profile.id, "approved", year, holidays)
+     pending = _annual_days(db, profile.id, "pending", year, holidays)
+@@ -102,6 +79,20 @@ def balance(
+     }
+ 
+ 
++def _remaining_days(
++    db: Session,
++    profile: StaffProfile,
++    year: int,
++    holidays: Container[datetime.date],
++    *,
++    exclude_id: int | None = None,
++) -> int:
++    """Entitled days of ``year`` minus approved and pending annual days."""
++    used = _annual_days(db, profile.id, "approved", year, holidays, exclude_id=exclude_id)
++    pending = _annual_days(db, profile.id, "pending", year, holidays, exclude_id=exclude_id)
++    return entitled_days(profile, year) - used - pending
++
++
+ def _check_balance(
+     db: Session,
+     profile: StaffProfile,
+@@ -116,15 +107,11 @@ def _check_balance(
+     if leave_kind != "annual":
+         return
+     for year in range(first.year, last.year + 1):
+-        lo, hi = max(first, _year_bounds(year)[0]), min(last, _year_bounds(year)[1])
+-        needed = working_days(lo, hi, holidays)
+-        remaining = (
+-            entitled_days(profile, year)
+-            - _annual_days(db, profile.id, "approved", year, holidays, exclude_id=exclude_id)
+-            - _annual_days(db, profile.id, "pending", year, holidays, exclude_id=exclude_id)
+-        )
++        year_first, year_last = year_bounds(year)
++        needed = working_days(max(first, year_first), min(last, year_last), holidays)
++        remaining = _remaining_days(db, profile, year, holidays, exclude_id=exclude_id)
+         if needed > remaining:
+-            raise _error("LEAVE_BALANCE_EXCEEDED", "The annual leave balance is exceeded", remaining=remaining)
++            raise error("LEAVE_BALANCE_EXCEEDED", "The annual leave balance is exceeded", remaining=remaining)
+ 
+ 
+ # --- request, decide, cancel ---------------------------------------------------------------------------
+@@ -142,49 +129,79 @@ def cancel_shifts_of_leave(
+     return [s.id for s in found]
+ 
+ 
+-def request_leave(
+-    db: Session,
+-    now: datetime.datetime,
+-    actor: User,
+-    holidays: Container[datetime.date],
+-    *,
+-    kind: str,
+-    from_date: datetime.date,
+-    to_date: datetime.date,
+-    note: str,
+-) -> tuple[LeaveRequest, list[int]]:
+-    """LIB-STF-34, LIB-STF-35, LIB-STF-42."""
++def _range_problems(from_date: datetime.date, to_date: datetime.date) -> list[dict[str, str]]:
+     problems: list[dict[str, str]] = []
+     if from_date > to_date:
+         problems.append({"field": "to_date", "problem": "to_date must not be before from_date"})
+     elif (to_date - from_date).days + 1 > MAX_LEAVE_DAYS:
+         problems.append({"field": "to_date", "problem": "a leave request covers at most 30 calendar days"})
+-    if problems:
+-        raise ValidationFailed(problems)
++    return problems
+ 
+-    profile = db.scalar(sa.select(StaffProfile).where(StaffProfile.user_id == actor.id))
+-    if profile is None:
+-        raise Conflict("The user has no staff profile", code="NOT_STAFF")
++
++def _check_new_leave(
++    db: Session,
++    profile: StaffProfile,
++    kind: str,
++    from_date: datetime.date,
++    to_date: datetime.date,
++    today: datetime.date,
++    holidays: Container[datetime.date],
++) -> int:
++    """The checks of a new request after the profile lookup; returns its working days."""
+     if not profile.is_active:
+-        raise _error("STAFF_INACTIVE", "The staff profile is inactive")
+-    today = now.date()
++        raise error("STAFF_INACTIVE", "The staff profile is inactive")
+     earliest = today - datetime.timedelta(days=SICK_BACKDATE_DAYS) if kind == "sick" else today
+     if from_date < earliest:
+-        raise _error("LEAVE_IN_PAST", "The leave starts too far in the past")
++        raise error("LEAVE_IN_PAST", "The leave starts too far in the past")
+     days = working_days(from_date, to_date, holidays)
+     if days == 0:
+-        raise _error("NO_WORKING_DAYS", "The leave contains no working days")
++        raise error("NO_WORKING_DAYS", "The leave contains no working days")
+     overlap = db.scalar(
+         sa.select(sa.func.min(LeaveRequest.id)).where(
+             LeaveRequest.staff_id == profile.id,
+-            LeaveRequest.status.in_(("pending", "approved")),
++            LeaveRequest.status.in_(OPEN_LEAVE_STATUSES),
+             LeaveRequest.from_date <= to_date,
+             LeaveRequest.to_date >= from_date,
+         )
+     )
+     if overlap is not None:
+-        raise _error("LEAVE_OVERLAP", "The leave overlaps another request", leave_id=overlap)
++        raise error("LEAVE_OVERLAP", "The leave overlaps another request", leave_id=overlap)
+     _check_balance(db, profile, kind, from_date, to_date, holidays)
++    return days
++
++
++def _audit_requested(
++    db: Session, now: datetime.datetime, actor: User, profile: StaffProfile, leave: LeaveRequest
++) -> None:
++    details = {
++        "staff_id": profile.id,
++        "kind": leave.kind,
++        "from_date": leave.from_date.isoformat(),
++        "to_date": leave.to_date.isoformat(),
++        "days": leave.days,
++        "status": leave.status,
++    }
++    audit(db, now, actor.id, "leave_requested", "leave_request", leave.id, details)
++
++
++def request_leave(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    holidays: Container[datetime.date],
++    *,
++    kind: str,
++    from_date: datetime.date,
++    to_date: datetime.date,
++    note: str,
++) -> tuple[LeaveRequest, list[int]]:
++    """LIB-STF-34, LIB-STF-35, LIB-STF-42."""
++    problems = _range_problems(from_date, to_date)
++    if problems:
++        raise ValidationFailed(problems)
++
++    profile = own_profile(db, actor)
++    days = _check_new_leave(db, profile, kind, from_date, to_date, now.date(), holidays)
+ 
+     leave = LeaveRequest(
+         staff_id=profile.id,
+@@ -202,26 +219,21 @@ def request_leave(
+         leave.decided_at = now
+     db.add(leave)
+     db.flush()
+-    record(
+-        db,
+-        at=now,
+-        event="leave_requested",
+-        actor_user_id=actor.id,
+-        entity_type="leave_request",
+-        entity_id=leave.id,
+-        details={
+-            "staff_id": profile.id,
+-            "kind": kind,
+-            "from_date": from_date.isoformat(),
+-            "to_date": to_date.isoformat(),
+-            "days": days,
+-            "status": leave.status,
+-        },
+-    )
++    _audit_requested(db, now, actor, profile, leave)
+     cancelled = cancel_shifts_of_leave(db, now, actor.id, leave) if auto else []
+     return leave, cancelled
+ 
+ 
++def _apply_decision(leave: LeaveRequest, actor: User, now: datetime.datetime, approve: bool, note: str | None) -> str:
++    """Store the decision on the request; returns the audit event."""
++    status, event = ("approved", "leave_approved") if approve else ("rejected", "leave_rejected")
++    leave.status = status
++    leave.decided_by = actor.id
++    leave.decided_at = now
++    leave.decision_note = note
++    return event
++
++
+ def decide(
+     db: Session,
+     now: datetime.datetime,
+@@ -235,58 +247,51 @@ def decide(
+ ) -> tuple[LeaveRequest, list[int]]:
+     """LIB-STF-38, LIB-STF-39."""
+     if leave.status != "pending":
+-        raise _error("LEAVE_NOT_PENDING", "The leave request is not pending", status=leave.status)
++        raise error("LEAVE_NOT_PENDING", "The leave request is not pending", status=leave.status)
+     if own_staff_id is not None and leave.staff_id == own_staff_id:
+-        raise _error("OWN_LEAVE", "An admin cannot decide on their own leave")
+-    cancelled: list[int] = []
++        raise error("OWN_LEAVE", "An admin cannot decide on their own leave")
+     if approve:
+         profile = db.get(StaffProfile, leave.staff_id)
+         assert profile is not None
+         _check_balance(db, profile, leave.kind, leave.from_date, leave.to_date, holidays, exclude_id=leave.id)
+-    leave.status = "approved" if approve else "rejected"
+-    leave.decided_by = actor.id
+-    leave.decided_at = now
+-    leave.decision_note = note
+-    record(
+-        db,
+-        at=now,
+-        event="leave_approved" if approve else "leave_rejected",
+-        actor_user_id=actor.id,
+-        entity_type="leave_request",
+-        entity_id=leave.id,
+-        details={"staff_id": leave.staff_id, "note": note},
+-    )
+-    if approve:
+-        cancelled = cancel_shifts_of_leave(db, now, actor.id, leave)
++    event = _apply_decision(leave, actor, now, approve, note)
++    audit(db, now, actor.id, event, "leave_request", leave.id, {"staff_id": leave.staff_id, "note": note})
++    cancelled = cancel_shifts_of_leave(db, now, actor.id, leave) if approve else []
+     return leave, cancelled
+ 
+ 
+ def mark_cancelled(db: Session, now: datetime.datetime, actor_id: int | None, leave: LeaveRequest) -> LeaveRequest:
+     leave.status = "cancelled"
+-    record(
+-        db,
+-        at=now,
+-        event="leave_cancelled",
+-        actor_user_id=actor_id,
+-        entity_type="leave_request",
+-        entity_id=leave.id,
+-        details={"staff_id": leave.staff_id},
+-    )
++    audit(db, now, actor_id, "leave_cancelled", "leave_request", leave.id, {"staff_id": leave.staff_id})
+     return leave
+ 
+ 
++def _may_cancel(leave: LeaveRequest, actor: User, is_owner: bool, today: datetime.date) -> bool:
++    """The owner may cancel a pending request; an admin a pending or approved one that starts later."""
++    if is_owner and leave.status == "pending":
++        return True
++    return actor.role == "admin" and leave.status in OPEN_LEAVE_STATUSES and leave.from_date > today
++
++
+ def cancel(
+     db: Session, now: datetime.datetime, actor: User, leave: LeaveRequest, *, is_owner: bool
+ ) -> LeaveRequest:
+     """LIB-STF-41: the owner cancels a pending request; an admin a pending or approved one that starts later."""
+-    allowed = (is_owner and leave.status == "pending") or (
+-        actor.role == "admin" and leave.status in ("pending", "approved") and leave.from_date > now.date()
+-    )
+-    if not allowed:
+-        raise _error("LEAVE_NOT_CANCELLABLE", "The leave request cannot be cancelled", status=leave.status)
++    if not _may_cancel(leave, actor, is_owner, now.date()):
++        raise error("LEAVE_NOT_CANCELLABLE", "The leave request cannot be cancelled", status=leave.status)
+     return mark_cancelled(db, now, actor.id, leave)
+ 
+ 
++def pending_requests(db: Session, staff_id: int) -> list[LeaveRequest]:
++    """The pending leave requests of a staff member, by id."""
++    stmt = (
++        sa.select(LeaveRequest)
++        .where(LeaveRequest.staff_id == staff_id, LeaveRequest.status == "pending")
++        .order_by(LeaveRequest.id)
++    )
++    return list(db.scalars(stmt))
++
++
+ def leave_list_stmt(
+     *,
+     staff_id: int | None = None,
+@@ -295,14 +300,14 @@ def leave_list_stmt(
+     year: int | None = None,
+ ) -> sa.Select[tuple[LeaveRequest]]:
+     """LIB-STF-37."""
+-    stmt = sa.select(LeaveRequest).order_by(LeaveRequest.from_date, LeaveRequest.id)
++    conditions: list[sa.ColumnElement[bool]] = []
+     if staff_id is not None:
+-        stmt = stmt.where(LeaveRequest.staff_id == staff_id)
++        conditions.append(LeaveRequest.staff_id == staff_id)
+     if status is not None:
+-        stmt = stmt.where(LeaveRequest.status == status)
++        conditions.append(LeaveRequest.status == status)
+     if kind is not None:
+-        stmt = stmt.where(LeaveRequest.kind == kind)
++        conditions.append(LeaveRequest.kind == kind)
+     if year is not None:
+-        first, last = _year_bounds(year)
+-        stmt = stmt.where(LeaveRequest.from_date <= last, LeaveRequest.to_date >= first)
+-    return stmt
++        first, last = year_bounds(year)
++        conditions.extend([LeaveRequest.from_date <= last, LeaveRequest.to_date >= first])
++    return sa.select(LeaveRequest).where(*conditions).order_by(LeaveRequest.from_date, LeaveRequest.id)
+diff --git a/lms/staff/models.py b/lms/staff/models.py
+index 01eab4a..b4d9007 100644
+--- a/lms/staff/models.py
++++ b/lms/staff/models.py
+@@ -12,6 +12,7 @@ from lms.core.db import Base
+ from lms.core.timeutil import TZDateTime
+ 
+ COUNTING_STATUSES = ("planned", "completed")
++OPEN_LEAVE_STATUSES = ("pending", "approved")
+ 
+ 
+ class StaffProfile(Base):
+diff --git a/lms/staff/profiles.py b/lms/staff/profiles.py
+index 79cae18..b7d04ed 100644
+--- a/lms/staff/profiles.py
++++ b/lms/staff/profiles.py
+@@ -8,45 +8,25 @@ from typing import Any
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import changes, record
++from lms.audit.service import changes
+ from lms.auth.models import User
+ from lms.branches.models import Branch
+-from lms.core.errors import (
+-    Conflict,
+-    Forbidden,
+-    NotFound,
+-    ValidationFailed,
+-    reference_not_found,
+-)
++from lms.core.errors import Conflict, Forbidden, ValidationFailed
+ from lms.events.queries import open_event_ids_of_staff
+ from lms.staff import leave as leave_service
+ from lms.staff import shifts
+-from lms.staff.models import LeaveRequest, Shift, StaffProfile
++from lms.staff.common import audit, get_or_404, require_branch_active, require_ref
++from lms.staff.common import own_profile as own_profile
++from lms.staff.common import profile_of_user as profile_of_user
++from lms.staff.models import Shift, StaffProfile
++from lms.staff.rules import FULL_TIME_HOURS, LEAVE_DEFAULTS, weekly_hours_problems
+ from lms.staff.schemas import StaffOut, staff_out
+ 
+-FULL_TIME_HOURS = 40
+-PART_TIME_HOURS = (10, 30)
+-LEAVE_DEFAULTS = {"full_time": 14, "part_time": 7}
+ _FIELDS = ("home_branch_id", "employment", "weekly_hours", "annual_leave_days", "is_active")
+ 
+ 
+ def get_profile_or_404(db: Session, staff_id: int) -> StaffProfile:
+-    profile = db.get(StaffProfile, staff_id)
+-    if profile is None:
+-        raise NotFound(f"Staff profile {staff_id} does not exist", details={"resource": "staff", "id": staff_id})
+-    return profile
+-
+-
+-def profile_of_user(db: Session, user_id: int) -> StaffProfile | None:
+-    return db.scalar(sa.select(StaffProfile).where(StaffProfile.user_id == user_id))
+-
+-
+-def own_profile(db: Session, user: User) -> StaffProfile:
+-    """The staff profile of the authenticated user; ``409 NOT_STAFF`` without one (27.2)."""
+-    profile = profile_of_user(db, user.id)
+-    if profile is None:
+-        raise Conflict("The user has no staff profile", code="NOT_STAFF")
+-    return profile
++    return get_or_404(db, StaffProfile, staff_id, label="Staff profile", resource="staff")
+ 
+ 
+ def require_own_or_admin(db: Session, user: User, staff_id: int) -> None:
+@@ -64,64 +44,64 @@ def to_out(db: Session, profile: StaffProfile) -> StaffOut:
+     return staff_out(profile, user.full_name, user.email)
+ 
+ 
+-def weekly_hours_problems(employment: str, weekly_hours: int | None, annual_leave_days: int | None) -> list[dict[str, str]]:
+-    problems: list[dict[str, str]] = []
+-    if employment == "full_time":
+-        if weekly_hours != FULL_TIME_HOURS:
+-            problems.append({"field": "weekly_hours", "problem": "weekly_hours must be 40 for full_time"})
+-    elif weekly_hours is None or not PART_TIME_HOURS[0] <= weekly_hours <= PART_TIME_HOURS[1]:
+-        problems.append({"field": "weekly_hours", "problem": "weekly_hours must be 10-30 for part_time"})
+-    if annual_leave_days is None or not 0 <= annual_leave_days <= 30:
+-        problems.append({"field": "annual_leave_days", "problem": "annual_leave_days must be 0-30"})
+-    return problems
+-
+-
+ def _snapshot(profile: StaffProfile) -> dict[str, Any]:
+     return {name: getattr(profile, name) for name in _FIELDS}
+ 
+ 
+-def create_profile(
+-    db: Session,
+-    now: datetime.datetime,
+-    actor: User,
+-    *,
+-    user_id: int,
+-    home_branch_id: int,
+-    employment: str,
+-    weekly_hours: int | None,
+-    annual_leave_days: int | None,
+-    started_on: datetime.date,
+-) -> StaffProfile:
+-    """LIB-STF-01, LIB-STF-02."""
++def _apply_defaults(
++    employment: str, weekly_hours: int | None, annual_leave_days: int | None
++) -> tuple[int | None, int]:
+     if weekly_hours is None and employment == "full_time":
+         weekly_hours = FULL_TIME_HOURS
+     if annual_leave_days is None:
+         annual_leave_days = LEAVE_DEFAULTS[employment]
++    return weekly_hours, annual_leave_days
++
++
++def _validate_input(
++    employment: str,
++    weekly_hours: int | None,
++    annual_leave_days: int | None,
++    started_on: datetime.date,
++    today: datetime.date,
++) -> None:
+     problems = weekly_hours_problems(employment, weekly_hours, annual_leave_days)
+-    if started_on > now.date():
++    if started_on > today:
+         problems.append({"field": "started_on", "problem": "started_on must not be after today"})
+     if problems:
+         raise ValidationFailed(problems)
+-    assert weekly_hours is not None
+ 
+-    user = db.get(User, user_id)
+-    if user is None:
+-        raise reference_not_found("user_id", user_id)
+-    branch = db.get(Branch, home_branch_id)
+-    if branch is None:
+-        raise reference_not_found("home_branch_id", home_branch_id)
++
++def _require_assignable(db: Session, user_id: int, home_branch_id: int) -> None:
++    """The user and the branch exist and the user may get a profile at an active branch."""
++    user = require_ref(db, User, "user_id", user_id)
++    branch = require_ref(db, Branch, "home_branch_id", home_branch_id)
+     if not user.is_active:
+         raise Conflict("The user is inactive", code="USER_INACTIVE")
+     if user.role == "member":
+         raise Conflict("Members cannot have a staff profile", code="NOT_STAFF_ROLE")
+     if profile_of_user(db, user_id) is not None:
+         raise Conflict("The user already has a staff profile", details={"field": "user_id"})
+-    if not branch.is_active:
+-        raise Conflict(
+-            f"Branch {branch.code} is inactive",
+-            code="BRANCH_INACTIVE",
+-            details={"field": "home_branch_id", "id": branch.id},
+-        )
++    require_branch_active(branch, "home_branch_id")
++
++
++def create_profile(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    *,
++    user_id: int,
++    home_branch_id: int,
++    employment: str,
++    weekly_hours: int | None,
++    annual_leave_days: int | None,
++    started_on: datetime.date,
++) -> StaffProfile:
++    """LIB-STF-01, LIB-STF-02."""
++    weekly_hours, annual_leave_days = _apply_defaults(employment, weekly_hours, annual_leave_days)
++    _validate_input(employment, weekly_hours, annual_leave_days, started_on, now.date())
++    assert weekly_hours is not None
++    _require_assignable(db, user_id, home_branch_id)
+     profile = StaffProfile(
+         user_id=user_id,
+         home_branch_id=home_branch_id,
+@@ -133,20 +113,14 @@ def create_profile(
+     )
+     db.add(profile)
+     db.flush()
+-    record(
+-        db,
+-        at=now,
+-        event="staff_created",
+-        actor_user_id=actor.id,
+-        entity_type="staff",
+-        entity_id=profile.id,
+-        details={**_snapshot(profile), "user_id": user_id, "started_on": started_on.isoformat()},
+-    )
++    details = {**_snapshot(profile), "user_id": user_id, "started_on": started_on.isoformat()}
++    audit(db, now, actor.id, "staff_created", "staff", profile.id, details)
+     return profile
+ 
+ 
+ def require_no_open_events(db: Session, now: datetime.datetime, profile: StaffProfile) -> None:
+-    """LIB-EVT-43: a staff profile responsible for a ``draft`` or upcoming ``published`` event cannot be deactivated."""
++    """LIB-EVT-43: a staff profile responsible for a ``draft`` or upcoming ``published`` event cannot be
++    deactivated."""
+     event_ids = open_event_ids_of_staff(db, profile.id, now)
+     if event_ids:
+         raise Conflict(
+@@ -159,15 +133,23 @@ def deactivate(db: Session, now: datetime.datetime, actor_id: int | None, profil
+     for shift in shifts.planned_shifts(db, Shift.staff_id == profile.id, Shift.date >= now.date()):
+         if shift.start_at > now:
+             shifts.cancel_shift(db, now, actor_id, shift, "staff_deactivated")
+-    pending = db.scalars(
+-        sa.select(LeaveRequest)
+-        .where(LeaveRequest.staff_id == profile.id, LeaveRequest.status == "pending")
+-        .order_by(LeaveRequest.id)
+-    )
+-    for leave in list(pending):
++    for leave in leave_service.pending_requests(db, profile.id):
+         leave_service.mark_cancelled(db, now, actor_id, leave)
+ 
+ 
++def _check_new_branch(db: Session, fields: dict[str, Any], profile: StaffProfile) -> None:
++    """A changed home branch must exist and be active."""
++    if "home_branch_id" in fields and fields["home_branch_id"] != profile.home_branch_id:
++        branch = require_ref(db, Branch, "home_branch_id", fields["home_branch_id"])
++        require_branch_active(branch, "home_branch_id")
++
++
++def _log_update(
++    db: Session, now: datetime.datetime, actor_id: int, profile: StaffProfile, details: dict[str, Any]
++) -> None:
++    audit(db, now, actor_id, "staff_updated", "staff", profile.id, details)
++
++
+ def update_profile(
+     db: Session, now: datetime.datetime, actor: User, profile: StaffProfile, fields: dict[str, Any]
+ ) -> StaffProfile:
+@@ -176,16 +158,7 @@ def update_profile(
+     problems = weekly_hours_problems(new["employment"], new["weekly_hours"], new["annual_leave_days"])
+     if problems:
+         raise ValidationFailed(problems)
+-    if "home_branch_id" in fields and fields["home_branch_id"] != profile.home_branch_id:
+-        branch = db.get(Branch, fields["home_branch_id"])
+-        if branch is None:
+-            raise reference_not_found("home_branch_id", fields["home_branch_id"])
+-        if not branch.is_active:
+-            raise Conflict(
+-                f"Branch {branch.code} is inactive",
+-                code="BRANCH_INACTIVE",
+-                details={"field": "home_branch_id", "id": branch.id},
+-            )
++    _check_new_branch(db, fields, profile)
+     old = _snapshot(profile)
+     deactivating = profile.is_active and new["is_active"] is False
+     if deactivating:
+@@ -194,9 +167,7 @@ def update_profile(
+         setattr(profile, name, value)
+     diff = changes(old, _snapshot(profile))
+     if diff:
+-        record(
+-            db, at=now, event="staff_updated", actor_user_id=actor.id, entity_type="staff", entity_id=profile.id, details=diff
+-        )
++        _log_update(db, now, actor.id, profile, diff)
+     if deactivating:
+         deactivate(db, now, actor.id, profile)
+     return profile
+@@ -212,15 +183,7 @@ def on_user_deactivated(db: Session, now: datetime.datetime, actor: User, user:
+     if profile.is_active:
+         require_no_open_events(db, now, profile)
+         profile.is_active = False
+-        record(
+-            db,
+-            at=now,
+-            event="staff_updated",
+-            actor_user_id=actor.id,
+-            entity_type="staff",
+-            entity_id=profile.id,
+-            details={"is_active": {"old": True, "new": False}},
+-        )
++        _log_update(db, now, actor.id, profile, {"is_active": {"old": True, "new": False}})
+         deactivate(db, now, actor.id, profile)
+ 
+ 
+@@ -228,11 +191,11 @@ def list_stmt(
+     *, home_branch_id: int | None = None, employment: str | None = None, is_active: bool | None = None
+ ) -> sa.Select[tuple[StaffProfile]]:
+     """LIB-STF-05."""
+-    stmt = sa.select(StaffProfile).order_by(StaffProfile.id)
++    conditions: list[sa.ColumnElement[bool]] = []
+     if home_branch_id is not None:
+-        stmt = stmt.where(StaffProfile.home_branch_id == home_branch_id)
++        conditions.append(StaffProfile.home_branch_id == home_branch_id)
+     if employment is not None:
+-        stmt = stmt.where(StaffProfile.employment == employment)
++        conditions.append(StaffProfile.employment == employment)
+     if is_active is not None:
+-        stmt = stmt.where(StaffProfile.is_active == is_active)
+-    return stmt
++        conditions.append(StaffProfile.is_active == is_active)
++    return sa.select(StaffProfile).where(*conditions).order_by(StaffProfile.id)
+diff --git a/lms/staff/reports.py b/lms/staff/reports.py
+index 0d92f13..8a2bfa1 100644
+--- a/lms/staff/reports.py
++++ b/lms/staff/reports.py
+@@ -6,6 +6,7 @@ import datetime
+ from collections import defaultdict
+ from collections.abc import Container
+ from decimal import ROUND_HALF_UP, Decimal
++from typing import NamedTuple
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+@@ -14,6 +15,7 @@ from lms.auth.models import User
+ from lms.rooms.schemas import format_time
+ from lms.staff.leave import working_days
+ from lms.staff.models import COUNTING_STATUSES, LeaveRequest, Shift, StaffProfile
++from lms.staff.rules import HALF_HOUR, each_day
+ from lms.staff.schedule import load_schedule
+ from lms.staff.schemas import (
+     CoverageOut,
+@@ -23,24 +25,23 @@ from lms.staff.schemas import (
+     StaffHoursOut,
+ )
+ 
+-_HALF = datetime.timedelta(minutes=30)
+-_DAY = datetime.timedelta(days=1)
+ 
++class _Slots(NamedTuple):
++    is_open: bool
++    min_staff: int
++    slots: list[SlotOut]
+ 
+-def _hours(minutes: int) -> float:
++
++def _half_up_hours(minutes: int) -> float:
++    """Hours with one decimal, rounded half up with ``Decimal`` (not the float ``round`` of ``format_hours``)."""
+     value = (Decimal(minutes) / 60).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+     return float(value)
+ 
+ 
+-def staff_hours(
+-    db: Session,
+-    holidays: Container[datetime.date],
+-    first: datetime.date,
+-    last: datetime.date,
+-    *,
+-    branch_id: int | None = None,
+-) -> list[StaffHoursOut]:
+-    """LIB-STF-43."""
++def _shift_totals(
++    db: Session, first: datetime.date, last: datetime.date, branch_id: int | None
++) -> tuple[dict[int, int], dict[int, int], dict[int, int], dict[int, int]]:
++    """Per staff id: planned minutes, worked minutes, missed shifts and late minutes."""
+     stmt = sa.select(Shift).where(Shift.date >= first, Shift.date <= last)
+     if branch_id is not None:
+         stmt = stmt.where(Shift.branch_id == branch_id)
+@@ -49,13 +50,18 @@ def staff_hours(
+     missed: dict[int, int] = defaultdict(int)
+     late: dict[int, int] = defaultdict(int)
+     for shift in db.scalars(stmt):
+-        if shift.status in COUNTING_STATUSES:
++        if shift.counts:
+             planned[shift.staff_id] += shift.minutes
+         if shift.status == "missed":
+             missed[shift.staff_id] += 1
+         worked[shift.staff_id] += shift.worked_minutes or 0
+         late[shift.staff_id] += shift.late_minutes or 0
++    return planned, worked, missed, late
++
+ 
++def _leave_days_by_staff(
++    db: Session, first: datetime.date, last: datetime.date, holidays: Container[datetime.date]
++) -> dict[int, int]:
+     leave_days: dict[int, int] = defaultdict(int)
+     leaves = db.scalars(
+         sa.select(LeaveRequest).where(
+@@ -64,6 +70,20 @@ def staff_hours(
+     )
+     for leave in leaves:
+         leave_days[leave.staff_id] += working_days(max(leave.from_date, first), min(leave.to_date, last), holidays)
++    return leave_days
++
++
++def staff_hours(
++    db: Session,
++    holidays: Container[datetime.date],
++    first: datetime.date,
++    last: datetime.date,
++    *,
++    branch_id: int | None = None,
++) -> list[StaffHoursOut]:
++    """LIB-STF-43."""
++    planned, worked, missed, late = _shift_totals(db, first, last, branch_id)
++    leave_days = _leave_days_by_staff(db, first, last, holidays)
+ 
+     profiles = db.execute(
+         sa.select(StaffProfile, User.full_name).join(User, User.id == StaffProfile.user_id).order_by(StaffProfile.id)
+@@ -75,8 +95,8 @@ def staff_hours(
+             StaffHoursOut(
+                 staff_id=profile.id,
+                 full_name=full_name,
+-                planned_hours=_hours(planned[profile.id]),
+-                worked_hours=_hours(worked[profile.id]),
++                planned_hours=_half_up_hours(planned[profile.id]),
++                worked_hours=_half_up_hours(worked[profile.id]),
+                 missed_shifts=missed[profile.id],
+                 late_minutes=late[profile.id],
+                 leave_days=leave_days[profile.id] if in_branch else 0,
+@@ -85,10 +105,12 @@ def staff_hours(
+     return items
+ 
+ 
+-def _slots(db: Session, holidays: Container[datetime.date], branch_id: int, day: datetime.date) -> tuple[bool, int, list[SlotOut]]:
++def _slots(
++    db: Session, holidays: Container[datetime.date], branch_id: int, day: datetime.date
++) -> _Slots:
+     schedule = load_schedule(db, branch_id)
+     if not schedule.is_open_on(day, holidays):
+-        return False, schedule.min_staff, []
++        return _Slots(False, schedule.min_staff, [])
+     shifts = list(
+         db.scalars(
+             sa.select(Shift).where(
+@@ -101,17 +123,19 @@ def _slots(db: Session, holidays: Container[datetime.date], branch_id: int, day:
+     cursor = datetime.datetime.combine(anchor, schedule.opens_at)
+     end = datetime.datetime.combine(anchor, schedule.closes_at)
+     while cursor < end:
+-        start_time, stop_time = cursor.time(), (cursor + _HALF).time()
++        start_time, stop_time = cursor.time(), (cursor + HALF_HOUR).time()
+         covering = sum(1 for s in shifts if s.start_time <= start_time and stop_time <= s.end_time)
+         slots.append(SlotOut(start=format_time(start_time), staff=covering, ok=covering >= schedule.min_staff))
+-        cursor += _HALF
+-    return True, schedule.min_staff, slots
++        cursor += HALF_HOUR
++    return _Slots(True, schedule.min_staff, slots)
+ 
+ 
+ def coverage(db: Session, holidays: Container[datetime.date], branch_id: int, day: datetime.date) -> CoverageOut:
+     """LIB-STF-44."""
+-    is_open, min_staff, slots = _slots(db, holidays, branch_id, day)
+-    return CoverageOut(branch_id=branch_id, date=day, open=is_open, min_staff=min_staff, slots=slots)
++    result = _slots(db, holidays, branch_id, day)
++    return CoverageOut(
++        branch_id=branch_id, date=day, open=result.is_open, min_staff=result.min_staff, slots=result.slots
++    )
+ 
+ 
+ def understaffed_days(
+@@ -119,10 +143,8 @@ def understaffed_days(
+ ) -> CoverageRangeOut:
+     """LIB-STF-45."""
+     days: list[MissingDayOut] = []
+-    day = first
+-    while day <= last:
+-        is_open, _, slots = _slots(db, holidays, branch_id, day)
+-        if is_open:
+-            days.append(MissingDayOut(date=day, missing_slots=sum(1 for s in slots if not s.ok)))
+-        day += _DAY
++    for day in each_day(first, last):
++        result = _slots(db, holidays, branch_id, day)
++        if result.is_open:
++            days.append(MissingDayOut(date=day, missing_slots=sum(1 for s in result.slots if not s.ok)))
+     return CoverageRangeOut(branch_id=branch_id, days=days)
+diff --git a/lms/staff/rules.py b/lms/staff/rules.py
+new file mode 100644
+index 0000000..fdc0f3e
+--- /dev/null
++++ b/lms/staff/rules.py
+@@ -0,0 +1,118 @@
++"""Pure rules, limits and date helpers of module 19 (section 27).
++
++This file is a leaf: it imports nothing from the other files of ``lms.staff``.
++"""
++
++from __future__ import annotations
++
++import datetime
++from collections.abc import Iterator
++from typing import Protocol
++
++# --- shifts and attendance ---------------------------------------------------------------------------
++MIN_REST = datetime.timedelta(hours=11)
++CHECK_IN_EARLY = datetime.timedelta(minutes=30)
++LATE_GRACE_MINUTES = 5
++AUTO_CHECK_OUT = datetime.timedelta(minutes=60)
++MINUTES_PER_HOUR = 60
++MIN_SHIFT_MINUTES = 120
++MAX_SHIFT_MINUTES = 600
++
++# --- staff profiles ----------------------------------------------------------------------------------
++FULL_TIME_HOURS = 40
++PART_TIME_HOURS = (10, 30)
++LEAVE_DEFAULTS: dict[str, int] = {"full_time": 14, "part_time": 7}
++MAX_ANNUAL_LEAVE_DAYS = 30
++
++# --- leave -------------------------------------------------------------------------------------------
++MAX_LEAVE_DAYS = 30
++SICK_BACKDATE_DAYS = 7
++SICK_AUTO_APPROVE_DAYS = 2
++
++# --- opening hours and reports -----------------------------------------------------------------------
++MAX_OPEN_DAYS = 62
++MIN_OPEN_MINUTES = 240
++MIN_STAFF_LIMITS = (1, 10)
++
++ONE_DAY = datetime.timedelta(days=1)
++HALF_HOUR = datetime.timedelta(minutes=30)
++
++
++class _Entitlement(Protocol):
++    @property
++    def started_on(self) -> datetime.date: ...
++
++    @property
++    def annual_leave_days(self) -> int: ...
++
++
++def minutes_of_day(t: datetime.time) -> int:
++    return t.hour * MINUTES_PER_HOUR + t.minute
++
++
++def each_day(first: datetime.date, last: datetime.date) -> Iterator[datetime.date]:
++    """The days from ``first`` to ``last``, both included."""
++    day = first
++    while day <= last:
++        yield day
++        day += ONE_DAY
++
++
++def week_bounds(day: datetime.date) -> tuple[datetime.date, datetime.date]:
++    first = day - datetime.timedelta(days=day.weekday())
++    return first, first + datetime.timedelta(days=6)
++
++
++def year_bounds(year: int) -> tuple[datetime.date, datetime.date]:
++    return datetime.date(year, 1, 1), datetime.date(year, 12, 31)
++
++
++def format_hours(minutes: int) -> float:
++    return round(minutes / MINUTES_PER_HOUR, 1)
++
++
++def time_problems(start: datetime.time, end: datetime.time) -> list[dict[str, str]]:
++    """27.1: ``start_time`` before ``end_time``, 2 to 10 hours long."""
++    if start >= end:
++        return [{"field": "end_time", "problem": "end_time must be after start_time"}]
++    length = minutes_of_day(end) - minutes_of_day(start)
++    if not MIN_SHIFT_MINUTES <= length <= MAX_SHIFT_MINUTES:
++        return [{"field": "end_time", "problem": "a shift must be 2 to 10 hours long"}]
++    return []
++
++
++def weekly_hours_problems(
++    employment: str, weekly_hours: int | None, annual_leave_days: int | None
++) -> list[dict[str, str]]:
++    problems: list[dict[str, str]] = []
++    if employment == "full_time":
++        if weekly_hours != FULL_TIME_HOURS:
++            problems.append({"field": "weekly_hours", "problem": "weekly_hours must be 40 for full_time"})
++    elif weekly_hours is None or not PART_TIME_HOURS[0] <= weekly_hours <= PART_TIME_HOURS[1]:
++        problems.append({"field": "weekly_hours", "problem": "weekly_hours must be 10-30 for part_time"})
++    if annual_leave_days is None or not 0 <= annual_leave_days <= MAX_ANNUAL_LEAVE_DAYS:
++        problems.append({"field": "annual_leave_days", "problem": "annual_leave_days must be 0-30"})
++    return problems
++
++
++def hours_problems(opens_at: datetime.time, closes_at: datetime.time, min_staff: int) -> list[dict[str, str]]:
++    problems: list[dict[str, str]] = []
++    if opens_at >= closes_at:
++        problems.append({"field": "closes_at", "problem": "closes_at must be after opens_at"})
++    elif minutes_of_day(closes_at) - minutes_of_day(opens_at) < MIN_OPEN_MINUTES:
++        problems.append({"field": "closes_at", "problem": "the branch must be open at least 4 hours"})
++    if not MIN_STAFF_LIMITS[0] <= min_staff <= MIN_STAFF_LIMITS[1]:
++        problems.append({"field": "min_staff", "problem": "min_staff must be between 1 and 10"})
++    return problems
++
++
++def entitled_days(profile: _Entitlement, year: int) -> int:
++    """LIB-STF-40: for the year of ``started_on`` rounded down by the share of the year from that day."""
++    if year < profile.started_on.year:
++        return 0
++    if year > profile.started_on.year:
++        return profile.annual_leave_days
++    first, last = year_bounds(year)
++    total = (last - first).days + 1
++    remaining = (last - profile.started_on).days + 1
++    return profile.annual_leave_days * remaining // total
+diff --git a/lms/staff/schedule.py b/lms/staff/schedule.py
+index f71e66f..c4c3f6e 100644
+--- a/lms/staff/schedule.py
++++ b/lms/staff/schedule.py
+@@ -28,18 +28,26 @@ class BranchSchedule:
+     active: bool = True
+     closures: dict[datetime.date, str] = dataclasses.field(default_factory=dict)
+ 
+-    def closed_reason(self, day: datetime.date, holidays: Container[datetime.date]) -> str | None:
+-        """``weekend``, ``holiday``, ``closure: <reason>`` (or ``inactive``) for a date on which the branch is
+-        not open; ``None`` when it is open (27.1)."""
++    def closed_kind(self, day: datetime.date, holidays: Container[datetime.date]) -> str | None:
++        """``weekend``, ``holiday``, ``closure`` or ``inactive`` for a date on which the branch is not open;
++        ``None`` when it is open (27.1)."""
+         reason = day_reason(day, holidays)
+         if reason is not None:
+             return reason
+         if day in self.closures:
+-            return f"closure: {self.closures[day]}"
++            return "closure"
+         if not self.active:
+             return "inactive"
+         return None
+ 
++    def closed_reason(self, day: datetime.date, holidays: Container[datetime.date]) -> str | None:
++        """``weekend``, ``holiday``, ``closure: <reason>`` (or ``inactive``) for a date on which the branch is
++        not open; ``None`` when it is open (27.1)."""
++        kind = self.closed_kind(day, holidays)
++        if kind == "closure":
++            return f"closure: {self.closures[day]}"
++        return kind
++
+     def is_open_on(self, day: datetime.date, holidays: Container[datetime.date]) -> bool:
+         return self.closed_reason(day, holidays) is None
+ 
+@@ -57,13 +65,20 @@ def closure_map(db: Session, branch_id: int) -> dict[datetime.date, str]:
+     return {c.date: c.reason for c in db.scalars(sa.select(Closure).where(Closure.branch_id == branch_id))}
+ 
+ 
++def effective_hours(hours: BranchHours | None) -> tuple[datetime.time, datetime.time, int]:
++    """``(opens_at, closes_at, min_staff)`` of a stored record, or the defaults without one."""
++    if hours is None:
++        return DEFAULT_OPENS, DEFAULT_CLOSES, DEFAULT_MIN_STAFF
++    return hours.opens_at, hours.closes_at, hours.min_staff
++
++
+ def load_schedule(db: Session, branch_id: int) -> BranchSchedule:
+-    hours = hours_of(db, branch_id)
++    opens_at, closes_at, min_staff = effective_hours(hours_of(db, branch_id))
+     branch = db.get(Branch, branch_id)
+     return BranchSchedule(
+-        opens_at=hours.opens_at if hours is not None else DEFAULT_OPENS,
+-        closes_at=hours.closes_at if hours is not None else DEFAULT_CLOSES,
+-        min_staff=hours.min_staff if hours is not None else DEFAULT_MIN_STAFF,
++        opens_at=opens_at,
++        closes_at=closes_at,
++        min_staff=min_staff,
+         active=branch.is_active if branch is not None else True,
+         closures=closure_map(db, branch_id),
+     )
+diff --git a/lms/staff/schemas.py b/lms/staff/schemas.py
+index 05510a4..7a67492 100644
+--- a/lms/staff/schemas.py
++++ b/lms/staff/schemas.py
+@@ -11,12 +11,14 @@ from lms.core.schemas import RequestModel
+ from lms.core.timeutil import format_datetime
+ from lms.rooms.schemas import HHMM, DateValue, format_time
+ from lms.staff.models import LeaveRequest, Shift, StaffProfile
++from lms.staff.rules import format_hours
+ 
+ Employment = Literal["full_time", "part_time"]
+ ShiftStatus = Literal["planned", "cancelled", "completed", "missed"]
+ LeaveKind = Literal["annual", "sick", "unpaid"]
+ LeaveStatus = Literal["pending", "approved", "rejected", "cancelled"]
+ Id = StrictInt
++Note500 = Annotated[str, Field(max_length=500)]
+ 
+ 
+ # --- requests --------------------------------------------------------------------------------
+@@ -76,11 +78,11 @@ class LeaveCreateIn(RequestModel):
+     kind: LeaveKind
+     from_date: DateValue
+     to_date: DateValue
+-    note: Annotated[str, Field(max_length=500)] = ""
++    note: Note500 = ""
+ 
+ 
+ class DecisionIn(RequestModel):
+-    note: Annotated[str, Field(max_length=500)] | None = None
++    note: Note500 | None = None
+ 
+ 
+ # --- responses -------------------------------------------------------------------------------
+@@ -248,7 +250,7 @@ def staff_out(profile: StaffProfile, full_name: str, email: str) -> StaffOut:
+ 
+ 
+ def shift_hours(shift: Shift) -> float:
+-    return round(shift.minutes / 60, 1)
++    return format_hours(shift.minutes)
+ 
+ 
+ def shift_out(shift: Shift, staff_name: str) -> ShiftOut:
+@@ -283,6 +285,7 @@ def leave_out(leave: LeaveRequest, cancelled_shift_ids: list[int] | None = None)
+         decided_by=leave.decided_by,
+         decided_at=_dt(leave.decided_at),
+         decision_note=leave.decision_note,
++        # ``created_at`` is never null, so it uses ``format_datetime`` directly to keep the type ``str``.
+         created_at=format_datetime(leave.created_at),
+         cancelled_shift_ids=cancelled_shift_ids or [],
+     )
+diff --git a/lms/staff/shifts.py b/lms/staff/shifts.py
+index 766f6ec..c7475eb 100644
+--- a/lms/staff/shifts.py
++++ b/lms/staff/shifts.py
+@@ -9,61 +9,42 @@ from typing import Any
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import changes, record
++from lms.audit.service import changes
+ from lms.auth.models import User
+ from lms.branches.models import Branch
+-from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_found
++from lms.core.errors import Conflict, ValidationFailed
+ from lms.core.timeutil import format_datetime
+ from lms.rooms.schemas import format_time
++from lms.staff.common import audit, error, get_or_404, require_branch_active, require_ref
+ from lms.staff.models import COUNTING_STATUSES, LeaveRequest, Shift, StaffProfile
++from lms.staff.rules import (
++    AUTO_CHECK_OUT,
++    CHECK_IN_EARLY,
++    LATE_GRACE_MINUTES,
++    MIN_REST,
++    MINUTES_PER_HOUR,
++    ONE_DAY,
++    format_hours,
++    minutes_of_day,
++    time_problems,
++    week_bounds,
++)
+ from lms.staff.schedule import load_schedule
+ 
+-MIN_REST = datetime.timedelta(hours=11)
+-CHECK_IN_EARLY = datetime.timedelta(minutes=30)
+-LATE_GRACE_MINUTES = 5
+-AUTO_CHECK_OUT = datetime.timedelta(minutes=60)
+-_DAY = datetime.timedelta(days=1)
+-
+-
+-def _error(code: str, message: str, **details: Any) -> Conflict:
+-    return Conflict(message, code=code, details=details)
+-
+ 
+ def get_shift_or_404(db: Session, shift_id: int) -> Shift:
+-    shift = db.get(Shift, shift_id)
+-    if shift is None:
+-        raise NotFound(f"Shift {shift_id} does not exist", details={"resource": "shift", "id": shift_id})
+-    return shift
++    return get_or_404(db, Shift, shift_id, label="Shift", resource="shift")
+ 
+ 
+ def staff_name(db: Session, staff_id: int) -> str:
+-    stmt = sa.select(User.full_name).join(StaffProfile, StaffProfile.user_id == User.id).where(StaffProfile.id == staff_id)
++    stmt = (
++        sa.select(User.full_name)
++        .join(StaffProfile, StaffProfile.user_id == User.id)
++        .where(StaffProfile.id == staff_id)
++    )
+     return db.scalar(stmt) or ""
+ 
+ 
+-def _minutes(t: datetime.time) -> int:
+-    return t.hour * 60 + t.minute
+-
+-
+-def time_problems(start: datetime.time, end: datetime.time) -> list[dict[str, str]]:
+-    """27.1: ``start_time`` before ``end_time``, 2 to 10 hours long."""
+-    if start >= end:
+-        return [{"field": "end_time", "problem": "end_time must be after start_time"}]
+-    length = _minutes(end) - _minutes(start)
+-    if not 120 <= length <= 600:
+-        return [{"field": "end_time", "problem": "a shift must be 2 to 10 hours long"}]
+-    return []
+-
+-
+-def format_hours(minutes: int) -> float:
+-    return round(minutes / 60, 1)
+-
+-
+-def week_bounds(day: datetime.date) -> tuple[datetime.date, datetime.date]:
+-    first = day - datetime.timedelta(days=day.weekday())
+-    return first, first + datetime.timedelta(days=6)
+-
+-
+ def counting_shifts(
+     db: Session, staff_id: int, first: datetime.date, last: datetime.date, *, exclude_id: int | None = None
+ ) -> list[Shift]:
+@@ -78,38 +59,34 @@ def counting_shifts(
+ # --- checks of LIB-STF-19 ------------------------------------------------------------------------
+ 
+ 
+-def check_shift(
++def _check_branch_and_staff(profile: StaffProfile, branch: Branch) -> None:
++    require_branch_active(branch, "branch_id")
++    if not profile.is_active:
++        raise error("STAFF_INACTIVE", "The staff profile is inactive")
++
++
++def _check_opening_hours(
+     db: Session,
+-    now: datetime.datetime,
+     holidays: Container[datetime.date],
+-    profile: StaffProfile,
+     branch: Branch,
+     day: datetime.date,
+     start: datetime.time,
+     end: datetime.time,
+-    *,
+-    exclude_id: int | None = None,
+ ) -> None:
+-    """The nine checks of LIB-STF-19, in order."""
+-    if not branch.is_active:
+-        raise _error("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", field="branch_id", id=branch.id)
+-    if not profile.is_active:
+-        raise _error("STAFF_INACTIVE", "The staff profile is inactive")
+-    if day < now.date():
+-        raise _error("SHIFT_IN_PAST", "The shift date is in the past")
+     schedule = load_schedule(db, branch.id)
+-    reason = schedule.closed_reason(day, holidays)
+-    if reason is not None:
+-        raise _error(
+-            "BRANCH_NOT_OPEN", "The branch is not open on this date", reason=reason.split(":")[0], date=day.isoformat()
+-        )
++    kind = schedule.closed_kind(day, holidays)
++    if kind is not None:
++        raise error("BRANCH_NOT_OPEN", "The branch is not open on this date", reason=kind, date=day.isoformat())
+     if start < schedule.opens_at or end > schedule.closes_at:
+-        raise _error(
++        raise error(
+             "OUTSIDE_BRANCH_HOURS",
+             "The shift is outside the opening hours of the branch",
+             opens_at=format_time(schedule.opens_at),
+             closes_at=format_time(schedule.closes_at),
+         )
++
++
++def _check_leave(db: Session, profile: StaffProfile, day: datetime.date) -> None:
+     leave_id = db.scalar(
+         sa.select(sa.func.min(LeaveRequest.id)).where(
+             LeaveRequest.staff_id == profile.id,
+@@ -119,12 +96,16 @@ def check_shift(
+         )
+     )
+     if leave_id is not None:
+-        raise _error("STAFF_ON_LEAVE", "The staff member is on leave on this date", leave_id=leave_id)
++        raise error("STAFF_ON_LEAVE", "The staff member is on leave on this date", leave_id=leave_id)
++
+ 
+-    around = counting_shifts(db, profile.id, day - _DAY, day + _DAY, exclude_id=exclude_id)
++def _check_overlap(around: list[Shift], day: datetime.date, start: datetime.time, end: datetime.time) -> None:
+     overlapping = [s.id for s in around if s.date == day and s.start_time < end and start < s.end_time]
+     if overlapping:
+-        raise _error("SHIFT_OVERLAP", "The staff member has an overlapping shift", shift_id=min(overlapping))
++        raise error("SHIFT_OVERLAP", "The staff member has an overlapping shift", shift_id=min(overlapping))
++
++
++def _check_rest(around: list[Shift], day: datetime.date, start: datetime.time, end: datetime.time) -> None:
+     start_at = datetime.datetime.combine(day, start)
+     end_at = datetime.datetime.combine(day, end)
+     for other in around:
+@@ -134,12 +115,21 @@ def check_shift(
+         other_end = datetime.datetime.combine(other.date, other.end_time)
+         gap = start_at - other_end if other.date < day else other_start - end_at
+         if gap < MIN_REST:
+-            raise _error("REST_PERIOD_TOO_SHORT", "Less than 11 hours of rest between shifts", shift_id=other.id)
++            raise error("REST_PERIOD_TOO_SHORT", "Less than 11 hours of rest between shifts", shift_id=other.id)
+ 
++
++def _check_weekly_hours(
++    db: Session,
++    profile: StaffProfile,
++    day: datetime.date,
++    start: datetime.time,
++    end: datetime.time,
++    exclude_id: int | None,
++) -> None:
+     first, last = week_bounds(day)
+     planned = sum(s.minutes for s in counting_shifts(db, profile.id, first, last, exclude_id=exclude_id))
+-    if planned + (_minutes(end) - _minutes(start)) > profile.weekly_hours * 60:
+-        raise _error(
++    if planned + (minutes_of_day(end) - minutes_of_day(start)) > profile.weekly_hours * MINUTES_PER_HOUR:
++        raise error(
+             "WEEKLY_HOURS_EXCEEDED",
+             "The weekly hours of the staff member are exceeded",
+             planned_hours=format_hours(planned),
+@@ -147,18 +137,28 @@ def check_shift(
+         )
+ 
+ 
+-def _profile_or_404(db: Session, field: str, staff_id: int) -> StaffProfile:
+-    profile = db.get(StaffProfile, staff_id)
+-    if profile is None:
+-        raise reference_not_found(field, staff_id)
+-    return profile
+-
+-
+-def _branch_or_404(db: Session, field: str, branch_id: int) -> Branch:
+-    branch = db.get(Branch, branch_id)
+-    if branch is None:
+-        raise reference_not_found(field, branch_id)
+-    return branch
++def check_shift(
++    db: Session,
++    now: datetime.datetime,
++    holidays: Container[datetime.date],
++    profile: StaffProfile,
++    branch: Branch,
++    day: datetime.date,
++    start: datetime.time,
++    end: datetime.time,
++    *,
++    exclude_id: int | None = None,
++) -> None:
++    """The nine checks of LIB-STF-19, in order."""
++    _check_branch_and_staff(profile, branch)
++    if day < now.date():
++        raise error("SHIFT_IN_PAST", "The shift date is in the past")
++    _check_opening_hours(db, holidays, branch, day, start, end)
++    _check_leave(db, profile, day)
++    around = counting_shifts(db, profile.id, day - ONE_DAY, day + ONE_DAY, exclude_id=exclude_id)
++    _check_overlap(around, day, start, end)
++    _check_rest(around, day, start, end)
++    _check_weekly_hours(db, profile, day, start, end, exclude_id)
+ 
+ 
+ def _snapshot(shift: Shift) -> dict[str, Any]:
+@@ -171,6 +171,15 @@ def _snapshot(shift: Shift) -> dict[str, Any]:
+     }
+ 
+ 
++def _add_shift(
++    db: Session, staff_id: int, branch_id: int, day: datetime.date, start: datetime.time, end: datetime.time
++) -> Shift:
++    shift = Shift(staff_id=staff_id, branch_id=branch_id, date=day, start_time=start, end_time=end, status="planned")
++    db.add(shift)
++    db.flush()
++    return shift
++
++
+ def create_shift(
+     db: Session,
+     now: datetime.datetime,
+@@ -187,23 +196,11 @@ def create_shift(
+     problems = time_problems(start, end)
+     if problems:
+         raise ValidationFailed(problems)
+-    profile = _profile_or_404(db, "staff_id", staff_id)
+-    branch = _branch_or_404(db, "branch_id", branch_id)
++    profile = require_ref(db, StaffProfile, "staff_id", staff_id)
++    branch = require_ref(db, Branch, "branch_id", branch_id)
+     check_shift(db, now, holidays, profile, branch, day, start, end)
+-    shift = Shift(
+-        staff_id=profile.id, branch_id=branch.id, date=day, start_time=start, end_time=end, status="planned"
+-    )
+-    db.add(shift)
+-    db.flush()
+-    record(
+-        db,
+-        at=now,
+-        event="shift_planned",
+-        actor_user_id=actor.id,
+-        entity_type="shift",
+-        entity_id=shift.id,
+-        details=_snapshot(shift),
+-    )
++    shift = _add_shift(db, profile.id, branch.id, day, start, end)
++    audit(db, now, actor.id, "shift_planned", "shift", shift.id, _snapshot(shift))
+     return shift
+ 
+ 
+@@ -211,6 +208,11 @@ def has_started(shift: Shift, now: datetime.datetime) -> bool:
+     return shift.start_at <= now
+ 
+ 
++def is_changeable(shift: Shift, now: datetime.datetime) -> bool:
++    """A planned shift that has not started and has not been checked in."""
++    return shift.status == "planned" and not has_started(shift, now) and shift.checked_in_at is None
++
++
+ def update_shift(
+     db: Session,
+     now: datetime.datetime,
+@@ -230,54 +232,37 @@ def update_shift(
+     problems = time_problems(new["start_time"], new["end_time"])
+     if problems:
+         raise ValidationFailed(problems)
+-    profile = _profile_or_404(db, "staff_id", new["staff_id"])
+-    branch = _branch_or_404(db, "branch_id", new["branch_id"])
+-    if shift.status != "planned" or has_started(shift, now) or shift.checked_in_at is not None:
+-        raise _error("SHIFT_NOT_CHANGEABLE", "The shift cannot be changed", status=shift.status)
++    profile = require_ref(db, StaffProfile, "staff_id", new["staff_id"])
++    branch = require_ref(db, Branch, "branch_id", new["branch_id"])
++    if not is_changeable(shift, now):
++        raise error("SHIFT_NOT_CHANGEABLE", "The shift cannot be changed", status=shift.status)
+     check_shift(
+         db, now, holidays, profile, branch, new["date"], new["start_time"], new["end_time"], exclude_id=shift.id
+     )
+     old = _snapshot(shift)
+-    shift.staff_id = profile.id
+-    shift.branch_id = branch.id
+-    shift.date = new["date"]
+-    shift.start_time = new["start_time"]
+-    shift.end_time = new["end_time"]
+-    diff = changes(old, _snapshot(shift))
+-    record(
+-        db, at=now, event="shift_updated", actor_user_id=actor.id, entity_type="shift", entity_id=shift.id, details=diff
+-    )
++    for name, value in new.items():
++        setattr(shift, name, value)
++    audit(db, now, actor.id, "shift_updated", "shift", shift.id, changes(old, _snapshot(shift)))
+     return shift
+ 
+ 
+-def cancel_shift(
+-    db: Session, now: datetime.datetime, actor_id: int | None, shift: Shift, reason: str
+-) -> Shift:
++def cancel_shift(db: Session, now: datetime.datetime, actor_id: int | None, shift: Shift, reason: str) -> Shift:
+     """Set a shift to ``cancelled`` with ``reason`` (LIB-STF-04, 11, 23, 39)."""
+     shift.status = "cancelled"
+     shift.cancel_reason = reason
+-    record(
+-        db,
+-        at=now,
+-        event="shift_cancelled",
+-        actor_user_id=actor_id,
+-        entity_type="shift",
+-        entity_id=shift.id,
+-        details={"reason": reason, "staff_id": shift.staff_id, "date": shift.date.isoformat()},
+-    )
++    details = {"reason": reason, "staff_id": shift.staff_id, "date": shift.date.isoformat()}
++    audit(db, now, actor_id, "shift_cancelled", "shift", shift.id, details)
+     return shift
+ 
+ 
+ def cancel_by_request(db: Session, now: datetime.datetime, actor: User, shift: Shift) -> Shift:
+     """LIB-STF-23."""
+-    if shift.status != "planned" or has_started(shift, now) or shift.checked_in_at is not None:
+-        raise _error("SHIFT_NOT_CHANGEABLE", "The shift cannot be cancelled", status=shift.status)
++    if not is_changeable(shift, now):
++        raise error("SHIFT_NOT_CHANGEABLE", "The shift cannot be cancelled", status=shift.status)
+     return cancel_shift(db, now, actor.id, shift, "staff_request")
+ 
+ 
+-def planned_shifts(
+-    db: Session, *conditions: sa.ColumnElement[bool]
+-) -> list[Shift]:
++def planned_shifts(db: Session, *conditions: sa.ColumnElement[bool]) -> list[Shift]:
+     stmt = (
+         sa.select(Shift)
+         .where(Shift.status == "planned", *conditions)
+@@ -295,23 +280,52 @@ def shift_list_stmt(
+     last: datetime.date | None = None,
+ ) -> sa.Select[tuple[Shift]]:
+     """LIB-STF-24."""
+-    stmt = sa.select(Shift).order_by(Shift.date, Shift.start_time, Shift.id)
++    conditions: list[sa.ColumnElement[bool]] = []
+     if staff_id is not None:
+-        stmt = stmt.where(Shift.staff_id == staff_id)
++        conditions.append(Shift.staff_id == staff_id)
+     if branch_id is not None:
+-        stmt = stmt.where(Shift.branch_id == branch_id)
++        conditions.append(Shift.branch_id == branch_id)
+     if status is not None:
+-        stmt = stmt.where(Shift.status == status)
++        conditions.append(Shift.status == status)
+     if first is not None:
+-        stmt = stmt.where(Shift.date >= first)
++        conditions.append(Shift.date >= first)
+     if last is not None:
+-        stmt = stmt.where(Shift.date <= last)
+-    return stmt
++        conditions.append(Shift.date <= last)
++    return sa.select(Shift).where(*conditions).order_by(Shift.date, Shift.start_time, Shift.id)
+ 
+ 
+ # --- copy a week -----------------------------------------------------------------------------------
+ 
+ 
++def _week_copy_problems(
++    from_week: datetime.date, to_week: datetime.date, today: datetime.date
++) -> list[dict[str, str]]:
++    problems: list[dict[str, str]] = []
++    if from_week.weekday() != 0:
++        problems.append({"field": "from_week", "problem": "from_week must be a Monday"})
++    if to_week.weekday() != 0:
++        problems.append({"field": "to_week", "problem": "to_week must be a Monday"})
++    if to_week <= today:
++        problems.append({"field": "to_week", "problem": "to_week must be after today"})
++    if to_week <= from_week:
++        problems.append({"field": "to_week", "problem": "to_week must be after from_week"})
++    return problems
++
++
++def _source_shifts(db: Session, branch_id: int, from_week: datetime.date) -> list[Shift]:
++    stmt = (
++        sa.select(Shift)
++        .where(
++            Shift.branch_id == branch_id,
++            Shift.status.in_(COUNTING_STATUSES),
++            Shift.date >= from_week,
++            Shift.date <= week_bounds(from_week)[1],
++        )
++        .order_by(Shift.date, Shift.start_time, Shift.id)
++    )
++    return list(db.scalars(stmt))
++
++
+ def copy_week(
+     db: Session,
+     now: datetime.datetime,
+@@ -323,35 +337,15 @@ def copy_week(
+     to_week: datetime.date,
+ ) -> tuple[int, list[dict[str, Any]]]:
+     """LIB-STF-25."""
+-    problems: list[dict[str, str]] = []
+-    if from_week.weekday() != 0:
+-        problems.append({"field": "from_week", "problem": "from_week must be a Monday"})
+-    if to_week.weekday() != 0:
+-        problems.append({"field": "to_week", "problem": "to_week must be a Monday"})
+-    if to_week <= now.date():
+-        problems.append({"field": "to_week", "problem": "to_week must be after today"})
+-    if to_week <= from_week:
+-        problems.append({"field": "to_week", "problem": "to_week must be after from_week"})
++    problems = _week_copy_problems(from_week, to_week, now.date())
+     if problems:
+         raise ValidationFailed(problems)
+-    branch = _branch_or_404(db, "branch_id", branch_id)
++    branch = require_ref(db, Branch, "branch_id", branch_id)
+ 
+     offset = to_week - from_week
+-    sources = list(
+-        db.scalars(
+-            sa.select(Shift)
+-            .where(
+-                Shift.branch_id == branch.id,
+-                Shift.status.in_(COUNTING_STATUSES),
+-                Shift.date >= from_week,
+-                Shift.date <= from_week + datetime.timedelta(days=6),
+-            )
+-            .order_by(Shift.date, Shift.start_time, Shift.id)
+-        )
+-    )
+     created = 0
+     skipped: list[dict[str, Any]] = []
+-    for source in sources:
++    for source in _source_shifts(db, branch.id, from_week):
+         profile = db.get(StaffProfile, source.staff_id)
+         assert profile is not None
+         day = source.date + offset
+@@ -360,32 +354,16 @@ def copy_week(
+         except Conflict as exc:
+             skipped.append({"source_shift_id": source.id, "error_code": exc.code})
+             continue
+-        shift = Shift(
+-            staff_id=profile.id,
+-            branch_id=branch.id,
+-            date=day,
+-            start_time=source.start_time,
+-            end_time=source.end_time,
+-            status="planned",
+-        )
+-        db.add(shift)
+-        db.flush()
++        _add_shift(db, profile.id, branch.id, day, source.start_time, source.end_time)
+         created += 1
+-    record(
+-        db,
+-        at=now,
+-        event="shifts_copied",
+-        actor_user_id=actor.id,
+-        entity_type="shift",
+-        entity_id=None,
+-        details={
+-            "branch_id": branch.id,
+-            "from_week": from_week.isoformat(),
+-            "to_week": to_week.isoformat(),
+-            "created": created,
+-            "skipped": len(skipped),
+-        },
+-    )
++    details = {
++        "branch_id": branch.id,
++        "from_week": from_week.isoformat(),
++        "to_week": to_week.isoformat(),
++        "created": created,
++        "skipped": len(skipped),
++    }
++    audit(db, now, actor.id, "shifts_copied", "shift", None, details)
+     return created, skipped
+ 
+ 
+@@ -398,75 +376,67 @@ def _worked_minutes(shift: Shift, until: datetime.datetime) -> int:
+     return max(int((min(until, shift.end_at) - begin).total_seconds() // 60), 0)
+ 
+ 
++def _late_minutes(now: datetime.datetime, shift: Shift) -> int:
++    """Minutes after the start of the shift; 0 within the grace period."""
++    late = now - shift.start_at
++    if late > datetime.timedelta(minutes=LATE_GRACE_MINUTES):
++        return int(late.total_seconds() // 60)
++    return 0
++
++
+ def check_in(db: Session, now: datetime.datetime, actor: User, shift: Shift) -> Shift:
+     """LIB-STF-29, LIB-STF-30."""
+     if shift.status != "planned" or shift.checked_in_at is not None:
+-        raise _error("SHIFT_NOT_CHANGEABLE", "The shift cannot be checked in", status=shift.status)
++        raise error("SHIFT_NOT_CHANGEABLE", "The shift cannot be checked in", status=shift.status)
+     earliest = shift.start_at - CHECK_IN_EARLY
+     if now < earliest:
+-        raise _error("CHECK_IN_TOO_EARLY", "Check-in is not open yet", opens_at=format_datetime(earliest))
++        raise error("CHECK_IN_TOO_EARLY", "Check-in is not open yet", opens_at=format_datetime(earliest))
+     if now >= shift.end_at:
+-        raise _error("SHIFT_OVER", "The shift is over")
++        raise error("SHIFT_OVER", "The shift is over")
+     shift.checked_in_at = now
+-    late = now - shift.start_at
+-    shift.late_minutes = (
+-        int(late.total_seconds() // 60) if late > datetime.timedelta(minutes=LATE_GRACE_MINUTES) else 0
+-    )
+-    record(
+-        db,
+-        at=now,
+-        event="shift_checked_in",
+-        actor_user_id=actor.id,
+-        entity_type="shift",
+-        entity_id=shift.id,
+-        details={"late_minutes": shift.late_minutes},
+-    )
++    shift.late_minutes = _late_minutes(now, shift)
++    audit(db, now, actor.id, "shift_checked_in", "shift", shift.id, {"late_minutes": shift.late_minutes})
+     return shift
+ 
+ 
+ def check_out(db: Session, now: datetime.datetime, actor: User, shift: Shift) -> Shift:
+     """LIB-STF-31."""
+     if shift.status != "planned":
+-        raise _error("SHIFT_NOT_CHANGEABLE", "The shift cannot be checked out", status=shift.status)
++        raise error("SHIFT_NOT_CHANGEABLE", "The shift cannot be checked out", status=shift.status)
+     if shift.checked_in_at is None:
+-        raise _error("NOT_CHECKED_IN", "The shift has not been checked in")
++        raise error("NOT_CHECKED_IN", "The shift has not been checked in")
+     shift.checked_out_at = now
+     shift.status = "completed"
+     shift.worked_minutes = _worked_minutes(shift, now)
+-    record(
+-        db,
+-        at=now,
+-        event="shift_checked_out",
+-        actor_user_id=actor.id,
+-        entity_type="shift",
+-        entity_id=shift.id,
+-        details={"worked_minutes": shift.worked_minutes},
+-    )
++    audit(db, now, actor.id, "shift_checked_out", "shift", shift.id, {"worked_minutes": shift.worked_minutes})
+     return shift
+ 
+ 
++def _mark_missed(shift: Shift, now: datetime.datetime) -> bool:
++    """Mark a never checked-in shift that is over as ``missed``; whether it was marked."""
++    if shift.end_at < now:
++        shift.status = "missed"
++        return True
++    return False
++
++
++def _auto_check_out(shift: Shift) -> None:
++    shift.status = "completed"
++    shift.checked_out_at = shift.end_at + AUTO_CHECK_OUT
++    shift.worked_minutes = _worked_minutes(shift, shift.end_at)
++
++
+ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]:
+     """LIB-STF-32."""
+     missed = auto = 0
+     for shift in planned_shifts(db, Shift.date <= now.date()):
+         if shift.checked_in_at is None:
+-            if shift.end_at < now:
+-                shift.status = "missed"
++            if _mark_missed(shift, now):
+                 missed += 1
+         elif shift.end_at + AUTO_CHECK_OUT < now:
+-            shift.status = "completed"
+-            shift.checked_out_at = shift.end_at + AUTO_CHECK_OUT
+-            shift.worked_minutes = _worked_minutes(shift, shift.end_at)
++            _auto_check_out(shift)
+             auto += 1
+-    record(
+-        db,
+-        at=now,
+-        event="staff_processed",
+-        actor_user_id=actor.id,
+-        entity_type="staff",
+-        entity_id=None,
+-        details={"missed": missed, "auto_checked_out": auto},
+-    )
++    audit(db, now, actor.id, "staff_processed", "staff", None, {"missed": missed, "auto_checked_out": auto})
+     return missed, auto

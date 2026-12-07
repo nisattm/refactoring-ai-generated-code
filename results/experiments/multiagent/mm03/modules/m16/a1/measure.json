@@ -1,0 +1,26 @@
+{
+  "label": "mm03-modules-m16-a1",
+  "code_sha": "507ef15d94cb3ab7d1ccca4b9e841c3b602c9695",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 46.2
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 364.3
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 19.3
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}

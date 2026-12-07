@@ -1,0 +1,2446 @@
+diff --git a/lms/courses/accrual.py b/lms/courses/accrual.py
+index 29bcb86..a231742 100644
+--- a/lms/courses/accrual.py
++++ b/lms/courses/accrual.py
+@@ -12,17 +12,27 @@ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+ from lms.core.money import ZERO
+-from lms.courses.models import ReserveLoan
++from lms.courses.models import LOAN_OPEN, ReserveLoan
+ from lms.courses.rules import late_fee_amount, late_minutes_between
+ 
+ 
++def open_loan_clause(member_id: int) -> sa.ColumnElement[bool]:
++    """The member's open reserve loans."""
++    return sa.and_(ReserveLoan.member_id == member_id, ReserveLoan.status == LOAN_OPEN)
++
++
++def overdue_clause(now: datetime.datetime) -> sa.ColumnElement[bool]:
++    """Open reserve loans whose due time is before ``now``."""
++    return sa.and_(ReserveLoan.status == LOAN_OPEN, ReserveLoan.due_at < now)
++
++
+ def is_overdue(loan: ReserveLoan, now: datetime.datetime) -> bool:
+-    return loan.status == "open" and now > loan.due_at
++    return loan.status == LOAN_OPEN and now > loan.due_at
+ 
+ 
+ def accrued_late_fee(loan: ReserveLoan, now: datetime.datetime) -> Decimal:
+     """LIB-CRS-29 with ``now`` as the closing time; zero for a closed loan."""
+-    if loan.status != "open":
++    if loan.status != LOAN_OPEN:
+         return ZERO
+     return late_fee_amount(loan.loan_period, late_minutes_between(loan.due_at, now))
+ 
+@@ -30,7 +40,7 @@ def accrued_late_fee(loan: ReserveLoan, now: datetime.datetime) -> Decimal:
+ def overdue_open_loans(db: Session, member_id: int, now: datetime.datetime) -> list[ReserveLoan]:
+     stmt = (
+         sa.select(ReserveLoan)
+-        .where(ReserveLoan.member_id == member_id, ReserveLoan.status == "open", ReserveLoan.due_at < now)
++        .where(ReserveLoan.member_id == member_id, overdue_clause(now))
+         .order_by(ReserveLoan.id)
+     )
+     return list(db.scalars(stmt))
+@@ -42,14 +52,14 @@ def accrued_reserve_late_fees(db: Session, member_id: int, now: datetime.datetim
+ 
+ 
+ def count_overdue(db: Session, member_id: int, now: datetime.datetime) -> int:
+-    stmt = sa.select(sa.func.count()).select_from(ReserveLoan).where(
+-        ReserveLoan.member_id == member_id, ReserveLoan.status == "open", ReserveLoan.due_at < now
++    stmt = (
++        sa.select(sa.func.count())
++        .select_from(ReserveLoan)
++        .where(ReserveLoan.member_id == member_id, overdue_clause(now))
+     )
+     return db.scalar(stmt) or 0
+ 
+ 
+ def count_open(db: Session, member_id: int) -> int:
+-    stmt = sa.select(sa.func.count()).select_from(ReserveLoan).where(
+-        ReserveLoan.member_id == member_id, ReserveLoan.status == "open"
+-    )
++    stmt = sa.select(sa.func.count()).select_from(ReserveLoan).where(open_loan_clause(member_id))
+     return db.scalar(stmt) or 0
+diff --git a/lms/courses/common.py b/lms/courses/common.py
+new file mode 100644
+index 0000000..e6aa829
+--- /dev/null
++++ b/lms/courses/common.py
+@@ -0,0 +1,71 @@
++"""Helpers shared by the files of module 21: errors, lookups, audit entries and common guards.
++
++Imports only the core errors, the audit log and the models of this module, so it creates no import cycle.
++"""
++
++from __future__ import annotations
++
++import datetime
++from typing import Any, TypeVar
++
++from sqlalchemy.orm import Session
++
++from lms.audit.service import record
++from lms.core.errors import Conflict, NotFound
++from lms.courses.models import COURSE_CLOSED, ITEM_REMOVED, LOAN_OPEN, Course, ReadingListItem, ReserveLoan
++
++T = TypeVar("T")
++
++
++def error(code: str, message: str, **details: Any) -> Conflict:
++    """A business-rule conflict with the given module error code."""
++    return Conflict(message, code=code, details=details)
++
++
++def get_or_404(db: Session, model: type[T], id: int, label: str, resource: str) -> T:
++    """The row of ``model`` with the id, or ``NotFound`` saying ``"<label> <id> does not exist"``."""
++    obj = db.get(model, id)
++    if obj is None:
++        raise NotFound(f"{label} {id} does not exist", details={"resource": resource, "id": id})
++    return obj
++
++
++def audit(
++    db: Session,
++    now: datetime.datetime,
++    actor_user_id: int | None,
++    event: str,
++    entity_type: str,
++    entity_id: int | None,
++    details: dict[str, Any],
++) -> None:
++    """Write one audit log entry at ``now``."""
++    record(
++        db,
++        at=now,
++        event=event,
++        actor_user_id=actor_user_id,
++        entity_type=entity_type,
++        entity_id=entity_id,
++        details=details,
++    )
++
++
++def require_course_not_closed(course: Course) -> None:
++    if course.status == COURSE_CLOSED:
++        raise error("INVALID_COURSE_STATUS", "The course is closed", status=course.status)
++
++
++def require_item_not_removed(item: ReadingListItem) -> None:
++    if item.status == ITEM_REMOVED:
++        raise error("ITEM_REMOVED", "The reading list item was removed", id=item.id)
++
++
++def require_loan_open(loan: ReserveLoan) -> None:
++    if loan.status != LOAN_OPEN:
++        raise error("RESERVE_LOAN_NOT_OPEN", "The reserve loan is not open", status=loan.status)
++
++
++def require_course_running(course: Course, today: datetime.date) -> None:
++    if not course.is_running_on(today):
++        raise error("COURSE_NOT_RUNNING", "The course is not running today", status=course.status)
+diff --git a/lms/courses/courses.py b/lms/courses/courses.py
+index d34df2c..ed8fe39 100644
+--- a/lms/courses/courses.py
++++ b/lms/courses/courses.py
+@@ -9,75 +9,60 @@ from typing import Any
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import changes, record
++from lms.audit.service import changes
+ from lms.auth.models import User
+ from lms.branches.models import Branch
+ from lms.catalog.models import Copy
+-from lms.core.errors import Conflict, NotFound, ValidationFailed
++from lms.core.errors import Conflict, ValidationFailed
+ from lms.core.text import normalize
+-from lms.courses import placement
+-from lms.courses.models import Course, Enrollment, ReadingListItem, ReserveLoan
+-from lms.courses.reserve import take_all_off_reserve
+-from lms.courses.schemas import (
+-    CourseOut,
+-    EnrollmentOut,
+-    EnrollResultOut,
+-    SkippedOut,
+-    check_span,
+-    course_fields,
+-    enrollment_out,
++from lms.courses.common import audit, error, get_or_404, require_course_not_closed
++from lms.courses.enrollment import (  # noqa: F401  (re-exported: ``lms.api.courses`` uses them from here)
++    drop,
++    enroll,
++    enrollment_list_stmt,
++    get_enrollment_or_404,
++    to_enrollment_out,
++)
++from lms.courses.models import (
++    COURSE_ACTIVE,
++    COURSE_CLOSED,
++    COURSE_DRAFT,
++    ENROLLED,
++    OPEN_COURSE_STATUSES,
++    Course,
++    Enrollment,
++    ReserveLoan,
+ )
+-from lms.courses.usage import drop_enrollment
++from lms.courses.queries import (
++    count_enrolled,
++    count_items,
++    count_reserved_for_course,
++    enrolled_member_ids,
++    is_enrolled,
++    open_loan_ids,
++)
++from lms.courses.reserve import take_all_off_reserve
++from lms.courses.schemas import CourseOut, check_span, course_out
+ from lms.members.models import Member
+ from lms.notifications.service import notify_course
+ 
+ 
+-def _error(code: str, message: str, **details: Any) -> Conflict:
+-    return Conflict(message, code=code, details=details)
+-
+-
+ def get_course_or_404(db: Session, course_id: int) -> Course:
+-    course = db.get(Course, course_id)
+-    if course is None:
+-        raise NotFound(f"Course {course_id} does not exist", details={"resource": "course", "id": course_id})
+-    return course
++    return get_or_404(db, Course, course_id, "Course", "course")
+ 
+ 
+ # --- representation and visibility ------------------------------------------------------------
+ 
+ 
+-def count_enrolled(db: Session, course_id: int) -> int:
+-    stmt = sa.select(sa.func.count()).select_from(Enrollment).where(
+-        Enrollment.course_id == course_id, Enrollment.status == "enrolled"
+-    )
+-    return db.scalar(stmt) or 0
+-
+-
+-def count_items(db: Session, course_id: int) -> int:
+-    stmt = sa.select(sa.func.count()).select_from(ReadingListItem).where(
+-        ReadingListItem.course_id == course_id, ReadingListItem.status != "removed"
+-    )
+-    return db.scalar(stmt) or 0
+-
+-
+ def to_out(db: Session, course: Course) -> CourseOut:
+-    return CourseOut(
+-        **course_fields(
+-            course,
+-            enrolled=count_enrolled(db, course.id),
+-            items=count_items(db, course.id),
+-            copies_on_reserve=placement.count_reserved_for_course(db, course.id),
+-        )
++    return course_out(
++        course,
++        enrolled=count_enrolled(db, course.id),
++        items=count_items(db, course.id),
++        copies_on_reserve=count_reserved_for_course(db, course.id),
+     )
+ 
+ 
+-def is_enrolled(db: Session, course_id: int, member_id: int) -> bool:
+-    stmt = sa.select(Enrollment.id).where(
+-        Enrollment.course_id == course_id, Enrollment.member_id == member_id, Enrollment.status == "enrolled"
+-    )
+-    return db.scalar(stmt.limit(1)) is not None
+-
+-
+ def member_role(db: Session, course: Course, member_id: int | None) -> str | None:
+     """``"instructor"``, ``"student"`` or ``None`` when the member may not see the course (LIB-CRS-05)."""
+     if member_id is None:
+@@ -88,7 +73,9 @@ def member_role(db: Session, course: Course, member_id: int | None) -> str | Non
+ 
+ 
+ def _visible_to_member(member_id: int | None) -> sa.ColumnElement[bool]:
+-    enrolled = sa.select(Enrollment.course_id).where(Enrollment.member_id == member_id, Enrollment.status == "enrolled")
++    enrolled = sa.select(Enrollment.course_id).where(
++        Enrollment.member_id == member_id, Enrollment.status == ENROLLED
++    )
+     return sa.or_(Course.instructor_id == member_id, Course.id.in_(enrolled))
+ 
+ 
+@@ -103,18 +90,18 @@ def course_list_stmt(
+ ) -> sa.Select[tuple[Course]]:
+     """LIB-CRS-05 (``q`` is applied by the caller). With ``only_member`` the courses are limited to those the
+     member is enrolled in or teaches."""
+-    stmt = sa.select(Course).order_by(Course.term, Course.code, Course.id)
++    conditions: list[sa.ColumnElement[bool]] = []
+     if only_member:
+-        stmt = stmt.where(_visible_to_member(member_id))
++        conditions.append(_visible_to_member(member_id))
+     if term is not None:
+-        stmt = stmt.where(Course.term == term)
++        conditions.append(Course.term == term)
+     if branch_id is not None:
+-        stmt = stmt.where(Course.branch_id == branch_id)
++        conditions.append(Course.branch_id == branch_id)
+     if instructor_id is not None:
+-        stmt = stmt.where(Course.instructor_id == instructor_id)
++        conditions.append(Course.instructor_id == instructor_id)
+     if status is not None:
+-        stmt = stmt.where(Course.status == status)
+-    return stmt
++        conditions.append(Course.status == status)
++    return sa.select(Course).where(*conditions).order_by(Course.term, Course.code, Course.id)
+ 
+ 
+ def matches_query(course: Course, q: str) -> bool:
+@@ -130,10 +117,13 @@ def check_course(
+ ) -> None:
+     """The three checks of LIB-CRS-02, in order."""
+     if not branch.is_active:
+-        raise _error("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", field="branch_id", id=branch.id)
++        raise error("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", field="branch_id", id=branch.id)
+     if instructor.status == "passive" or instructor.membership_type != "academic":
+-        raise _error(
+-            "INSTRUCTOR_NOT_ACADEMIC", "The instructor must be an active academic member", field="instructor_id", id=instructor.id
++        raise error(
++            "INSTRUCTOR_NOT_ACADEMIC",
++            "The instructor must be an active academic member",
++            field="instructor_id",
++            id=instructor.id,
+         )
+     stmt = sa.select(Course.id).where(Course.code == code, Course.term == term)
+     if exclude_id is not None:
+@@ -158,7 +148,11 @@ def _course_details(course: Course) -> dict[str, Any]:
+ # --- LIB-CRS-01 ---------------------------------------------------------------------------------
+ 
+ 
+-def create_course(db: Session, now: datetime.datetime, actor: User, fields: dict[str, Any]) -> Course:
++def _creation_problems(
++    db: Session, now: datetime.datetime, fields: dict[str, Any]
++) -> tuple[list[dict[str, str]], Member | None, Branch | None]:
++    """The validation problems of a new course (in the order ``ends_on``, ``instructor_id``, ``branch_id``) and the
++    instructor and branch that were found."""
+     problems: list[dict[str, str]] = []
+     if fields["ends_on"] < now.date():
+         problems.append({"field": "ends_on", "problem": "ends_on must not be before today"})
+@@ -168,39 +162,33 @@ def create_course(db: Session, now: datetime.datetime, actor: User, fields: dict
+     branch = db.get(Branch, fields["branch_id"])
+     if branch is None:
+         problems.append({"field": "branch_id", "problem": f"branch {fields['branch_id']} does not exist"})
+-    if problems:
++    return problems, instructor, branch
++
++
++def create_course(db: Session, now: datetime.datetime, actor: User, fields: dict[str, Any]) -> Course:
++    problems, instructor, branch = _creation_problems(db, now, fields)
++    if problems or instructor is None or branch is None:
+         raise ValidationFailed(problems)
+-    assert instructor is not None and branch is not None
+     check_course(db, branch, instructor, fields["code"], fields["term"])
+-    course = Course(**fields, status="draft", created_at=now)
++    course = Course(**fields, status=COURSE_DRAFT, created_at=now)
+     db.add(course)
+     db.flush()
+-    record(
+-        db,
+-        at=now,
+-        event="course_created",
+-        actor_user_id=actor.id,
+-        entity_type="course",
+-        entity_id=course.id,
+-        details=_course_details(course),
+-    )
++    audit(db, now, actor.id, "course_created", "course", course.id, _course_details(course))
+     return course
+ 
+ 
+ # --- LIB-CRS-03 ---------------------------------------------------------------------------------
+ 
+ 
+-def update_course(db: Session, now: datetime.datetime, actor: User, course: Course, fields: dict[str, Any]) -> Course:
++def _check_update(db: Session, course: Course, fields: dict[str, Any]) -> None:
++    """The checks of LIB-CRS-03, in order: instructor exists, span, course not closed, LIB-CRS-02, enrollment limit."""
+     if "instructor_id" in fields and db.get(Member, fields["instructor_id"]) is None:
+         raise ValidationFailed.single("instructor_id", f"member {fields['instructor_id']} does not exist")
+-    starts_on = fields.get("starts_on", course.starts_on)
+-    ends_on = fields.get("ends_on", course.ends_on)
+     if "starts_on" in fields or "ends_on" in fields:
+-        problem = check_span(starts_on, ends_on)
++        problem = check_span(fields.get("starts_on", course.starts_on), fields.get("ends_on", course.ends_on))
+         if problem is not None:
+             raise ValidationFailed.single("ends_on", problem)
+-    if course.status == "closed":
+-        raise _error("INVALID_COURSE_STATUS", "The course is closed", status=course.status)
++    require_course_not_closed(course)
+     branch = db.get(Branch, course.branch_id)
+     instructor = db.get(Member, fields.get("instructor_id", course.instructor_id))
+     assert branch is not None and instructor is not None
+@@ -209,22 +197,19 @@ def update_course(db: Session, now: datetime.datetime, actor: User, course: Cour
+     if limit is not None:
+         enrolled = count_enrolled(db, course.id)
+         if limit < enrolled:
+-            raise _error(
+-                "ENROLLMENT_LIMIT_BELOW_ENROLLED", "The limit is below the number of enrolled members", enrolled=enrolled
++            raise error(
++                "ENROLLMENT_LIMIT_BELOW_ENROLLED",
++                "The limit is below the number of enrolled members",
++                enrolled=enrolled,
+             )
++
++
++def update_course(db: Session, now: datetime.datetime, actor: User, course: Course, fields: dict[str, Any]) -> Course:
++    _check_update(db, course, fields)
+     old = _course_details(course)
+     for name, value in fields.items():
+         setattr(course, name, value)
+-    diff = changes(old, _course_details(course))
+-    record(
+-        db,
+-        at=now,
+-        event="course_updated",
+-        actor_user_id=actor.id,
+-        entity_type="course",
+-        entity_id=course.id,
+-        details=diff,
+-    )
++    audit(db, now, actor.id, "course_updated", "course", course.id, changes(old, _course_details(course)))
+     return course
+ 
+ 
+@@ -232,24 +217,16 @@ def update_course(db: Session, now: datetime.datetime, actor: User, course: Cour
+ 
+ 
+ def activate_course(db: Session, now: datetime.datetime, actor: User, course: Course) -> Course:
+-    if course.status != "draft":
+-        raise _error("INVALID_COURSE_STATUS", "The course is not a draft", status=course.status)
++    if course.status != COURSE_DRAFT:
++        raise error("INVALID_COURSE_STATUS", "The course is not a draft", status=course.status)
+     if course.ends_on < now.date():
+-        raise _error("COURSE_ENDED", "The course has already ended", ends_on=course.ends_on.isoformat())
++        raise error("COURSE_ENDED", "The course has already ended", ends_on=course.ends_on.isoformat())
+     if count_items(db, course.id) == 0:
+-        raise _error("COURSE_READING_LIST_EMPTY", "The course has no reading list items")
+-    course.status = "active"
++        raise error("COURSE_READING_LIST_EMPTY", "The course has no reading list items")
++    course.status = COURSE_ACTIVE
+     course.activated_at = now
+-    record(
+-        db,
+-        at=now,
+-        event="course_activated",
+-        actor_user_id=actor.id,
+-        entity_type="course",
+-        entity_id=course.id,
+-        details={"code": course.code},
+-    )
+-    for member_id in placement.enrolled_member_ids(db, course.id):
++    audit(db, now, actor.id, "course_activated", "course", course.id, {"code": course.code})
++    for member_id in enrolled_member_ids(db, course.id):
+         notify_course(
+             db,
+             now,
+@@ -264,19 +241,15 @@ def activate_course(db: Session, now: datetime.datetime, actor: User, course: Co
+ # --- LIB-CRS-06 ---------------------------------------------------------------------------------
+ 
+ 
+-def open_loan_ids(db: Session, course_id: int) -> list[int]:
+-    return placement.open_loan_ids(db, ReserveLoan.course_id == course_id)
+-
+-
+ def close_course(
+     db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date], course: Course
+ ) -> int:
+     """LIB-CRS-06. Returns the number of released copies."""
+-    if course.status not in ("draft", "active"):
+-        raise _error("INVALID_COURSE_STATUS", "The course is closed", status=course.status)
+-    loan_ids = open_loan_ids(db, course.id)
++    if course.status not in OPEN_COURSE_STATUSES:
++        raise error("INVALID_COURSE_STATUS", "The course is closed", status=course.status)
++    loan_ids = open_loan_ids(db, ReserveLoan.course_id == course.id)
+     if loan_ids:
+-        raise _error("COURSE_HAS_OPEN_LOANS", "The course has open reserve loans", loan_ids=loan_ids)
++        raise error("COURSE_HAS_OPEN_LOANS", "The course has open reserve loans", loan_ids=loan_ids)
+     return finish_close(db, now, actor, holidays, course)
+ 
+ 
+@@ -284,109 +257,15 @@ def finish_close(
+     db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date], course: Course
+ ) -> int:
+     released = take_all_off_reserve(db, now, actor.id, holidays, Copy.reserve_course_id == course.id)
+-    course.status = "closed"
++    course.status = COURSE_CLOSED
+     course.closed_at = now
+-    record(
++    audit(
+         db,
+-        at=now,
+-        event="course_closed",
+-        actor_user_id=actor.id,
+-        entity_type="course",
+-        entity_id=course.id,
+-        details={"code": course.code, "released_copies": released},
++        now,
++        actor.id,
++        "course_closed",
++        "course",
++        course.id,
++        {"code": course.code, "released_copies": released},
+     )
+     return released
+-
+-
+-# --- enrollment (LIB-CRS-08 to LIB-CRS-11) ----------------------------------------------------------
+-
+-
+-def _skip_reason(db: Session, course: Course, member: Member | None, today: datetime.date) -> str | None:
+-    if member is None:
+-        return "NOT_FOUND"
+-    if member.membership_type != "student":
+-        return "NOT_A_STUDENT"
+-    if member.status == "passive":
+-        return "MEMBER_PASSIVE"
+-    if member.valid_until < today:
+-        return "MEMBERSHIP_EXPIRED"
+-    if is_enrolled(db, course.id, member.id):
+-        return "ALREADY_ENROLLED"
+-    if count_enrolled(db, course.id) >= course.enrollment_limit:
+-        return "ENROLLMENT_FULL"
+-    return None
+-
+-
+-def enroll(
+-    db: Session, now: datetime.datetime, actor: User, course: Course, member_ids: list[int]
+-) -> EnrollResultOut:
+-    """LIB-CRS-08."""
+-    if course.status == "closed":
+-        raise _error("INVALID_COURSE_STATUS", "The course is closed", status=course.status)
+-    enrolled: list[int] = []
+-    skipped: list[SkippedOut] = []
+-    for member_id in member_ids:
+-        member = db.get(Member, member_id)
+-        reason = _skip_reason(db, course, member, now.date())
+-        if reason is not None:
+-            skipped.append(SkippedOut(member_id=member_id, error_code=reason))
+-            continue
+-        enrollment = Enrollment(course_id=course.id, member_id=member_id, status="enrolled", enrolled_at=now)
+-        db.add(enrollment)
+-        db.flush()
+-        enrolled.append(member_id)
+-        record(
+-            db,
+-            at=now,
+-            event="course_enrollment_created",
+-            actor_user_id=actor.id,
+-            entity_type="course_enrollment",
+-            entity_id=enrollment.id,
+-            details={"course_id": course.id, "member_id": member_id},
+-        )
+-        notify_course(
+-            db,
+-            now,
+-            member_id,
+-            "course_enrolled",
+-            f"You were enrolled in the course {course.code} ({course.title}).",
+-            course_id=course.id,
+-        )
+-    return EnrollResultOut(enrolled=enrolled, skipped=skipped)
+-
+-
+-def get_enrollment_or_404(db: Session, enrollment_id: int) -> Enrollment:
+-    enrollment = db.get(Enrollment, enrollment_id)
+-    if enrollment is None:
+-        raise NotFound(f"Enrollment {enrollment_id} does not exist", details={"resource": "enrollment", "id": enrollment_id})
+-    return enrollment
+-
+-
+-def drop(db: Session, now: datetime.datetime, actor: User, enrollment: Enrollment) -> Enrollment:
+-    """LIB-CRS-10."""
+-    if enrollment.status != "enrolled":
+-        raise _error("ENROLLMENT_NOT_ACTIVE", "The enrollment is not active", status=enrollment.status)
+-    loan_ids = placement.open_loan_ids(
+-        db, ReserveLoan.course_id == enrollment.course_id, ReserveLoan.member_id == enrollment.member_id
+-    )
+-    if loan_ids:
+-        raise _error("MEMBER_HAS_RESERVE_LOANS", "The member has open reserve loans of the course", loan_ids=loan_ids)
+-    drop_enrollment(db, now, actor.id, enrollment, "staff_request")
+-    return enrollment
+-
+-
+-def to_enrollment_out(db: Session, enrollment: Enrollment) -> EnrollmentOut:
+-    member = db.get(Member, enrollment.member_id)
+-    assert member is not None
+-    return enrollment_out(enrollment, member.member_no, member.full_name)
+-
+-
+-def enrollment_list_stmt(course_id: int, status: str | None) -> sa.Select[tuple[Enrollment]]:
+-    stmt = (
+-        sa.select(Enrollment)
+-        .where(Enrollment.course_id == course_id)
+-        .order_by(Enrollment.enrolled_at, Enrollment.id)
+-    )
+-    if status is not None:
+-        stmt = stmt.where(Enrollment.status == status)
+-    return stmt
+diff --git a/lms/courses/enrollment.py b/lms/courses/enrollment.py
+new file mode 100644
+index 0000000..e249f32
+--- /dev/null
++++ b/lms/courses/enrollment.py
+@@ -0,0 +1,108 @@
++"""Enrollment in courses (LIB-CRS-08 to LIB-CRS-11)."""
++
++from __future__ import annotations
++
++import datetime
++
++import sqlalchemy as sa
++from sqlalchemy.orm import Session
++
++from lms.auth.models import User
++from lms.courses.common import audit, error, get_or_404, require_course_not_closed
++from lms.courses.models import ENROLLED, Course, Enrollment, ReserveLoan
++from lms.courses.queries import count_enrolled, is_enrolled, open_loan_ids
++from lms.courses.schemas import EnrollmentOut, EnrollResultOut, SkippedOut, enrollment_out
++from lms.courses.usage import drop_enrollment
++from lms.members.models import Member
++from lms.notifications.service import notify_course
++
++
++def get_enrollment_or_404(db: Session, enrollment_id: int) -> Enrollment:
++    return get_or_404(db, Enrollment, enrollment_id, "Enrollment", "enrollment")
++
++
++def _skip_reason(db: Session, course: Course, member: Member, today: datetime.date) -> str | None:
++    """Why the member cannot be enrolled (in the order of LIB-CRS-08), or ``None``."""
++    if member.membership_type != "student":
++        return "NOT_A_STUDENT"
++    if member.status == "passive":
++        return "MEMBER_PASSIVE"
++    if member.valid_until < today:
++        return "MEMBERSHIP_EXPIRED"
++    if is_enrolled(db, course.id, member.id):
++        return "ALREADY_ENROLLED"
++    if count_enrolled(db, course.id) >= course.enrollment_limit:
++        return "ENROLLMENT_FULL"
++    return None
++
++
++def _enroll_one(db: Session, now: datetime.datetime, actor: User, course: Course, member: Member) -> None:
++    """Create the enrollment of the member, write the audit entry and notify the member."""
++    enrollment = Enrollment(course_id=course.id, member_id=member.id, status=ENROLLED, enrolled_at=now)
++    db.add(enrollment)
++    db.flush()
++    audit(
++        db,
++        now,
++        actor.id,
++        "course_enrollment_created",
++        "course_enrollment",
++        enrollment.id,
++        {"course_id": course.id, "member_id": member.id},
++    )
++    notify_course(
++        db,
++        now,
++        member.id,
++        "course_enrolled",
++        f"You were enrolled in the course {course.code} ({course.title}).",
++        course_id=course.id,
++    )
++
++
++def enroll(
++    db: Session, now: datetime.datetime, actor: User, course: Course, member_ids: list[int]
++) -> EnrollResultOut:
++    """LIB-CRS-08."""
++    require_course_not_closed(course)
++    today = now.date()
++    enrolled: list[int] = []
++    skipped: list[SkippedOut] = []
++    for member_id in member_ids:
++        member = db.get(Member, member_id)
++        if member is None:
++            skipped.append(SkippedOut(member_id=member_id, error_code="NOT_FOUND"))
++            continue
++        reason = _skip_reason(db, course, member, today)
++        if reason is not None:
++            skipped.append(SkippedOut(member_id=member_id, error_code=reason))
++            continue
++        _enroll_one(db, now, actor, course, member)
++        enrolled.append(member_id)
++    return EnrollResultOut(enrolled=enrolled, skipped=skipped)
++
++
++def drop(db: Session, now: datetime.datetime, actor: User, enrollment: Enrollment) -> Enrollment:
++    """LIB-CRS-10."""
++    if enrollment.status != ENROLLED:
++        raise error("ENROLLMENT_NOT_ACTIVE", "The enrollment is not active", status=enrollment.status)
++    loan_ids = open_loan_ids(
++        db, ReserveLoan.course_id == enrollment.course_id, ReserveLoan.member_id == enrollment.member_id
++    )
++    if loan_ids:
++        raise error("MEMBER_HAS_RESERVE_LOANS", "The member has open reserve loans of the course", loan_ids=loan_ids)
++    drop_enrollment(db, now, actor.id, enrollment, "staff_request")
++    return enrollment
++
++
++def to_enrollment_out(db: Session, enrollment: Enrollment) -> EnrollmentOut:
++    member = db.get(Member, enrollment.member_id)
++    assert member is not None
++    return enrollment_out(enrollment, member.member_no, member.full_name)
++
++
++def enrollment_list_stmt(course_id: int, status: str | None) -> sa.Select[tuple[Enrollment]]:
++    conditions = [Enrollment.course_id == course_id]
++    if status is not None:
++        conditions.append(Enrollment.status == status)
++    return sa.select(Enrollment).where(*conditions).order_by(Enrollment.enrolled_at, Enrollment.id)
+diff --git a/lms/courses/loans.py b/lms/courses/loans.py
+index 94cd4d6..4d856d3 100644
+--- a/lms/courses/loans.py
++++ b/lms/courses/loans.py
+@@ -4,22 +4,22 @@ from __future__ import annotations
+ 
+ import datetime
+ from collections.abc import Container
+-from typing import Any
++from decimal import Decimal
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import record
+ from lms.auth.models import User
+ from lms.branches.models import Branch
+-from lms.catalog.models import Book, Copy
++from lms.catalog.models import Copy
+ from lms.catalog.status import set_status
+-from lms.core.errors import Conflict, NotFound, reference_not_found
++from lms.core.errors import NotFound, reference_not_found
+ from lms.core.money import format_amount
+ from lms.core.timeutil import format_datetime
+ from lms.courses import accrual
+-from lms.courses.courses import is_enrolled
+-from lms.courses.models import Course, ReadingListItem, ReserveLoan
++from lms.courses.common import audit, error, get_or_404, require_course_running, require_loan_open
++from lms.courses.models import LOAN_LOST, LOAN_OPEN, LOAN_RETURNED, Course, ReadingListItem, ReserveLoan
++from lms.courses.queries import free_reserve_copy_conditions, is_enrolled, loan_labels, open_loan_of_copy
+ from lms.courses.reserve import refresh_item_status
+ from lms.courses.rules import (
+     DEBT_BLOCK,
+@@ -28,52 +28,27 @@ from lms.courses.rules import (
+     late_fee_amount,
+     late_minutes_between,
+ )
+-from lms.courses.schemas import ReserveLoanOut
++from lms.courses.schemas import ReserveLoanOut, reserve_loan_out
+ from lms.equipment.rules import desk_open
+ from lms.fines import service as fines
++from lms.fines.models import Fee
+ from lms.loans.models import Loan
+ from lms.members.models import Member
+-from lms.staff.schedule import load_schedule
+-
+-
+-def _error(code: str, message: str, **details: Any) -> Conflict:
+-    return Conflict(message, code=code, details=details)
++from lms.staff.schedule import BranchSchedule, load_schedule
+ 
+ 
+ def get_loan_or_404(db: Session, loan_id: int) -> ReserveLoan:
+-    loan = db.get(ReserveLoan, loan_id)
+-    if loan is None:
+-        raise NotFound(f"Reserve loan {loan_id} does not exist", details={"resource": "reserve_loan", "id": loan_id})
+-    return loan
++    return get_or_404(db, ReserveLoan, loan_id, "Reserve loan", "reserve_loan")
+ 
+ 
+ def to_out(db: Session, loan: ReserveLoan, now: datetime.datetime) -> ReserveLoanOut:
+-    title = (
+-        db.scalar(
+-            sa.select(Book.title)
+-            .join(ReadingListItem, ReadingListItem.book_id == Book.id)
+-            .where(ReadingListItem.id == loan.item_id)
+-        )
+-        or ""
+-    )
+-    code = db.scalar(sa.select(Course.code).where(Course.id == loan.course_id)) or ""
+-    return ReserveLoanOut(
+-        id=loan.id,
+-        copy_id=loan.copy_id,
+-        item_id=loan.item_id,
+-        course_id=loan.course_id,
+-        member_id=loan.member_id,
+-        lent_at=format_datetime(loan.lent_at),
+-        due_at=format_datetime(loan.due_at),
+-        renewed=loan.renewed,
+-        status=loan.status,
+-        returned_at=format_datetime(loan.returned_at) if loan.returned_at is not None else None,
+-        late_minutes=loan.late_minutes,
+-        fee_id=loan.fee_id,
++    title, code = loan_labels(db, loan)
++    return reserve_loan_out(
++        loan,
+         book_title=title,
+         course_code=code,
+         is_overdue=accrual.is_overdue(loan, now),
+-        accrued_late_fee=format_amount(accrual.accrued_late_fee(loan, now)),
++        accrued_late_fee=accrual.accrued_late_fee(loan, now),
+     )
+ 
+ 
+@@ -94,60 +69,81 @@ def _find_copy(db: Session, copy_id: int | None, barcode: str | None) -> Copy:
+ 
+ 
+ def _has_overdue_book_loan(db: Session, member_id: int, today: datetime.date) -> bool:
+-    stmt = sa.select(Loan.id).where(Loan.member_id == member_id, Loan.status == "open", Loan.due_date < today)
++    stmt = sa.select(Loan.id).where(
++        Loan.member_id == member_id,
++        Loan.status == "open",
++        Loan.due_date < today,
++    )
+     return db.scalar(stmt.limit(1)) is not None
+ 
+ 
+-def lend(
+-    db: Session,
+-    now: datetime.datetime,
+-    actor: User,
+-    holidays: Container[datetime.date],
+-    *,
+-    member_id: int,
+-    copy_id: int | None,
+-    barcode: str | None,
+-) -> ReserveLoan:
+-    member = db.get(Member, member_id)
+-    if member is None:
+-        raise reference_not_found("member_id", member_id)
+-    copy = _find_copy(db, copy_id, barcode)
+-
++def _check_copy_and_course(
++    db: Session, now: datetime.datetime, holidays: Container[datetime.date], copy: Copy
++) -> tuple[Course, ReadingListItem, BranchSchedule]:
++    """The copy is on reserve, its course is running and the reserve desk is open."""
+     if copy.status != "on_reserve":
+-        raise _error("COPY_NOT_ON_RESERVE", f"The copy has status {copy.status}", status=copy.status)
++        raise error("COPY_NOT_ON_RESERVE", f"The copy has status {copy.status}", status=copy.status)
+     course = db.get(Course, copy.reserve_course_id)
+     item = db.get(ReadingListItem, copy.reserve_item_id)
+     assert course is not None and item is not None
+-    today = now.date()
+-    if not course.is_running_on(today):
+-        raise _error("COURSE_NOT_RUNNING", "The course is not running today", status=course.status)
++    require_course_running(course, now.date())
+     schedule = load_schedule(db, course.branch_id)
+     if not desk_open(now, holidays, schedule):
+-        raise _error("RESERVE_DESK_CLOSED", "The reserve desk is closed", branch_id=course.branch_id)
++        raise error("RESERVE_DESK_CLOSED", "The reserve desk is closed", branch_id=course.branch_id)
++    return course, item, schedule
++
++
++def _check_member(
++    db: Session, now: datetime.datetime, holidays: Container[datetime.date], member: Member, course: Course
++) -> None:
++    """The member may borrow from the course: active, valid, enrolled or teaching, no overdue loan, no debt."""
++    today = now.date()
+     if member.status == "passive":
+-        raise _error("MEMBER_PASSIVE", "The member is passive")
++        raise error("MEMBER_PASSIVE", "The member is passive")
+     if today > member.valid_until:
+-        raise _error("MEMBERSHIP_EXPIRED", "The membership has expired")
++        raise error("MEMBERSHIP_EXPIRED", "The membership has expired")
+     if member.id != course.instructor_id and not is_enrolled(db, course.id, member.id):
+-        raise _error("NOT_ENROLLED", "The member is not enrolled in the course and does not teach it")
++        raise error("NOT_ENROLLED", "The member is not enrolled in the course and does not teach it")
+     if _has_overdue_book_loan(db, member.id, today) or accrual.count_overdue(db, member.id, now) > 0:
+-        raise _error("MEMBER_HAS_OVERDUE", "The member has an overdue loan")
++        raise error("MEMBER_HAS_OVERDUE", "The member has an overdue loan")
+     debt = fines.outstanding_fees(db, member.id) + fines.accrued_late_fees(db, member.id, now, holidays)
+     if debt >= DEBT_BLOCK:
+-        raise _error("MEMBER_BLOCKED_BY_DEBT", "The member's debt is too high", total_debt=format_amount(debt))
++        raise error("MEMBER_BLOCKED_BY_DEBT", "The member's debt is too high", total_debt=format_amount(debt))
++
++
++def _check_limits(db: Session, member: Member, item: ReadingListItem, copy: Copy) -> None:
++    """The member has no loan of the item yet, is below the loan limit, and the copy is not on loan."""
+     same_item = sa.select(ReserveLoan.id).where(
+-        ReserveLoan.member_id == member.id, ReserveLoan.item_id == item.id, ReserveLoan.status == "open"
++        ReserveLoan.member_id == member.id, ReserveLoan.item_id == item.id, ReserveLoan.status == LOAN_OPEN
+     )
+     if db.scalar(same_item.limit(1)) is not None:
+-        raise _error("ALREADY_BORROWED", "The member already borrows a copy of this item", item_id=item.id)
++        raise error("ALREADY_BORROWED", "The member already borrows a copy of this item", item_id=item.id)
+     limit = RESERVE_LOAN_LIMITS[member.membership_type]
+     if accrual.count_open(db, member.id) >= limit:
+-        raise _error("RESERVE_LOAN_LIMIT_REACHED", "The reserve loan limit is reached", limit=limit)
+-    current = db.scalar(sa.select(ReserveLoan).where(ReserveLoan.copy_id == copy.id, ReserveLoan.status == "open"))
++        raise error("RESERVE_LOAN_LIMIT_REACHED", "The reserve loan limit is reached", limit=limit)
++    current = open_loan_of_copy(db, copy.id)
+     if current is not None:
+-        raise _error(
+-            "COPY_ON_RESERVE_LOAN", "The copy is on a reserve loan", due_at=_iso(current.due_at)
+-        )
++        raise error("COPY_ON_RESERVE_LOAN", "The copy is on a reserve loan", due_at=format_datetime(current.due_at))
++
++
++def lend(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    holidays: Container[datetime.date],
++    *,
++    member_id: int,
++    copy_id: int | None,
++    barcode: str | None,
++) -> ReserveLoan:
++    member = db.get(Member, member_id)
++    if member is None:
++        raise reference_not_found("member_id", member_id)
++    copy = _find_copy(db, copy_id, barcode)
++
++    course, item, schedule = _check_copy_and_course(db, now, holidays, copy)
++    _check_member(db, now, holidays, member, course)
++    _check_limits(db, member, item, copy)
+ 
+     loan = ReserveLoan(
+         copy_id=copy.id,
+@@ -158,73 +154,64 @@ def lend(
+         due_at=due_at_for(now, item.loan_period, schedule, holidays),
+         loan_period=item.loan_period,
+         renewed=False,
+-        status="open",
++        status=LOAN_OPEN,
+         created_by=actor.id,
+     )
+     db.add(loan)
+     db.flush()
+-    record(
++    audit(
+         db,
+-        at=now,
+-        event="reserve_loan_created",
+-        actor_user_id=actor.id,
+-        entity_type="reserve_loan",
+-        entity_id=loan.id,
+-        details={
++        now,
++        actor.id,
++        "reserve_loan_created",
++        "reserve_loan",
++        loan.id,
++        {
+             "member_id": member.id,
+             "copy_id": copy.id,
+             "item_id": item.id,
+             "course_id": course.id,
+-            "due_at": _iso(loan.due_at),
++            "due_at": format_datetime(loan.due_at),
+         },
+     )
+     return loan
+ 
+ 
+-def _iso(value: datetime.datetime) -> str:
+-    return format_datetime(value)
+-
+-
+ # --- LIB-CRS-27 ---------------------------------------------------------------------------------
+ 
+ 
+ def renew(
+     db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date], loan: ReserveLoan
+ ) -> ReserveLoan:
+-    if loan.status != "open":
+-        raise _error("RESERVE_LOAN_NOT_OPEN", "The reserve loan is not open", status=loan.status)
++    require_loan_open(loan)
+     if loan.renewed:
+-        raise _error("RENEWAL_LIMIT_REACHED", "The reserve loan was renewed already")
++        raise error("RENEWAL_LIMIT_REACHED", "The reserve loan was renewed already")
+     if accrual.is_overdue(loan, now):
+-        raise _error("LOAN_OVERDUE", "The reserve loan is overdue", due_at=_iso(loan.due_at))
++        raise error("LOAN_OVERDUE", "The reserve loan is overdue", due_at=format_datetime(loan.due_at))
+     course = db.get(Course, loan.course_id)
+     assert course is not None
+-    if not course.is_running_on(now.date()):
+-        raise _error("COURSE_NOT_RUNNING", "The course is not running today", status=course.status)
+-    on_loan = sa.select(ReserveLoan.id).where(ReserveLoan.copy_id == Copy.id, ReserveLoan.status == "open")
++    require_course_running(course, now.date())
+     other = db.scalar(
+         sa.select(Copy.id)
+-        .where(
+-            Copy.reserve_item_id == loan.item_id,
+-            Copy.status == "on_reserve",
+-            Copy.id != loan.copy_id,
+-            ~on_loan.exists(),
+-        )
++        .where(*free_reserve_copy_conditions(loan.item_id), Copy.id != loan.copy_id)
+         .limit(1)
+     )
+     if other is None:
+-        raise _error("RESERVE_IN_DEMAND", "No other copy of the item is free", item_id=loan.item_id)
++        raise error("RESERVE_IN_DEMAND", "No other copy of the item is free", item_id=loan.item_id)
+     old_due = loan.due_at
+     loan.due_at = due_at_for(now, loan.loan_period, load_schedule(db, course.branch_id), holidays)
+     loan.renewed = True
+-    record(
++    audit(
+         db,
+-        at=now,
+-        event="reserve_loan_renewed",
+-        actor_user_id=actor.id,
+-        entity_type="reserve_loan",
+-        entity_id=loan.id,
+-        details={"member_id": loan.member_id, "due_at": {"old": _iso(old_due), "new": _iso(loan.due_at)}},
++        now,
++        actor.id,
++        "reserve_loan_renewed",
++        "reserve_loan",
++        loan.id,
++        {
++            "member_id": loan.member_id,
++            "due_at": {"old": format_datetime(old_due), "new": format_datetime(loan.due_at)},
++        },
+     )
+     return loan
+ 
+@@ -232,14 +219,26 @@ def renew(
+ # --- LIB-CRS-28, LIB-CRS-29 ---------------------------------------------------------------------
+ 
+ 
++def _charge(
++    db: Session, now: datetime.datetime, actor: User, loan: ReserveLoan, kind: str, amount: Decimal
++) -> Fee:
++    """Create a fee of the loan's member for the reserve loan."""
++    return fines.create_fee(
++        db,
++        now,
++        actor,
++        member_id=loan.member_id,
++        loan_id=None,
++        kind=kind,
++        amount=amount,
++        reserve_loan_id=loan.id,
++    )
++
++
+ def _late_fee(db: Session, now: datetime.datetime, actor: User, loan: ReserveLoan) -> None:
+     amount = late_fee_amount(loan.loan_period, loan.late_minutes or 0)
+     if amount > 0:
+-        fee = fines.create_fee(
+-            db, now, actor, member_id=loan.member_id, loan_id=None, kind="reserve_late_fee", amount=amount,
+-            reserve_loan_id=loan.id,
+-        )
+-        loan.fee_id = fee.id
++        loan.fee_id = _charge(db, now, actor, loan, "reserve_late_fee", amount).id
+ 
+ 
+ def return_loan(
+@@ -248,25 +247,26 @@ def return_loan(
+     branch = db.get(Branch, branch_id)
+     if branch is None:
+         raise reference_not_found("branch_id", branch_id)
+-    if loan.status != "open":
+-        raise _error("RESERVE_LOAN_NOT_OPEN", "The reserve loan is not open", status=loan.status)
++    require_loan_open(loan)
+     course = db.get(Course, loan.course_id)
+     assert course is not None
+     if branch_id != course.branch_id:
+-        raise _error(
+-            "RESERVE_RETURN_WRONG_BRANCH", "The copy belongs to the reserve desk of another branch", branch_id=course.branch_id
++        raise error(
++            "RESERVE_RETURN_WRONG_BRANCH",
++            "The copy belongs to the reserve desk of another branch",
++            branch_id=course.branch_id,
+         )
+-    loan.status = "returned"
++    loan.status = LOAN_RETURNED
+     loan.returned_at = now
+     loan.late_minutes = late_minutes_between(loan.due_at, now)
+-    record(
++    audit(
+         db,
+-        at=now,
+-        event="reserve_loan_returned",
+-        actor_user_id=actor.id,
+-        entity_type="reserve_loan",
+-        entity_id=loan.id,
+-        details={"member_id": loan.member_id, "copy_id": loan.copy_id, "late_minutes": loan.late_minutes},
++        now,
++        actor.id,
++        "reserve_loan_returned",
++        "reserve_loan",
++        loan.id,
++        {"member_id": loan.member_id, "copy_id": loan.copy_id, "late_minutes": loan.late_minutes},
+     )
+     _late_fee(db, now, actor, loan)
+     return loan
+@@ -275,35 +275,36 @@ def return_loan(
+ # --- LIB-CRS-31 ---------------------------------------------------------------------------------
+ 
+ 
++def _retire_copy(db: Session, copy: Copy) -> None:
++    """The copy is lost: it has no branch and is no longer on reserve."""
++    set_status(copy, "lost")
++    copy.current_branch_id = None
++    copy.reserve_item_id = None
++    copy.reserve_course_id = None
++
++
+ def report_lost(db: Session, now: datetime.datetime, actor: User, loan: ReserveLoan) -> ReserveLoan:
+-    if loan.status != "open":
+-        raise _error("RESERVE_LOAN_NOT_OPEN", "The reserve loan is not open", status=loan.status)
++    require_loan_open(loan)
+     copy = db.get(Copy, loan.copy_id)
+     assert copy is not None
+-    loan.status = "lost"
++    loan.status = LOAN_LOST
+     loan.late_minutes = late_minutes_between(loan.due_at, now)
+     item = db.get(ReadingListItem, loan.item_id)
+-    set_status(copy, "lost")
+-    copy.current_branch_id = None
+-    copy.reserve_item_id = None
+-    copy.reserve_course_id = None
++    _retire_copy(db, copy)
+     db.flush()
+     if item is not None:
+         refresh_item_status(db, item)
+-    record(
++    audit(
+         db,
+-        at=now,
+-        event="reserve_loan_lost",
+-        actor_user_id=actor.id,
+-        entity_type="reserve_loan",
+-        entity_id=loan.id,
+-        details={"member_id": loan.member_id, "copy_id": loan.copy_id, "late_minutes": loan.late_minutes},
++        now,
++        actor.id,
++        "reserve_loan_lost",
++        "reserve_loan",
++        loan.id,
++        {"member_id": loan.member_id, "copy_id": loan.copy_id, "late_minutes": loan.late_minutes},
+     )
+     _late_fee(db, now, actor, loan)
+-    fines.create_fee(
+-        db, now, actor, member_id=loan.member_id, loan_id=None, kind="reserve_lost", amount=copy.price,
+-        reserve_loan_id=loan.id,
+-    )
++    _charge(db, now, actor, loan, "reserve_lost", copy.price)
+     return loan
+ 
+ 
+@@ -318,14 +319,14 @@ def loan_list_stmt(
+     status: str | None = None,
+     overdue: bool | None = None,
+ ) -> sa.Select[tuple[ReserveLoan]]:
+-    stmt = sa.select(ReserveLoan).order_by(ReserveLoan.id.desc())
++    conditions: list[sa.ColumnElement[bool]] = []
+     if course_id is not None:
+-        stmt = stmt.where(ReserveLoan.course_id == course_id)
++        conditions.append(ReserveLoan.course_id == course_id)
+     if member_id is not None:
+-        stmt = stmt.where(ReserveLoan.member_id == member_id)
++        conditions.append(ReserveLoan.member_id == member_id)
+     if status is not None:
+-        stmt = stmt.where(ReserveLoan.status == status)
++        conditions.append(ReserveLoan.status == status)
+     if overdue is not None:
+-        is_overdue = sa.and_(ReserveLoan.status == "open", ReserveLoan.due_at < now)
+-        stmt = stmt.where(is_overdue if overdue else sa.not_(is_overdue))
+-    return stmt
++        is_overdue = accrual.overdue_clause(now)
++        conditions.append(is_overdue if overdue else sa.not_(is_overdue))
++    return sa.select(ReserveLoan).where(*conditions).order_by(ReserveLoan.id.desc())
+diff --git a/lms/courses/models.py b/lms/courses/models.py
+index 61dcc08..e80df93 100644
+--- a/lms/courses/models.py
++++ b/lms/courses/models.py
+@@ -10,7 +10,23 @@ from sqlalchemy.orm import Mapped, mapped_column
+ from lms.core.db import Base
+ from lms.core.timeutil import TZDateTime
+ 
+-OPEN_COURSE_STATUSES = ("draft", "active")
++COURSE_DRAFT = "draft"
++COURSE_ACTIVE = "active"
++COURSE_CLOSED = "closed"
++OPEN_COURSE_STATUSES = (COURSE_DRAFT, COURSE_ACTIVE)
++
++ENROLLED = "enrolled"
++DROPPED = "dropped"
++
++ITEM_REQUESTED = "requested"
++ITEM_ON_RESERVE = "on_reserve"
++ITEM_REMOVED = "removed"
++
++KIND_REQUIRED = "required"
++
++LOAN_OPEN = "open"
++LOAN_RETURNED = "returned"
++LOAN_LOST = "lost"
+ 
+ 
+ class Course(Base):
+@@ -29,14 +45,14 @@ class Course(Base):
+     starts_on: Mapped[datetime.date] = mapped_column(sa.Date)
+     ends_on: Mapped[datetime.date] = mapped_column(sa.Date)
+     enrollment_limit: Mapped[int] = mapped_column(default=100)
+-    status: Mapped[str] = mapped_column(sa.String(10), default="draft", index=True)
++    status: Mapped[str] = mapped_column(sa.String(10), default=COURSE_DRAFT, index=True)
+     created_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
+     activated_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
+     closed_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
+ 
+     def is_running_on(self, day: datetime.date) -> bool:
+         """29.1: ``active`` and ``starts_on`` <= day <= ``ends_on``."""
+-        return self.status == "active" and self.starts_on <= day <= self.ends_on
++        return self.status == COURSE_ACTIVE and self.starts_on <= day <= self.ends_on
+ 
+ 
+ class Enrollment(Base):
+@@ -46,7 +62,7 @@ class Enrollment(Base):
+     id: Mapped[int] = mapped_column(primary_key=True)
+     course_id: Mapped[int] = mapped_column(sa.ForeignKey("courses.id"), index=True)
+     member_id: Mapped[int] = mapped_column(sa.ForeignKey("members.id"), index=True)
+-    status: Mapped[str] = mapped_column(sa.String(10), default="enrolled", index=True)
++    status: Mapped[str] = mapped_column(sa.String(10), default=ENROLLED, index=True)
+     enrolled_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
+     dropped_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
+     drop_reason: Mapped[str | None] = mapped_column(sa.String(20), default=None)
+@@ -59,12 +75,12 @@ class ReadingListItem(Base):
+     id: Mapped[int] = mapped_column(primary_key=True)
+     course_id: Mapped[int] = mapped_column(sa.ForeignKey("courses.id"), index=True)
+     book_id: Mapped[int] = mapped_column(sa.ForeignKey("books.id"), index=True)
+-    kind: Mapped[str] = mapped_column(sa.String(12), default="required")
++    kind: Mapped[str] = mapped_column(sa.String(12), default=KIND_REQUIRED)
+     loan_period: Mapped[str] = mapped_column(sa.String(2), default="2h")
+     copies_wanted: Mapped[int] = mapped_column(default=1)
+     note: Mapped[str] = mapped_column(sa.String(500), default="")
+     position: Mapped[int | None] = mapped_column(default=None)
+-    status: Mapped[str] = mapped_column(sa.String(10), default="requested", index=True)
++    status: Mapped[str] = mapped_column(sa.String(10), default=ITEM_REQUESTED, index=True)
+     added_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
+ 
+ 
+@@ -82,7 +98,7 @@ class ReserveLoan(Base):
+     # The item's ``loan_period`` at lending (LIB-CRS-14, LIB-CRS-29).
+     loan_period: Mapped[str] = mapped_column(sa.String(2))
+     renewed: Mapped[bool] = mapped_column(default=False)
+-    status: Mapped[str] = mapped_column(sa.String(10), default="open", index=True)
++    status: Mapped[str] = mapped_column(sa.String(10), default=LOAN_OPEN, index=True)
+     returned_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
+     late_minutes: Mapped[int | None] = mapped_column(default=None)
+     fee_id: Mapped[int | None] = mapped_column(sa.ForeignKey("fees.id", use_alter=True), default=None)
+diff --git a/lms/courses/placement.py b/lms/courses/placement.py
+index cf91637..78c5f81 100644
+--- a/lms/courses/placement.py
++++ b/lms/courses/placement.py
+@@ -1,4 +1,4 @@
+-"""Placing copies on reserve (LIB-CRS-13, LIB-CRS-19, LIB-CRS-22) and the counts of 29.1.
++"""Placing copies on reserve (LIB-CRS-13, LIB-CRS-19, LIB-CRS-22).
+ 
+ Imports no module that depends on the reservation module, so that the release procedure (LIB-RES-08) can use it.
+ """
+@@ -10,47 +10,34 @@ import datetime
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import record
+ from lms.catalog.models import Book, Copy
++from lms.courses.common import audit
+ from lms.courses.models import (
++    COURSE_ACTIVE,
++    ITEM_ON_RESERVE,
++    ITEM_REMOVED,
++    ITEM_REQUESTED,
++    KIND_REQUIRED,
+     OPEN_COURSE_STATUSES,
+     Course,
+-    Enrollment,
+     ReadingListItem,
+-    ReserveLoan,
+ )
++from lms.courses.queries import count_reserved, enrolled_member_ids
+ from lms.notifications.service import notify_course
+ 
+ 
+-def copies_on_reserve_of_item(db: Session, item_id: int) -> list[Copy]:
+-    stmt = sa.select(Copy).where(Copy.reserve_item_id == item_id, Copy.status == "on_reserve").order_by(Copy.id)
+-    return list(db.scalars(stmt))
+-
+-
+-def count_reserved(db: Session, item_id: int) -> int:
+-    stmt = sa.select(sa.func.count()).select_from(Copy).where(Copy.reserve_item_id == item_id, Copy.status == "on_reserve")
+-    return db.scalar(stmt) or 0
+-
+-
+-def count_reserved_for_course(db: Session, course_id: int) -> int:
+-    stmt = sa.select(sa.func.count()).select_from(Copy).where(
+-        Copy.reserve_course_id == course_id, Copy.status == "on_reserve"
+-    )
+-    return db.scalar(stmt) or 0
+-
+-
+-def open_loan_ids(db: Session, *conditions: sa.ColumnElement[bool]) -> list[int]:
+-    stmt = sa.select(ReserveLoan.id).where(ReserveLoan.status == "open", *conditions).order_by(ReserveLoan.id)
+-    return list(db.scalars(stmt))
+-
+-
+-def enrolled_member_ids(db: Session, course_id: int) -> list[int]:
+-    stmt = (
+-        sa.select(Enrollment.member_id)
+-        .where(Enrollment.course_id == course_id, Enrollment.status == "enrolled")
+-        .order_by(Enrollment.id)
+-    )
+-    return list(db.scalars(stmt))
++def _announce_item(db: Session, now: datetime.datetime, item: ReadingListItem, course: Course) -> None:
++    """Tell the enrolled members that the item has its first copy on reserve."""
++    title = db.scalar(sa.select(Book.title).where(Book.id == item.book_id)) or f"book {item.book_id}"
++    for member_id in enrolled_member_ids(db, course.id):
++        notify_course(
++            db,
++            now,
++            member_id,
++            "reserve_item_available",
++            f'"{title}" is now available on reserve for {course.code}.',
++            course_id=course.id,
++        )
+ 
+ 
+ def place_copy(
+@@ -66,35 +53,27 @@ def place_copy(
+     copy.status = "on_reserve"
+     copy.reserve_item_id = item.id
+     copy.reserve_course_id = course.id
+-    first = item.status == "requested"
+-    item.status = "on_reserve"
++    first = item.status == ITEM_REQUESTED
++    item.status = ITEM_ON_RESERVE
+     db.flush()
+-    record(
++    audit(
+         db,
+-        at=now,
+-        event="reserve_copy_placed",
+-        actor_user_id=actor_user_id,
+-        entity_type="copy",
+-        entity_id=copy.id,
+-        details={"item_id": item.id, "course_id": course.id, "book_id": copy.book_id},
++        now,
++        actor_user_id,
++        "reserve_copy_placed",
++        "copy",
++        copy.id,
++        {"item_id": item.id, "course_id": course.id, "book_id": copy.book_id},
+     )
+-    if first and course.status == "active":
+-        title = db.scalar(sa.select(Book.title).where(Book.id == item.book_id)) or f"book {item.book_id}"
+-        for member_id in enrolled_member_ids(db, course.id):
+-            notify_course(
+-                db,
+-                now,
+-                member_id,
+-                "reserve_item_available",
+-                f'"{title}" is now available on reserve for {course.code}.',
+-                course_id=course.id,
+-            )
++    if first and course.status == COURSE_ACTIVE:
++        _announce_item(db, now, item, course)
+ 
+ 
+ def place_available_copies(
+     db: Session, now: datetime.datetime, actor_user_id: int | None, item: ReadingListItem, course: Course
+ ) -> None:
+-    """LIB-CRS-13: ``available`` copies of the book at the course's branch, in order of ``id``, up to ``copies_wanted``."""
++    """LIB-CRS-13: ``available`` copies of the book at the course's branch, in order of ``id``, up to
++    ``copies_wanted``."""
+     candidates = db.scalars(
+         sa.select(Copy)
+         .where(Copy.book_id == item.book_id, Copy.status == "available", Copy.current_branch_id == course.branch_id)
+@@ -120,8 +99,8 @@ def place_on_release(db: Session, copy: Copy, now: datetime.datetime, actor_user
+             Course.branch_id == copy.current_branch_id,
+             Course.status.in_(OPEN_COURSE_STATUSES),
+             ReadingListItem.book_id == copy.book_id,
+-            ReadingListItem.kind == "required",
+-            ReadingListItem.status != "removed",
++            ReadingListItem.kind == KIND_REQUIRED,
++            ReadingListItem.status != ITEM_REMOVED,
+         )
+         .order_by(ReadingListItem.added_at, ReadingListItem.id)
+     ).all()
+diff --git a/lms/courses/process.py b/lms/courses/process.py
+index fa8ab9a..8b1e792 100644
+--- a/lms/courses/process.py
++++ b/lms/courses/process.py
+@@ -8,35 +8,33 @@ from collections.abc import Container
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import record
+ from lms.auth.models import User
+-from lms.catalog.models import Book
+ from lms.core.timeutil import format_datetime
+-from lms.courses.courses import finish_close, open_loan_ids
+-from lms.courses.models import Course, ReadingListItem, ReserveLoan
++from lms.courses.accrual import overdue_clause
++from lms.courses.common import audit
++from lms.courses.courses import finish_close
++from lms.courses.models import COURSE_ACTIVE, Course, ReserveLoan
++from lms.courses.queries import loan_labels, open_loan_ids
+ from lms.courses.schemas import ProcessOut
+ from lms.notifications.service import notify_course, reserve_overdue_notice_sent
+ 
+ 
+-def process(db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date]) -> ProcessOut:
++def _ended_active_courses(db: Session, now: datetime.datetime) -> list[Course]:
++    """The ``active`` courses whose end date is before today, in order of ``id``."""
++    stmt = sa.select(Course).where(Course.status == COURSE_ACTIVE, Course.ends_on < now.date()).order_by(Course.id)
++    return list(db.scalars(stmt))
++
++
++def _send_overdue_notices(db: Session, now: datetime.datetime) -> int:
++    """Notify the borrowers of overdue reserve loans that were not notified yet. Returns the number of notices."""
+     notices = 0
+     overdue = db.scalars(
+-        sa.select(ReserveLoan)
+-        .where(ReserveLoan.status == "open", ReserveLoan.due_at < now)
+-        .order_by(ReserveLoan.due_at, ReserveLoan.id)
++        sa.select(ReserveLoan).where(overdue_clause(now)).order_by(ReserveLoan.due_at, ReserveLoan.id)
+     ).all()
+     for loan in overdue:
+         if reserve_overdue_notice_sent(db, loan.id):
+             continue
+-        code = db.scalar(sa.select(Course.code).where(Course.id == loan.course_id)) or ""
+-        title = (
+-            db.scalar(
+-                sa.select(Book.title)
+-                .join(ReadingListItem, ReadingListItem.book_id == Book.id)
+-                .where(ReadingListItem.id == loan.item_id)
+-            )
+-            or ""
+-        )
++        title, code = loan_labels(db, loan)
+         notify_course(
+             db,
+             now,
+@@ -47,26 +45,34 @@ def process(db: Session, now: datetime.datetime, actor: User, holidays: Containe
+             reserve_loan_id=loan.id,
+         )
+         notices += 1
++    return notices
+ 
++
++def _close_ended_courses(
++    db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date]
++) -> tuple[int, int, int]:
++    """Close the ended courses without open loans. Returns ``(closed, released copies, pending)``."""
+     closed = released = pending = 0
+-    ended = db.scalars(
+-        sa.select(Course).where(Course.status == "active", Course.ends_on < now.date()).order_by(Course.id)
+-    ).all()
+-    for course in ended:
+-        if open_loan_ids(db, course.id):
++    for course in _ended_active_courses(db, now):
++        if open_loan_ids(db, ReserveLoan.course_id == course.id):
+             pending += 1
+             continue
+         released += finish_close(db, now, actor, holidays, course)
+         closed += 1
++    return closed, released, pending
+ 
+-    record(
++
++def process(db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date]) -> ProcessOut:
++    notices = _send_overdue_notices(db, now)
++    closed, released, pending = _close_ended_courses(db, now, actor, holidays)
++    audit(
+         db,
+-        at=now,
+-        event="course_reserves_processed",
+-        actor_user_id=actor.id,
+-        entity_type="course",
+-        entity_id=None,
+-        details={
++        now,
++        actor.id,
++        "course_reserves_processed",
++        "course",
++        None,
++        {
+             "overdue_notices": notices,
+             "closed_courses": closed,
+             "released_copies": released,
+diff --git a/lms/courses/queries.py b/lms/courses/queries.py
+new file mode 100644
+index 0000000..59f9249
+--- /dev/null
++++ b/lms/courses/queries.py
+@@ -0,0 +1,100 @@
++"""Read helpers of module 21 shared by several files.
++
++Imports only models, so that every other file of the module (also ``placement`` and ``usage``, which must stay
++free of cycles) can use it.
++"""
++
++from __future__ import annotations
++
++import sqlalchemy as sa
++from sqlalchemy.orm import Session
++
++from lms.catalog.models import Book, Copy
++from lms.courses.models import (
++    ENROLLED,
++    ITEM_REMOVED,
++    LOAN_OPEN,
++    Course,
++    Enrollment,
++    ReadingListItem,
++    ReserveLoan,
++)
++
++
++def count_enrolled(db: Session, course_id: int) -> int:
++    stmt = (
++        sa.select(sa.func.count())
++        .select_from(Enrollment)
++        .where(Enrollment.course_id == course_id, Enrollment.status == ENROLLED)
++    )
++    return db.scalar(stmt) or 0
++
++
++def count_items(db: Session, course_id: int) -> int:
++    stmt = (
++        sa.select(sa.func.count())
++        .select_from(ReadingListItem)
++        .where(ReadingListItem.course_id == course_id, ReadingListItem.status != ITEM_REMOVED)
++    )
++    return db.scalar(stmt) or 0
++
++
++def is_enrolled(db: Session, course_id: int, member_id: int) -> bool:
++    stmt = sa.select(Enrollment.id).where(
++        Enrollment.course_id == course_id, Enrollment.member_id == member_id, Enrollment.status == ENROLLED
++    )
++    return db.scalar(stmt.limit(1)) is not None
++
++
++def count_reserved(db: Session, item_id: int) -> int:
++    stmt = (
++        sa.select(sa.func.count())
++        .select_from(Copy)
++        .where(Copy.reserve_item_id == item_id, Copy.status == "on_reserve")
++    )
++    return db.scalar(stmt) or 0
++
++
++def count_reserved_for_course(db: Session, course_id: int) -> int:
++    stmt = (
++        sa.select(sa.func.count())
++        .select_from(Copy)
++        .where(Copy.reserve_course_id == course_id, Copy.status == "on_reserve")
++    )
++    return db.scalar(stmt) or 0
++
++
++def open_loan_ids(db: Session, *conditions: sa.ColumnElement[bool]) -> list[int]:
++    stmt = sa.select(ReserveLoan.id).where(ReserveLoan.status == LOAN_OPEN, *conditions).order_by(ReserveLoan.id)
++    return list(db.scalars(stmt))
++
++
++def enrolled_member_ids(db: Session, course_id: int) -> list[int]:
++    stmt = (
++        sa.select(Enrollment.member_id)
++        .where(Enrollment.course_id == course_id, Enrollment.status == ENROLLED)
++        .order_by(Enrollment.id)
++    )
++    return list(db.scalars(stmt))
++
++
++def open_loan_of_copy(db: Session, copy_id: int) -> ReserveLoan | None:
++    """The open reserve loan of the copy, if any."""
++    return db.scalar(sa.select(ReserveLoan).where(ReserveLoan.copy_id == copy_id, ReserveLoan.status == LOAN_OPEN))
++
++
++def free_reserve_copy_conditions(item_id: int) -> list[sa.ColumnElement[bool]]:
++    """Conditions on ``Copy``: on reserve for the item and without an open reserve loan."""
++    on_loan = sa.select(ReserveLoan.id).where(ReserveLoan.copy_id == Copy.id, ReserveLoan.status == LOAN_OPEN)
++    return [Copy.reserve_item_id == item_id, Copy.status == "on_reserve", ~on_loan.exists()]
++
++
++def loan_labels(db: Session, loan: ReserveLoan) -> tuple[str, str]:
++    """``(book title, course code)`` of a reserve loan; an empty string when one is missing."""
++    title = db.scalar(
++        sa.select(Book.title)
++        .join(ReadingListItem, ReadingListItem.book_id == Book.id)
++        .where(ReadingListItem.id == loan.item_id)
++    )
++    code = db.scalar(sa.select(Course.code).where(Course.id == loan.course_id))
++    return title or "", code or ""
+diff --git a/lms/courses/reading_list.py b/lms/courses/reading_list.py
+index 45ed0e2..88307f9 100644
+--- a/lms/courses/reading_list.py
++++ b/lms/courses/reading_list.py
+@@ -9,32 +9,33 @@ from typing import Any
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import changes, record
++from lms.audit.service import changes
+ from lms.auth.models import User
+ from lms.catalog.models import Book, Copy
+ from lms.catalog.service import is_lendable
+-from lms.core.errors import Conflict, ValidationFailed
++from lms.core.errors import ValidationFailed
+ from lms.courses import placement
+-from lms.courses.courses import count_items
+-from lms.courses.models import Course, ReadingListItem, ReserveLoan
++from lms.courses.common import audit, error, require_course_not_closed, require_item_not_removed
++from lms.courses.models import (
++    ITEM_REMOVED,
++    ITEM_REQUESTED,
++    KIND_REQUIRED,
++    LOAN_OPEN,
++    Course,
++    ReadingListItem,
++    ReserveLoan,
++)
++from lms.courses.queries import count_items, count_reserved, free_reserve_copy_conditions, open_loan_ids
+ from lms.courses.reserve import take_all_off_reserve
+ from lms.courses.rules import MAX_ITEMS
+ from lms.courses.schemas import ItemOut, item_fields
+ 
+-
+-def _error(code: str, message: str, **details: Any) -> Conflict:
+-    return Conflict(message, code=code, details=details)
+-
+-
+ # --- representation ---------------------------------------------------------------------------
+ 
+ 
+ def available_now(db: Session, item_id: int) -> int:
+     """Copies on reserve for the item without an open reserve loan."""
+-    on_loan = sa.select(ReserveLoan.id).where(ReserveLoan.copy_id == Copy.id, ReserveLoan.status == "open")
+-    stmt = sa.select(sa.func.count()).select_from(Copy).where(
+-        Copy.reserve_item_id == item_id, Copy.status == "on_reserve", ~on_loan.exists()
+-    )
++    stmt = sa.select(sa.func.count()).select_from(Copy).where(*free_reserve_copy_conditions(item_id))
+     return db.scalar(stmt) or 0
+ 
+ 
+@@ -44,12 +45,14 @@ def item_out(db: Session, item: ReadingListItem) -> ItemOut:
+     next_due = None
+     if free == 0:
+         next_due = db.scalar(
+-            sa.select(sa.func.min(ReserveLoan.due_at)).where(ReserveLoan.item_id == item.id, ReserveLoan.status == "open")
++            sa.select(sa.func.min(ReserveLoan.due_at)).where(
++                ReserveLoan.item_id == item.id, ReserveLoan.status == LOAN_OPEN
++            )
+         )
+     return item_fields(
+         item,
+         book_title=title,
+-        copies_on_reserve=placement.count_reserved(db, item.id),
++        copies_on_reserve=count_reserved(db, item.id),
+         available_now=free,
+         next_due_at=next_due,
+     )
+@@ -57,22 +60,12 @@ def item_out(db: Session, item: ReadingListItem) -> ItemOut:
+ 
+ def list_items(db: Session, course_id: int, *, include_removed: bool = False) -> list[ReadingListItem]:
+     """LIB-CRS-17."""
+-    items = list(
+-        db.scalars(
+-            sa.select(ReadingListItem)
+-            .where(ReadingListItem.course_id == course_id, ReadingListItem.status != "removed")
+-            .order_by(ReadingListItem.position, ReadingListItem.id)
+-        )
+-    )
+-    if include_removed:
+-        items += list(
+-            db.scalars(
+-                sa.select(ReadingListItem)
+-                .where(ReadingListItem.course_id == course_id, ReadingListItem.status == "removed")
+-                .order_by(ReadingListItem.id)
+-            )
+-        )
+-    return items
++    stmt = sa.select(ReadingListItem).where(ReadingListItem.course_id == course_id)
++    if not include_removed:
++        stmt = stmt.where(ReadingListItem.status != ITEM_REMOVED)
++    # Removed items come last, in ``id`` order (their position is null).
++    stmt = stmt.order_by(ReadingListItem.status == ITEM_REMOVED, ReadingListItem.position, ReadingListItem.id)
++    return list(db.scalars(stmt))
+ 
+ 
+ def _details(item: ReadingListItem) -> dict[str, Any]:
+@@ -87,39 +80,46 @@ def _details(item: ReadingListItem) -> dict[str, Any]:
+ # --- LIB-CRS-12, LIB-CRS-13 ---------------------------------------------------------------------
+ 
+ 
+-def add_item(
+-    db: Session, now: datetime.datetime, actor: User, course: Course, fields: dict[str, Any]
+-) -> ReadingListItem:
+-    if course.status == "closed":
+-        raise _error("INVALID_COURSE_STATUS", "The course is closed", status=course.status)
++def _check_can_add(db: Session, course: Course, fields: dict[str, Any]) -> int:
++    """The checks of LIB-CRS-12, in order. Returns the number of items on the list."""
++    require_course_not_closed(course)
+     book_id = fields["book_id"]
+     if db.get(Book, book_id) is None:
+         raise ValidationFailed.single("book_id", f"book {book_id} does not exist")
+     if not is_lendable(db, book_id):
+-        raise _error("BOOK_NOT_LENDABLE", "The book has no copy that can be lent", book_id=book_id)
++        raise error("BOOK_NOT_LENDABLE", "The book has no copy that can be lent", book_id=book_id)
+     current = db.scalar(
+         sa.select(ReadingListItem.id).where(
+-            ReadingListItem.course_id == course.id, ReadingListItem.book_id == book_id, ReadingListItem.status != "removed"
++            ReadingListItem.course_id == course.id,
++            ReadingListItem.book_id == book_id,
++            ReadingListItem.status != ITEM_REMOVED,
+         )
+     )
+     if current is not None:
+-        raise _error("DUPLICATE_ITEM", "The book is already on the reading list", item_id=current)
++        raise error("DUPLICATE_ITEM", "The book is already on the reading list", item_id=current)
+     count = count_items(db, course.id)
+     if count >= MAX_ITEMS:
+-        raise _error("READING_LIST_FULL", "The reading list is full", limit=MAX_ITEMS)
+-    item = ReadingListItem(course_id=course.id, position=count + 1, status="requested", added_at=now, **fields)
++        raise error("READING_LIST_FULL", "The reading list is full", limit=MAX_ITEMS)
++    return count
++
++
++def add_item(
++    db: Session, now: datetime.datetime, actor: User, course: Course, fields: dict[str, Any]
++) -> ReadingListItem:
++    count = _check_can_add(db, course, fields)
++    item = ReadingListItem(course_id=course.id, position=count + 1, status=ITEM_REQUESTED, added_at=now, **fields)
+     db.add(item)
+     db.flush()
+-    record(
++    audit(
+         db,
+-        at=now,
+-        event="reading_list_item_added",
+-        actor_user_id=actor.id,
+-        entity_type="reading_list_item",
+-        entity_id=item.id,
+-        details={"course_id": course.id, "book_id": book_id, "position": item.position, **_details(item)},
++        now,
++        actor.id,
++        "reading_list_item_added",
++        "reading_list_item",
++        item.id,
++        {"course_id": course.id, "book_id": fields["book_id"], "position": item.position, **_details(item)},
+     )
+-    if item.kind == "required":
++    if item.kind == KIND_REQUIRED:
+         placement.place_available_copies(db, now, actor.id, item, course)
+     return item
+ 
+@@ -130,26 +130,25 @@ def add_item(
+ def update_item(
+     db: Session, now: datetime.datetime, actor: User, item: ReadingListItem, fields: dict[str, Any]
+ ) -> ReadingListItem:
+-    if item.status == "removed":
+-        raise _error("ITEM_REMOVED", "The reading list item was removed", id=item.id)
++    require_item_not_removed(item)
+     wanted = fields.get("copies_wanted")
+     if wanted is not None:
+-        reserved = placement.count_reserved(db, item.id)
++        reserved = count_reserved(db, item.id)
+         if wanted < reserved:
+-            raise _error(
++            raise error(
+                 "COPIES_WANTED_BELOW_RESERVE", "copies_wanted is below the copies on reserve", on_reserve=reserved
+             )
+     old = _details(item)
+     for name, value in fields.items():
+         setattr(item, name, value)
+-    record(
++    audit(
+         db,
+-        at=now,
+-        event="reading_list_item_updated",
+-        actor_user_id=actor.id,
+-        entity_type="reading_list_item",
+-        entity_id=item.id,
+-        details=changes(old, _details(item)),
++        now,
++        actor.id,
++        "reading_list_item_updated",
++        "reading_list_item",
++        item.id,
++        changes(old, _details(item)),
+     )
+     return item
+ 
+@@ -157,9 +156,9 @@ def update_item(
+ # --- LIB-CRS-15 ---------------------------------------------------------------------------------
+ 
+ 
+-def order_items(db: Session, actor_course: Course, item_ids: list[int]) -> list[ReadingListItem]:
+-    items = list_items(db, actor_course.id)
+-    if sorted(item_ids) != sorted(i.id for i in items) or len(set(item_ids)) != len(item_ids):
++def order_items(db: Session, course: Course, item_ids: list[int]) -> list[ReadingListItem]:
++    items = list_items(db, course.id)
++    if sorted(item_ids) != sorted(i.id for i in items):
+         raise ValidationFailed.single(
+             "item_ids", "item_ids must contain every item of the course that is not removed exactly once"
+         )
+@@ -173,37 +172,41 @@ def order_items(db: Session, actor_course: Course, item_ids: list[int]) -> list[
+ # --- LIB-CRS-16 ---------------------------------------------------------------------------------
+ 
+ 
++def _close_position_gap(db: Session, course_id: int, old_position: int) -> None:
++    """Move the items behind a removed position one place forward."""
++    later = db.scalars(
++        sa.select(ReadingListItem).where(
++            ReadingListItem.course_id == course_id,
++            ReadingListItem.status != ITEM_REMOVED,
++            ReadingListItem.position > old_position,
++        )
++    ).all()
++    for other in later:
++        assert other.position is not None
++        other.position -= 1
++
++
+ def remove_item(
+     db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date], item: ReadingListItem
+ ) -> ReadingListItem:
+-    if item.status == "removed":
+-        raise _error("ITEM_REMOVED", "The reading list item was removed", id=item.id)
+-    loan_ids = placement.open_loan_ids(db, ReserveLoan.item_id == item.id)
++    require_item_not_removed(item)
++    loan_ids = open_loan_ids(db, ReserveLoan.item_id == item.id)
+     if loan_ids:
+-        raise _error("RESERVE_COPY_ON_LOAN", "A copy of the item is on a reserve loan", loan_ids=loan_ids)
++        raise error("RESERVE_COPY_ON_LOAN", "A copy of the item is on a reserve loan", loan_ids=loan_ids)
+     take_all_off_reserve(db, now, actor.id, holidays, Copy.reserve_item_id == item.id)
+     old_position = item.position
+-    item.status = "removed"
++    item.status = ITEM_REMOVED
+     item.position = None
+     db.flush()
+     if old_position is not None:
+-        later = db.scalars(
+-            sa.select(ReadingListItem).where(
+-                ReadingListItem.course_id == item.course_id,
+-                ReadingListItem.status != "removed",
+-                ReadingListItem.position > old_position,
+-            )
+-        ).all()
+-        for other in later:
+-            assert other.position is not None
+-            other.position -= 1
+-    record(
++        _close_position_gap(db, item.course_id, old_position)
++    audit(
+         db,
+-        at=now,
+-        event="reading_list_item_removed",
+-        actor_user_id=actor.id,
+-        entity_type="reading_list_item",
+-        entity_id=item.id,
+-        details={"course_id": item.course_id, "book_id": item.book_id},
++        now,
++        actor.id,
++        "reading_list_item_removed",
++        "reading_list_item",
++        item.id,
++        {"course_id": item.course_id, "book_id": item.book_id},
+     )
+     return item
+diff --git a/lms/courses/reserve.py b/lms/courses/reserve.py
+index 8f4a513..a0aa114 100644
+--- a/lms/courses/reserve.py
++++ b/lms/courses/reserve.py
+@@ -8,36 +8,26 @@ from collections.abc import Container
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import record
+ from lms.auth.models import User
+ from lms.catalog.models import Copy
+ from lms.catalog.status import invalid_status
+-from lms.core.errors import Conflict, NotFound, reference_not_found
++from lms.core.errors import reference_not_found
+ from lms.courses import placement
+-from lms.courses.models import Course, ReadingListItem, ReserveLoan
++from lms.courses.common import audit, error, get_or_404, require_course_not_closed, require_item_not_removed
++from lms.courses.models import ITEM_REMOVED, ITEM_REQUESTED, Course, ReadingListItem, ReserveLoan
++from lms.courses.queries import count_reserved, open_loan_ids
+ from lms.courses.schemas import PlacedCopyOut
+ from lms.reservations.service import release_copy
+ 
+ 
+-def _error(code: str, message: str, **details: object) -> Conflict:
+-    return Conflict(message, code=code, details=details)
+-
+-
+ def get_item_or_404(db: Session, item_id: int) -> ReadingListItem:
+-    item = db.get(ReadingListItem, item_id)
+-    if item is None:
+-        raise NotFound(f"Reading list item {item_id} does not exist", details={"resource": "reading_list_item", "id": item_id})
+-    return item
+-
+-
+-def has_open_loan(db: Session, copy_id: int) -> ReserveLoan | None:
+-    return db.scalar(sa.select(ReserveLoan).where(ReserveLoan.copy_id == copy_id, ReserveLoan.status == "open"))
++    return get_or_404(db, ReadingListItem, item_id, "Reading list item", "reading_list_item")
+ 
+ 
+ def refresh_item_status(db: Session, item: ReadingListItem) -> None:
+     """The item is ``requested`` while no copy is on reserve for it (29.1)."""
+-    if item.status != "removed" and placement.count_reserved(db, item.id) == 0:
+-        item.status = "requested"
++    if item.status != ITEM_REMOVED and count_reserved(db, item.id) == 0:
++        item.status = ITEM_REQUESTED
+ 
+ 
+ def take_off_reserve(
+@@ -55,14 +45,14 @@ def take_off_reserve(
+     item = db.get(ReadingListItem, item_id) if item_id is not None else None
+     if item is not None:
+         refresh_item_status(db, item)
+-    record(
++    audit(
+         db,
+-        at=now,
+-        event="reserve_copy_removed",
+-        actor_user_id=actor_user_id,
+-        entity_type="copy",
+-        entity_id=copy.id,
+-        details={"item_id": item_id, "course_id": course_id},
++        now,
++        actor_user_id,
++        "reserve_copy_removed",
++        "copy",
++        copy.id,
++        {"item_id": item_id, "course_id": course_id},
+     )
+     release_copy(db, copy, now, holidays, actor_user_id, course_reserves=False)
+ 
+@@ -74,9 +64,7 @@ def take_all_off_reserve(
+     holidays: Container[datetime.date],
+     *conditions: sa.ColumnElement[bool],
+ ) -> int:
+-    copies = db.scalars(
+-        sa.select(Copy).where(Copy.status == "on_reserve", *conditions).order_by(Copy.id)
+-    ).all()
++    copies = db.scalars(sa.select(Copy).where(Copy.status == "on_reserve", *conditions).order_by(Copy.id)).all()
+     for copy in copies:
+         take_off_reserve(db, now, actor_user_id, holidays, copy)
+     return len(copies)
+@@ -88,9 +76,9 @@ def unreserve(
+     """LIB-CRS-21."""
+     if copy.status != "on_reserve":
+         raise invalid_status(copy, "taking off reserve")
+-    loan_ids = placement.open_loan_ids(db, ReserveLoan.copy_id == copy.id)
++    loan_ids = open_loan_ids(db, ReserveLoan.copy_id == copy.id)
+     if loan_ids:
+-        raise _error("RESERVE_COPY_ON_LOAN", "The copy is on a reserve loan", loan_ids=loan_ids)
++        raise error("RESERVE_COPY_ON_LOAN", "The copy is on a reserve loan", loan_ids=loan_ids)
+     take_off_reserve(db, now, actor.id, holidays, copy)
+     return copy
+ 
+@@ -104,17 +92,19 @@ def place_by_hand(
+         raise reference_not_found("copy_id", copy_id)
+     course = db.get(Course, item.course_id)
+     assert course is not None
+-    if course.status == "closed":
+-        raise _error("INVALID_COURSE_STATUS", "The course is closed", status=course.status)
+-    if item.status == "removed":
+-        raise _error("ITEM_REMOVED", "The reading list item was removed", id=item.id)
++    require_course_not_closed(course)
++    require_item_not_removed(item)
+     if copy.book_id != item.book_id:
+-        raise _error("WRONG_BOOK", "The copy is of another book", book_id=item.book_id)
++        raise error("WRONG_BOOK", "The copy is of another book", book_id=item.book_id)
+     if copy.status != "available":
+-        raise _error("INVALID_COPY_STATUS", f"Copy {copy.id} has status {copy.status}", id=copy.id, status=copy.status)
++        raise error("INVALID_COPY_STATUS", f"Copy {copy.id} has status {copy.status}", id=copy.id, status=copy.status)
+     if copy.current_branch_id != course.branch_id:
+-        raise _error("COPY_AT_OTHER_BRANCH", "The copy is not at the branch of the course", branch_id=course.branch_id)
+-    if placement.count_reserved(db, item.id) >= item.copies_wanted:
+-        raise _error("RESERVE_COPIES_COMPLETE", "The item has all the copies it wants", copies_wanted=item.copies_wanted)
++        raise error(
++            "COPY_AT_OTHER_BRANCH", "The copy is not at the branch of the course", branch_id=course.branch_id
++        )
++    if count_reserved(db, item.id) >= item.copies_wanted:
++        raise error(
++            "RESERVE_COPIES_COMPLETE", "The item has all the copies it wants", copies_wanted=item.copies_wanted
++        )
+     placement.place_copy(db, now, actor.id, copy, item, course)
+     return PlacedCopyOut(copy_id=copy.id, barcode=copy.barcode, item_id=item.id, course_id=course.id, on_loan=False)
+diff --git a/lms/courses/rules.py b/lms/courses/rules.py
+index 01efadb..ecb72a7 100644
+--- a/lms/courses/rules.py
++++ b/lms/courses/rules.py
+@@ -18,27 +18,37 @@ LATE_FEE_CAP = Decimal("30.00")
+ # 29.2: open reserve loans at a time, by membership type.
+ RESERVE_LOAN_LIMITS: dict[str, int] = {"student": 2, "academic": 3, "staff": 0, "guest": 0}
+ 
++LOAN_PERIOD_2H = "2h"
++LOAN_PERIOD_1D = "1d"
++LOAN_PERIOD_3D = "3d"
++
+ # LIB-CRS-29: (unit of a started period in minutes, fee per started period).
+ LATE_FEE_RATES: dict[str, tuple[int, Decimal]] = {
+-    "2h": (60, Decimal("1.00")),
+-    "1d": (1440, Decimal("5.00")),
+-    "3d": (1440, Decimal("5.00")),
++    LOAN_PERIOD_2H: (60, Decimal("1.00")),
++    LOAN_PERIOD_1D: (1440, Decimal("5.00")),
++    LOAN_PERIOD_3D: (1440, Decimal("5.00")),
+ }
+ 
+-OPEN_DAYS_AFTER_TODAY: dict[str, int] = {"1d": 1, "3d": 3}
++OPEN_DAYS_AFTER_TODAY: dict[str, int] = {LOAN_PERIOD_1D: 1, LOAN_PERIOD_3D: 3}
+ TWO_HOURS = datetime.timedelta(hours=2)
+ 
+ 
+ def at_local(day: datetime.date, time: datetime.time) -> datetime.datetime:
++    """The local (UTC+03:00) date-time of ``day`` at ``time``."""
+     return datetime.datetime.combine(day, time, LOCAL_TZ)
+ 
+ 
++def started_periods(minutes: int, unit: int) -> int:
++    """Number of started periods of ``unit`` minutes in ``minutes`` (integer ceiling division)."""
++    return (minutes + unit - 1) // unit
++
++
+ def due_at_for(
+     now: datetime.datetime, loan_period: str, schedule: BranchSchedule, holidays: Container[datetime.date]
+ ) -> datetime.datetime:
+     """LIB-CRS-25. Open days and hours are those of ``schedule`` (LIB-STF-14, LIB-STF-07)."""
+     local = now.astimezone(LOCAL_TZ)
+-    if loan_period == "2h":
++    if loan_period == LOAN_PERIOD_2H:
+         return min(local + TWO_HOURS, at_local(local.date(), schedule.closes_at))
+     remaining = OPEN_DAYS_AFTER_TODAY[loan_period]
+     day = local.date()
+@@ -59,5 +69,4 @@ def late_fee_amount(loan_period: str, late_minutes: int) -> Decimal:
+     if late_minutes <= LATE_GRACE_MINUTES:
+         return ZERO
+     unit, rate = LATE_FEE_RATES[loan_period]
+-    started = -(-late_minutes // unit)
+-    return min(started * rate, LATE_FEE_CAP)
++    return min(started_periods(late_minutes, unit) * rate, LATE_FEE_CAP)
+diff --git a/lms/courses/schemas.py b/lms/courses/schemas.py
+index 539108a..4ff2936 100644
+--- a/lms/courses/schemas.py
++++ b/lms/courses/schemas.py
+@@ -4,11 +4,13 @@ from __future__ import annotations
+ 
+ import datetime
+ import re
++from decimal import Decimal
+ from typing import Annotated, Literal
+ 
+ from pydantic import BaseModel, Field, StrictInt, ValidationInfo, field_validator
+ 
+ from lms.core.errors import ValidationFailed
++from lms.core.money import format_amount
+ from lms.core.schemas import RequestModel
+ from lms.core.timeutil import format_datetime
+ from lms.courses.models import Course, Enrollment, ReadingListItem, ReserveLoan
+@@ -33,10 +35,15 @@ MIN_SPAN_DAYS = 6
+ MAX_SPAN_DAYS = 179
+ 
+ 
++def format_optional(value: datetime.datetime | None) -> str | None:
++    """``format_datetime(value)``, or ``None`` for ``None``."""
++    return None if value is None else format_datetime(value)
++
++
+ def check_span(starts_on: datetime.date, ends_on: datetime.date) -> str | None:
+     days = (ends_on - starts_on).days
+     if not MIN_SPAN_DAYS <= days <= MAX_SPAN_DAYS:
+-        return "ends_on must be 6 to 179 days after starts_on"
++        return f"ends_on must be {MIN_SPAN_DAYS} to {MAX_SPAN_DAYS} days after starts_on"
+     return None
+ 
+ 
+@@ -145,10 +152,6 @@ class ReserveReturnIn(RequestModel):
+ # --- responses ----------------------------------------------------------------------------------
+ 
+ 
+-def _dt(value: datetime.datetime | None) -> str | None:
+-    return None if value is None else format_datetime(value)
+-
+-
+ class CourseOut(BaseModel):
+     id: int
+     code: str
+@@ -176,25 +179,25 @@ class MemberCourseOut(CourseOut):
+     role: str
+ 
+ 
+-def course_fields(course: Course, *, enrolled: int, items: int, copies_on_reserve: int) -> dict:
+-    return {
+-        "id": course.id,
+-        "code": course.code,
+-        "title": course.title,
+-        "term": course.term,
+-        "instructor_id": course.instructor_id,
+-        "branch_id": course.branch_id,
+-        "starts_on": course.starts_on,
+-        "ends_on": course.ends_on,
+-        "enrollment_limit": course.enrollment_limit,
+-        "status": course.status,
+-        "created_at": format_datetime(course.created_at),
+-        "activated_at": _dt(course.activated_at),
+-        "closed_at": _dt(course.closed_at),
+-        "enrolled": enrolled,
+-        "items": items,
+-        "copies_on_reserve": copies_on_reserve,
+-    }
++def course_out(course: Course, *, enrolled: int, items: int, copies_on_reserve: int) -> CourseOut:
++    return CourseOut(
++        id=course.id,
++        code=course.code,
++        title=course.title,
++        term=course.term,
++        instructor_id=course.instructor_id,
++        branch_id=course.branch_id,
++        starts_on=course.starts_on,
++        ends_on=course.ends_on,
++        enrollment_limit=course.enrollment_limit,
++        status=course.status,
++        created_at=format_datetime(course.created_at),
++        activated_at=format_optional(course.activated_at),
++        closed_at=format_optional(course.closed_at),
++        enrolled=enrolled,
++        items=items,
++        copies_on_reserve=copies_on_reserve,
++    )
+ 
+ 
+ class EnrollmentOut(BaseModel):
+@@ -218,7 +221,7 @@ def enrollment_out(enrollment: Enrollment, member_no: str, full_name: str) -> En
+         full_name=full_name,
+         status=enrollment.status,
+         enrolled_at=format_datetime(enrollment.enrolled_at),
+-        dropped_at=_dt(enrollment.dropped_at),
++        dropped_at=format_optional(enrollment.dropped_at),
+         drop_reason=enrollment.drop_reason,
+     )
+ 
+@@ -251,7 +254,12 @@ class ItemOut(BaseModel):
+ 
+ 
+ def item_fields(
+-    item: ReadingListItem, *, book_title: str, copies_on_reserve: int, available_now: int, next_due_at: datetime.datetime | None
++    item: ReadingListItem,
++    *,
++    book_title: str,
++    copies_on_reserve: int,
++    available_now: int,
++    next_due_at: datetime.datetime | None,
+ ) -> ItemOut:
+     return ItemOut(
+         id=item.id,
+@@ -267,7 +275,7 @@ def item_fields(
+         book_title=book_title,
+         copies_on_reserve=copies_on_reserve,
+         available_now=available_now,
+-        next_due_at=_dt(next_due_at),
++        next_due_at=format_optional(next_due_at),
+     )
+ 
+ 
+@@ -298,6 +306,34 @@ class ReserveLoanOut(BaseModel):
+     accrued_late_fee: str
+ 
+ 
++def reserve_loan_out(
++    loan: ReserveLoan,
++    *,
++    book_title: str,
++    course_code: str,
++    is_overdue: bool,
++    accrued_late_fee: Decimal,
++) -> ReserveLoanOut:
++    return ReserveLoanOut(
++        id=loan.id,
++        copy_id=loan.copy_id,
++        item_id=loan.item_id,
++        course_id=loan.course_id,
++        member_id=loan.member_id,
++        lent_at=format_datetime(loan.lent_at),
++        due_at=format_datetime(loan.due_at),
++        renewed=loan.renewed,
++        status=loan.status,
++        returned_at=format_optional(loan.returned_at),
++        late_minutes=loan.late_minutes,
++        fee_id=loan.fee_id,
++        book_title=book_title,
++        course_code=course_code,
++        is_overdue=is_overdue,
++        accrued_late_fee=format_amount(accrued_late_fee),
++    )
++
++
+ class ProcessOut(BaseModel):
+     overdue_notices: int
+     closed_courses: int
+@@ -325,7 +361,3 @@ class CourseReportOut(BaseModel):
+     borrowers: int
+     late_returns: int
+     fees_charged: str
+-
+-
+-def reserve_loan_dt(loan: ReserveLoan) -> tuple[str, str, str | None]:
+-    return format_datetime(loan.lent_at), format_datetime(loan.due_at), _dt(loan.returned_at)
+diff --git a/lms/courses/usage.py b/lms/courses/usage.py
+index 098a2f3..7222413 100644
+--- a/lms/courses/usage.py
++++ b/lms/courses/usage.py
+@@ -5,24 +5,30 @@ Imports only models and the audit log, so that the other modules can use it with
+ from __future__ import annotations
+ 
+ import datetime
++from collections.abc import Sequence
+ from decimal import Decimal
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import record
+ from lms.catalog.models import Copy
+-from lms.core.clock import LOCAL_TZ
+ from lms.core.money import ZERO, format_amount
+ from lms.courses import accrual
++from lms.courses.common import audit
+ from lms.courses.models import (
++    COURSE_DRAFT,
++    DROPPED,
++    ENROLLED,
++    ITEM_REMOVED,
++    LOAN_RETURNED,
+     OPEN_COURSE_STATUSES,
+     Course,
+     Enrollment,
+     ReadingListItem,
+     ReserveLoan,
+ )
+-from lms.courses.rules import LATE_GRACE_MINUTES
++from lms.courses.queries import count_enrolled
++from lms.courses.rules import LATE_GRACE_MINUTES, at_local
+ from lms.courses.schemas import CourseReportOut, CourseReservesSummaryOut
+ from lms.fines.models import Fee
+ 
+@@ -32,31 +38,52 @@ def has_open_loan(db: Session, member_id: int) -> bool:
+     return accrual.count_open(db, member_id) > 0
+ 
+ 
++def _instructed_courses_where(member_id: int) -> sa.ColumnElement[bool]:
++    return sa.and_(Course.instructor_id == member_id, Course.status.in_(OPEN_COURSE_STATUSES))
++
++
++def _enrolled_courses_where(member_id: int) -> sa.ColumnElement[bool]:
++    return sa.and_(
++        Enrollment.member_id == member_id,
++        Enrollment.status == ENROLLED,
++        Course.status.in_(OPEN_COURSE_STATUSES),
++    )
++
++
+ def instructed_course_ids(db: Session, member_id: int) -> list[int]:
+     """Ids of the ``draft`` and ``active`` courses the member teaches (LIB-CRS-39, LIB-CRS-40)."""
+-    stmt = (
+-        sa.select(Course.id)
+-        .where(Course.instructor_id == member_id, Course.status.in_(OPEN_COURSE_STATUSES))
+-        .order_by(Course.id)
+-    )
++    stmt = sa.select(Course.id).where(_instructed_courses_where(member_id)).order_by(Course.id)
+     return list(db.scalars(stmt))
+ 
+ 
++def count_instructed_courses(db: Session, member_id: int) -> int:
++    """Number of the ``draft`` and ``active`` courses the member teaches."""
++    stmt = sa.select(sa.func.count()).select_from(Course).where(_instructed_courses_where(member_id))
++    return db.scalar(stmt) or 0
++
++
+ def enrolled_course_ids(db: Session, member_id: int) -> list[int]:
+     """Ids of the ``draft`` and ``active`` courses in which the member is ``enrolled``."""
+     stmt = (
+         sa.select(Course.id)
+         .join(Enrollment, Enrollment.course_id == Course.id)
+-        .where(
+-            Enrollment.member_id == member_id,
+-            Enrollment.status == "enrolled",
+-            Course.status.in_(OPEN_COURSE_STATUSES),
+-        )
++        .where(_enrolled_courses_where(member_id))
+         .order_by(Course.id)
+     )
+     return list(db.scalars(stmt))
+ 
+ 
++def count_enrolled_courses(db: Session, member_id: int) -> int:
++    """Number of the ``draft`` and ``active`` courses in which the member is ``enrolled``."""
++    stmt = (
++        sa.select(sa.func.count())
++        .select_from(Course)
++        .join(Enrollment, Enrollment.course_id == Course.id)
++        .where(_enrolled_courses_where(member_id))
++    )
++    return db.scalar(stmt) or 0
++
++
+ def branch_has_open_courses(db: Session, branch_id: int) -> bool:
+     """LIB-CRS-41."""
+     stmt = sa.select(Course.id).where(Course.branch_id == branch_id, Course.status.in_(OPEN_COURSE_STATUSES)).limit(1)
+@@ -70,17 +97,17 @@ def book_has_items(db: Session, book_id: int) -> bool:
+ def drop_enrollment(
+     db: Session, now: datetime.datetime, actor_user_id: int | None, enrollment: Enrollment, reason: str
+ ) -> None:
+-    enrollment.status = "dropped"
++    enrollment.status = DROPPED
+     enrollment.dropped_at = now
+     enrollment.drop_reason = reason
+-    record(
++    audit(
+         db,
+-        at=now,
+-        event="course_enrollment_dropped",
+-        actor_user_id=actor_user_id,
+-        entity_type="course_enrollment",
+-        entity_id=enrollment.id,
+-        details={"course_id": enrollment.course_id, "member_id": enrollment.member_id, "reason": reason},
++        now,
++        actor_user_id,
++        "course_enrollment_dropped",
++        "course_enrollment",
++        enrollment.id,
++        {"course_id": enrollment.course_id, "member_id": enrollment.member_id, "reason": reason},
+     )
+ 
+ 
+@@ -88,7 +115,7 @@ def on_member_deactivated(db: Session, now: datetime.datetime, actor_user_id: in
+     """LIB-CRS-39: the member's ``enrolled`` enrollments are dropped with reason ``member_deactivated``."""
+     enrollments = db.scalars(
+         sa.select(Enrollment)
+-        .where(Enrollment.member_id == member_id, Enrollment.status == "enrolled")
++        .where(Enrollment.member_id == member_id, Enrollment.status == ENROLLED)
+         .order_by(Enrollment.id)
+     ).all()
+     for enrollment in enrollments:
+@@ -98,8 +125,8 @@ def on_member_deactivated(db: Session, now: datetime.datetime, actor_user_id: in
+ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> CourseReservesSummaryOut:
+     """LIB-CRS-38."""
+     return CourseReservesSummaryOut(
+-        courses_enrolled=len(enrolled_course_ids(db, member_id)),
+-        courses_teaching=len(instructed_course_ids(db, member_id)),
++        courses_enrolled=count_enrolled_courses(db, member_id),
++        courses_teaching=count_instructed_courses(db, member_id),
+         open_reserve_loans=accrual.count_open(db, member_id),
+         overdue_reserve_loans=accrual.count_overdue(db, member_id, now),
+     )
+@@ -111,61 +138,67 @@ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> Cours
+ def report_courses(
+     first: datetime.date, last: datetime.date, *, branch_id: int | None = None
+ ) -> sa.Select[tuple[Course]]:
+-    stmt = (
+-        sa.select(Course)
+-        .where(Course.status != "draft", Course.starts_on <= last, Course.ends_on >= first)
+-        .order_by(Course.term, Course.code, Course.id)
+-    )
++    conditions = [Course.status != COURSE_DRAFT, Course.starts_on <= last, Course.ends_on >= first]
+     if branch_id is not None:
+-        stmt = stmt.where(Course.branch_id == branch_id)
+-    return stmt
++        conditions.append(Course.branch_id == branch_id)
++    return sa.select(Course).where(*conditions).order_by(Course.term, Course.code, Course.id)
+ 
+ 
+-def report_out(db: Session, course: Course, first: datetime.date, last: datetime.date) -> CourseReportOut:
+-    enrolled = db.scalar(
+-        sa.select(sa.func.count()).select_from(Enrollment).where(
+-            Enrollment.course_id == course.id, Enrollment.status == "enrolled"
+-        )
++def _unfilled_items(db: Session, items: Sequence[ReadingListItem]) -> int:
++    """Number of items with fewer copies on reserve than wanted (one grouped query for all items)."""
++    if not items:
++        return 0
++    stmt = (
++        sa.select(Copy.reserve_item_id, sa.func.count())
++        .where(Copy.reserve_item_id.in_([item.id for item in items]), Copy.status == "on_reserve")
++        .group_by(Copy.reserve_item_id)
+     )
+-    items = db.scalars(
+-        sa.select(ReadingListItem).where(ReadingListItem.course_id == course.id, ReadingListItem.status != "removed")
+-    ).all()
+-    unfilled = 0
+-    for item in items:
+-        reserved = db.scalar(
+-            sa.select(sa.func.count()).select_from(Copy).where(
+-                Copy.reserve_item_id == item.id, Copy.status == "on_reserve"
+-            )
+-        )
+-        if (reserved or 0) < item.copies_wanted:
+-            unfilled += 1
+-    start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
+-    end = datetime.datetime.combine(last + datetime.timedelta(days=1), datetime.time.min, LOCAL_TZ)
+-    loans = db.scalars(
++    reserved = dict(db.execute(stmt).tuples().all())
++    return sum(1 for item in items if reserved.get(item.id, 0) < item.copies_wanted)
++
++
++def _loans_in_period(
++    db: Session, course_id: int, first: datetime.date, last: datetime.date
++) -> Sequence[ReserveLoan]:
++    """The course's reserve loans lent from the start of ``first`` to the end of ``last`` (local time)."""
++    start = at_local(first, datetime.time.min)
++    end = at_local(last + datetime.timedelta(days=1), datetime.time.min)
++    return db.scalars(
+         sa.select(ReserveLoan).where(
+-            ReserveLoan.course_id == course.id, ReserveLoan.lent_at >= start, ReserveLoan.lent_at < end
++            ReserveLoan.course_id == course_id, ReserveLoan.lent_at >= start, ReserveLoan.lent_at < end
+         )
+     ).all()
++
++
++def _fees_charged(db: Session, loans: Sequence[ReserveLoan]) -> Decimal:
++    """Sum of the fees of the loans that are not waived."""
++    if not loans:
++        return ZERO
++    fees = db.scalars(sa.select(Fee).where(Fee.reserve_loan_id.in_([ln.id for ln in loans]), Fee.status != "waived"))
++    return sum((f.amount for f in fees), ZERO)
++
++
++def report_out(db: Session, course: Course, first: datetime.date, last: datetime.date) -> CourseReportOut:
++    items = db.scalars(
++        sa.select(ReadingListItem).where(ReadingListItem.course_id == course.id, ReadingListItem.status != ITEM_REMOVED)
++    ).all()
++    loans = _loans_in_period(db, course.id, first, last)
+     late_returns = sum(
+-        1 for ln in loans if ln.status == "returned" and ln.late_minutes is not None and ln.late_minutes > LATE_GRACE_MINUTES
++        1
++        for ln in loans
++        if ln.status == LOAN_RETURNED and ln.late_minutes is not None and ln.late_minutes > LATE_GRACE_MINUTES
+     )
+-    charged: Decimal = ZERO
+-    if loans:
+-        fees = db.scalars(
+-            sa.select(Fee).where(Fee.reserve_loan_id.in_([ln.id for ln in loans]), Fee.status != "waived")
+-        )
+-        charged = sum((f.amount for f in fees), ZERO)
+     return CourseReportOut(
+         course_id=course.id,
+         code=course.code,
+         title=course.title,
+         term=course.term,
+         status=course.status,
+-        enrolled=enrolled or 0,
++        enrolled=count_enrolled(db, course.id),
+         items=len(items),
+-        items_unfilled=unfilled,
++        items_unfilled=_unfilled_items(db, items),
+         loans=len(loans),
+         borrowers=len({ln.member_id for ln in loans}),
+         late_returns=late_returns,
+-        fees_charged=format_amount(charged),
++        fees_charged=format_amount(_fees_charged(db, loans)),
+     )

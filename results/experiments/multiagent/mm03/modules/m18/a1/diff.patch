@@ -1,0 +1,1442 @@
+diff --git a/lms/ill/accrual.py b/lms/ill/accrual.py
+index e0d3a15..c2d850e 100644
+--- a/lms/ill/accrual.py
++++ b/lms/ill/accrual.py
+@@ -1,5 +1,6 @@
+ """Late fees and overdue state of incoming requests (LIB-ILL-15, LIB-ILL-18, LIB-ILL-19).
+ 
++Also holds the overdue predicates of outgoing requests.
+ Kept free of imports from other business modules so that module 7 (fines) can use it.
+ """
+ 
+@@ -12,13 +13,27 @@ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+ from lms.core.money import ZERO, quantize
+-from lms.ill.models import IllRequest
++from lms.ill.models import IllOutgoing, IllRequest
+ 
+ 
+ def is_overdue(request: IllRequest, today: datetime.date) -> bool:
+     return request.status == "on_loan" and request.due_on is not None and today > request.due_on
+ 
+ 
++def outgoing_overdue(o: IllOutgoing, today: datetime.date) -> bool:
++    return o.status == "shipped" and o.due_on is not None and today > o.due_on
++
++
++def overdue_clause(today: datetime.date) -> sa.ColumnElement[bool]:
++    """SQL form of :func:`is_overdue`."""
++    return sa.and_(IllRequest.status == "on_loan", IllRequest.due_on < today)
++
++
++def outgoing_overdue_clause(today: datetime.date) -> sa.ColumnElement[bool]:
++    """SQL form of :func:`outgoing_overdue`."""
++    return sa.and_(IllOutgoing.status == "shipped", IllOutgoing.due_on < today)
++
++
+ def late_fee_on(request: IllRequest, returned_on: datetime.date) -> Decimal:
+     """LIB-ILL-18: days late × the stored daily fee, at most the replacement cost; zero when not late."""
+     if request.due_on is None or returned_on <= request.due_on:
+@@ -33,7 +48,7 @@ def late_fee_on(request: IllRequest, returned_on: datetime.date) -> Decimal:
+ def overdue_requests(db: Session, member_id: int, today: datetime.date) -> list[IllRequest]:
+     stmt = (
+         sa.select(IllRequest)
+-        .where(IllRequest.member_id == member_id, IllRequest.status == "on_loan", IllRequest.due_on < today)
++        .where(IllRequest.member_id == member_id, overdue_clause(today))
+         .order_by(IllRequest.id)
+     )
+     return list(db.scalars(stmt))
+@@ -45,7 +60,9 @@ def accrued_ill_late_fees(db: Session, member_id: int, today: datetime.date) ->
+ 
+ 
+ def count_overdue(db: Session, member_id: int, today: datetime.date) -> int:
+-    stmt = sa.select(sa.func.count()).select_from(IllRequest).where(
+-        IllRequest.member_id == member_id, IllRequest.status == "on_loan", IllRequest.due_on < today
++    stmt = (
++        sa.select(sa.func.count())
++        .select_from(IllRequest)
++        .where(IllRequest.member_id == member_id, overdue_clause(today))
+     )
+     return db.scalar(stmt) or 0
+diff --git a/lms/ill/checks.py b/lms/ill/checks.py
+new file mode 100644
+index 0000000..8bf51dd
+--- /dev/null
++++ b/lms/ill/checks.py
+@@ -0,0 +1,35 @@
++"""Checks shared by the interlibrary files: status conflicts, missing objects and missing branches."""
++
++from __future__ import annotations
++
++from typing import Any, TypeVar
++
++from sqlalchemy.orm import Session
++
++from lms.branches.models import Branch
++from lms.core.errors import Conflict, NotFound, reference_not_found
++
++T = TypeVar("T")
++
++
++def invalid_status(entity: Any) -> Conflict:
++    """The conflict for an operation that the status of ``entity`` does not allow."""
++    return Conflict(
++        f"The request has status {entity.status}", code="INVALID_ILL_STATUS", details={"status": entity.status}
++    )
++
++
++def get_or_404(db: Session, model: type[T], entity_id: int, *, label: str, resource: str) -> T:
++    """The ``model`` row with this id, or ``404 NOT_FOUND``."""
++    entity = db.get(model, entity_id)
++    if entity is None:
++        raise NotFound(f"{label} {entity_id} does not exist", details={"resource": resource, "id": entity_id})
++    return entity
++
++
++def require_branch_exists(db: Session, field: str, branch_id: int) -> Branch:
++    """The branch of a request body field, or the reference-not-found error for ``field``."""
++    branch = db.get(Branch, branch_id)
++    if branch is None:
++        raise reference_not_found(field, branch_id)
++    return branch
+diff --git a/lms/ill/models.py b/lms/ill/models.py
+index a0cc108..99a0918 100644
+--- a/lms/ill/models.py
++++ b/lms/ill/models.py
+@@ -15,6 +15,17 @@ from lms.core.timeutil import TZDateTime
+ # Statuses of an open incoming request (26.2).
+ OPEN_STATUSES = ("requested", "sent", "rejected", "received", "on_loan")
+ 
++# Statuses from which an incoming request can be cancelled.
++CANCELLABLE_STATUSES = ("requested", "sent", "rejected")
++# Statuses from which an incoming request can be sent to a partner.
++RESENDABLE_STATUSES = ("requested", "rejected")
++# Statuses in which the member holds or may collect the book.
++RECEIPT_STATUSES = ("received", "on_loan")
++# Statuses of an incoming request that count as open for its partner.
++PARTNER_INCOMING_STATUSES = ("sent", "received", "on_loan")
++# Statuses of an open outgoing request.
++OPEN_OUTGOING_STATUSES = ("requested", "shipped")
++
+ 
+ class IllPartner(Base):
+     __tablename__ = "ill_partners"
+diff --git a/lms/ill/outgoing.py b/lms/ill/outgoing.py
+index bba32f3..6e39609 100644
+--- a/lms/ill/outgoing.py
++++ b/lms/ill/outgoing.py
+@@ -10,58 +10,50 @@ from sqlalchemy.orm import Session
+ 
+ from lms.audit.service import record
+ from lms.auth.models import User
+-from lms.branches.models import Branch
+ from lms.branches.service import require_active_branch
+ from lms.catalog.models import Book, Copy
+ from lms.catalog.release import release_copy
+ from lms.catalog.status import invalid_status, set_status
+-from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_found
++from lms.core.errors import Conflict, ValidationFailed, reference_not_found
+ from lms.core.money import format_amount
+-from lms.ill import partners
++from lms.ill import checks, partners
++from lms.ill.accrual import outgoing_overdue_clause
+ from lms.ill.models import IllOutgoing
+ from lms.ill.rules import OUTGOING_DAYS
+ from lms.ill.schemas import OutgoingOut, outgoing_out
+ 
+ 
+ def get_outgoing_or_404(db: Session, outgoing_id: int) -> IllOutgoing:
+-    outgoing = db.get(IllOutgoing, outgoing_id)
+-    if outgoing is None:
+-        raise NotFound(
+-            f"Outgoing request {outgoing_id} does not exist", details={"resource": "ill_outgoing", "id": outgoing_id}
+-        )
+-    return outgoing
+-
+-
+-def _invalid_status(outgoing: IllOutgoing) -> Conflict:
+-    return Conflict(
+-        f"The request has status {outgoing.status}", code="INVALID_ILL_STATUS", details={"status": outgoing.status}
+-    )
++    return checks.get_or_404(db, IllOutgoing, outgoing_id, label="Outgoing request", resource="ill_outgoing")
+ 
+ 
+-def _event(db: Session, now: datetime.datetime, actor: User, event: str, outgoing: IllOutgoing, **details: object) -> None:
++def _event(
++    db: Session, now: datetime.datetime, actor_id: int | None, event: str, outgoing: IllOutgoing, **details: object
++) -> None:
+     record(
+         db,
+         at=now,
+         event=event,
+-        actor_user_id=actor.id,
++        actor_user_id=actor_id,
+         entity_type="ill_outgoing",
+         entity_id=outgoing.id,
+         details={"partner_id": outgoing.partner_id, "book_id": outgoing.book_id, **details},
+     )
+ 
+ 
++def _shipped_copy(db: Session, outgoing: IllOutgoing) -> Copy:
++    copy = db.get(Copy, outgoing.copy_id)
++    assert copy is not None
++    return copy
++
++
+ def create_outgoing(db: Session, now: datetime.datetime, actor: User, *, partner_id: int, book_id: int) -> IllOutgoing:
+     """LIB-ILL-24, LIB-ILL-27."""
+     partner = partners.require_partner(db, partner_id)
+     if db.get(Book, book_id) is None:
+         raise reference_not_found("book_id", book_id)
+     partners.require_active(partner)
+-    open_count = db.scalar(
+-        sa.select(sa.func.count()).select_from(IllOutgoing).where(
+-            IllOutgoing.partner_id == partner.id, IllOutgoing.status.in_(("requested", "shipped"))
+-        )
+-    )
+-    if (open_count or 0) >= partner.max_outgoing:
++    if partners.open_outgoing_count(db, partner.id) >= partner.max_outgoing:
+         raise Conflict(
+             "The partner has reached the limit of open outgoing requests",
+             code="PARTNER_LIMIT_REACHED",
+@@ -70,29 +62,33 @@ def create_outgoing(db: Session, now: datetime.datetime, actor: User, *, partner
+     outgoing = IllOutgoing(partner_id=partner.id, book_id=book_id, status="requested", created_at=now)
+     db.add(outgoing)
+     db.flush()
+-    _event(db, now, actor, "ill_outgoing_created", outgoing)
++    _event(db, now, actor.id, "ill_outgoing_created", outgoing)
+     return outgoing
+ 
+ 
++def _require_no_overdue_shipment(db: Session, partner_id: int, today: datetime.date) -> None:
++    overdue = db.scalar(
++        sa.select(IllOutgoing.id)
++        .where(IllOutgoing.partner_id == partner_id, outgoing_overdue_clause(today))
++        .limit(1)
++    )
++    if overdue is not None:
++        raise Conflict(
++            "The partner has an overdue outgoing request", code="PARTNER_HAS_OVERDUE", details={"id": overdue}
++        )
++
++
+ def ship(db: Session, now: datetime.datetime, actor: User, outgoing: IllOutgoing, copy_id: int) -> IllOutgoing:
+     """LIB-ILL-25."""
+     copy = db.get(Copy, copy_id)
+     if copy is None:
+         raise reference_not_found("copy_id", copy_id)
+     if outgoing.status != "requested":
+-        raise _invalid_status(outgoing)
++        raise checks.invalid_status(outgoing)
+     partner = partners.get_partner_or_404(db, outgoing.partner_id)
+     partners.require_active(partner)
+     today = now.date()
+-    overdue = db.scalar(
+-        sa.select(IllOutgoing.id)
+-        .where(IllOutgoing.partner_id == partner.id, IllOutgoing.status == "shipped", IllOutgoing.due_on < today)
+-        .limit(1)
+-    )
+-    if overdue is not None:
+-        raise Conflict(
+-            "The partner has an overdue outgoing request", code="PARTNER_HAS_OVERDUE", details={"id": overdue}
+-        )
++    _require_no_overdue_shipment(db, partner.id, today)
+     if copy.book_id != outgoing.book_id:
+         raise ValidationFailed.single("copy_id", "the copy is not a copy of the requested book")
+     if copy.status != "available":
+@@ -103,7 +99,7 @@ def ship(db: Session, now: datetime.datetime, actor: User, outgoing: IllOutgoing
+     outgoing.shipped_on = today
+     outgoing.due_on = today + datetime.timedelta(days=OUTGOING_DAYS)
+     _event(
+-        db, now, actor, "ill_outgoing_shipped", outgoing,
++        db, now, actor.id, "ill_outgoing_shipped", outgoing,
+         copy_id=copy.id, shipped_on=today.isoformat(), due_on=outgoing.due_on.isoformat(),
+     )
+     return outgoing
+@@ -112,9 +108,9 @@ def ship(db: Session, now: datetime.datetime, actor: User, outgoing: IllOutgoing
+ def decline(db: Session, now: datetime.datetime, actor: User, outgoing: IllOutgoing) -> IllOutgoing:
+     """LIB-ILL-26."""
+     if outgoing.status != "requested":
+-        raise _invalid_status(outgoing)
++        raise checks.invalid_status(outgoing)
+     outgoing.status = "declined"
+-    _event(db, now, actor, "ill_outgoing_declined", outgoing)
++    _event(db, now, actor.id, "ill_outgoing_declined", outgoing)
+     return outgoing
+ 
+ 
+@@ -127,18 +123,16 @@ def returned(
+     branch_id: int,
+ ) -> IllOutgoing:
+     """LIB-ILL-28."""
+-    if db.get(Branch, branch_id) is None:
+-        raise reference_not_found("branch_id", branch_id)
++    checks.require_branch_exists(db, "branch_id", branch_id)
+     if outgoing.status != "shipped":
+-        raise _invalid_status(outgoing)
++        raise checks.invalid_status(outgoing)
+     require_active_branch(db, "branch_id", branch_id)
+-    copy = db.get(Copy, outgoing.copy_id)
+-    assert copy is not None
++    copy = _shipped_copy(db, outgoing)
+     outgoing.status = "returned"
+     outgoing.returned_on = now.date()
+     set_status(copy, "available")
+     copy.current_branch_id = branch_id
+-    _event(db, now, actor, "ill_outgoing_returned", outgoing, copy_id=copy.id, branch_id=branch_id)
++    _event(db, now, actor.id, "ill_outgoing_returned", outgoing, copy_id=copy.id, branch_id=branch_id)
+     release_copy(db, copy, now, holidays, actor.id)
+     return outgoing
+ 
+@@ -146,17 +140,14 @@ def returned(
+ def report_lost(db: Session, now: datetime.datetime, actor: User, outgoing: IllOutgoing) -> IllOutgoing:
+     """LIB-ILL-29."""
+     if outgoing.status != "shipped":
+-        raise _invalid_status(outgoing)
+-    copy = db.get(Copy, outgoing.copy_id)
+-    assert copy is not None
++        raise checks.invalid_status(outgoing)
++    copy = _shipped_copy(db, outgoing)
+     outgoing.status = "lost"
+     outgoing.amount_due = copy.price
+     outgoing.lost_on = now.date()
+     set_status(copy, "lost")
+     copy.current_branch_id = None
+-    _event(
+-        db, now, actor, "ill_outgoing_lost", outgoing, copy_id=copy.id, amount_due=format_amount(copy.price)
+-    )
++    _event(db, now, actor.id, "ill_outgoing_lost", outgoing, copy_id=copy.id, amount_due=format_amount(copy.price))
+     return outgoing
+ 
+ 
+@@ -173,12 +164,12 @@ def outgoing_list_stmt(
+     today: datetime.date, *, status: str | None = None, partner_id: int | None = None, overdue: bool | None = None
+ ) -> sa.Select[tuple[IllOutgoing]]:
+     """LIB-ILL-30."""
+-    stmt = sa.select(IllOutgoing).order_by(IllOutgoing.created_at, IllOutgoing.id)
++    conditions: list[sa.ColumnElement[bool]] = []
+     if status is not None:
+-        stmt = stmt.where(IllOutgoing.status == status)
++        conditions.append(IllOutgoing.status == status)
+     if partner_id is not None:
+-        stmt = stmt.where(IllOutgoing.partner_id == partner_id)
++        conditions.append(IllOutgoing.partner_id == partner_id)
+     if overdue is not None:
+-        is_over = sa.and_(IllOutgoing.status == "shipped", IllOutgoing.due_on < today)
+-        stmt = stmt.where(is_over if overdue else sa.not_(is_over))
+-    return stmt
++        is_over = outgoing_overdue_clause(today)
++        conditions.append(is_over if overdue else sa.not_(is_over))
++    return sa.select(IllOutgoing).where(*conditions).order_by(IllOutgoing.created_at, IllOutgoing.id)
+diff --git a/lms/ill/partners.py b/lms/ill/partners.py
+index 928e356..9303884 100644
+--- a/lms/ill/partners.py
++++ b/lms/ill/partners.py
+@@ -3,6 +3,7 @@
+ from __future__ import annotations
+ 
+ import datetime
++from decimal import Decimal
+ from typing import Any
+ 
+ import sqlalchemy as sa
+@@ -10,18 +11,24 @@ from sqlalchemy.orm import Session
+ 
+ from lms.audit.service import changes, record
+ from lms.auth.models import User
+-from lms.core.errors import Conflict, NotFound, reference_not_found
++from lms.core.errors import Conflict, reference_not_found
+ from lms.core.money import format_amount
+ from lms.core.text import normalize
+-from lms.ill.models import IllOutgoing, IllPartner, IllRequest
++from lms.ill import checks
++from lms.ill.models import (
++    OPEN_OUTGOING_STATUSES,
++    PARTNER_INCOMING_STATUSES,
++    IllOutgoing,
++    IllPartner,
++    IllRequest,
++)
+ from lms.ill.schemas import PartnerOut, partner_out
+ 
++_MONEY_FIELDS = ("request_fee", "daily_late_fee")
++
+ 
+ def get_partner_or_404(db: Session, partner_id: int) -> IllPartner:
+-    partner = db.get(IllPartner, partner_id)
+-    if partner is None:
+-        raise NotFound(f"Partner {partner_id} does not exist", details={"resource": "ill_partner", "id": partner_id})
+-    return partner
++    return checks.get_or_404(db, IllPartner, partner_id, label="Partner", resource="ill_partner")
+ 
+ 
+ def require_partner(db: Session, partner_id: int) -> IllPartner:
+@@ -35,13 +42,15 @@ def require_partner(db: Session, partner_id: int) -> IllPartner:
+ def require_active(partner: IllPartner) -> None:
+     """LIB-ILL-03."""
+     if not partner.is_active:
+-        raise Conflict(
+-            f"Partner {partner.code} is inactive", code="PARTNER_INACTIVE", details={"id": partner.id}
+-        )
++        raise Conflict(f"Partner {partner.code} is inactive", code="PARTNER_INACTIVE", details={"id": partner.id})
++
++
++def _display(name: str, value: Any) -> Any:
++    return format_amount(value) if name in _MONEY_FIELDS else value
+ 
+ 
+ def _shown(fields: dict[str, Any]) -> dict[str, Any]:
+-    return {k: (format_amount(v) if k in ("request_fee", "daily_late_fee") else v) for k, v in fields.items()}
++    return {name: _display(name, value) for name, value in fields.items()}
+ 
+ 
+ def create_partner(
+@@ -52,22 +61,22 @@ def create_partner(
+     code: str,
+     name: str,
+     email: str,
+-    request_fee: Any,
+-    daily_late_fee: Any,
++    request_fee: Decimal,
++    daily_late_fee: Decimal,
+     max_outgoing: int,
+ ) -> IllPartner:
+     """LIB-ILL-01."""
+     if db.scalar(sa.select(IllPartner.id).where(IllPartner.code == code)) is not None:
+         raise Conflict("A partner with this code already exists", details={"field": "code"})
+-    partner = IllPartner(
+-        code=code,
+-        name=name,
+-        email=email,
+-        request_fee=request_fee,
+-        daily_late_fee=daily_late_fee,
+-        max_outgoing=max_outgoing,
+-        is_active=True,
+-    )
++    values = {
++        "code": code,
++        "name": name,
++        "email": email,
++        "request_fee": request_fee,
++        "daily_late_fee": daily_late_fee,
++        "max_outgoing": max_outgoing,
++    }
++    partner = IllPartner(**values, is_active=True)
+     db.add(partner)
+     db.flush()
+     record(
+@@ -77,16 +86,7 @@ def create_partner(
+         actor_user_id=actor.id,
+         entity_type="ill_partner",
+         entity_id=partner.id,
+-        details=_shown(
+-            {
+-                "code": code,
+-                "name": name,
+-                "email": email,
+-                "request_fee": request_fee,
+-                "daily_late_fee": daily_late_fee,
+-                "max_outgoing": max_outgoing,
+-            }
+-        ),
++        details=_shown(values),
+     )
+     return partner
+ 
+@@ -99,7 +99,9 @@ def update_partner(
+     for name, value in fields.items():
+         setattr(partner, name, value)
+     if diff:
+-        shown = {k: {f: (format_amount(v) if k in ("request_fee", "daily_late_fee") else v) for f, v in d.items()} for k, d in diff.items()}
++        shown = {
++            name: {side: _display(name, value) for side, value in sides.items()} for name, sides in diff.items()
++        }
+         record(
+             db,
+             at=now,
+@@ -112,19 +114,29 @@ def update_partner(
+     return partner
+ 
+ 
+-def counts(db: Session, partner_id: int) -> tuple[int, int]:
+-    """``open_incoming`` and ``open_outgoing`` (LIB-ILL-04)."""
+-    incoming = db.scalar(
+-        sa.select(sa.func.count()).select_from(IllRequest).where(
+-            IllRequest.partner_id == partner_id, IllRequest.status.in_(("sent", "received", "on_loan"))
+-        )
++def open_incoming_count(db: Session, partner_id: int) -> int:
++    """Incoming requests that are with the partner or received from it (LIB-ILL-04)."""
++    stmt = (
++        sa.select(sa.func.count())
++        .select_from(IllRequest)
++        .where(IllRequest.partner_id == partner_id, IllRequest.status.in_(PARTNER_INCOMING_STATUSES))
+     )
+-    outgoing = db.scalar(
+-        sa.select(sa.func.count()).select_from(IllOutgoing).where(
+-            IllOutgoing.partner_id == partner_id, IllOutgoing.status.in_(("requested", "shipped"))
+-        )
++    return db.scalar(stmt) or 0
++
++
++def open_outgoing_count(db: Session, partner_id: int) -> int:
++    """Outgoing requests of the partner that are requested or shipped (LIB-ILL-04, LIB-ILL-27)."""
++    stmt = (
++        sa.select(sa.func.count())
++        .select_from(IllOutgoing)
++        .where(IllOutgoing.partner_id == partner_id, IllOutgoing.status.in_(OPEN_OUTGOING_STATUSES))
+     )
+-    return incoming or 0, outgoing or 0
++    return db.scalar(stmt) or 0
++
++
++def counts(db: Session, partner_id: int) -> tuple[int, int]:
++    """``open_incoming`` and ``open_outgoing`` (LIB-ILL-04)."""
++    return open_incoming_count(db, partner_id), open_outgoing_count(db, partner_id)
+ 
+ 
+ def to_out(db: Session, partner: IllPartner) -> PartnerOut:
+diff --git a/lms/ill/requests.py b/lms/ill/requests.py
+index 4ac2562..8571784 100644
+--- a/lms/ill/requests.py
++++ b/lms/ill/requests.py
+@@ -11,38 +11,39 @@ from sqlalchemy.orm import Session
+ 
+ from lms.audit.service import record
+ from lms.auth.models import User
+-from lms.branches.models import Branch
+ from lms.branches.service import require_active_branch
+ from lms.catalog.models import Book, Copy
+-from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_found
++from lms.core.errors import Conflict, ValidationFailed
+ from lms.core.money import ZERO, format_amount
+ from lms.fines import service as fines
+ from lms.fines.schemas import BLOCKING_DEBT
+-from lms.ill import partners
+-from lms.ill.accrual import is_overdue, late_fee_on
+-from lms.ill.models import OPEN_STATUSES, IllOutgoing, IllRequest, IllRequestAction
+-from lms.ill.rules import COLLECT_DAYS, MAX_TRIED_PARTNERS, MIN_PERIOD_DAYS, OPEN_LIMITS, member_due_on
++from lms.ill import checks, partners
++from lms.ill.accrual import is_overdue, late_fee_on, outgoing_overdue_clause, overdue_clause
++from lms.ill.models import (
++    CANCELLABLE_STATUSES,
++    OPEN_STATUSES,
++    RECEIPT_STATUSES,
++    RESENDABLE_STATUSES,
++    IllOutgoing,
++    IllRequest,
++    IllRequestAction,
++)
++from lms.ill.rules import COLLECT_DAYS, MAX_TRIED_PARTNERS, MIN_PERIOD_DAYS, OPEN_LIMITS, iso_or_none, member_due_on
+ from lms.loans.models import Loan
+ from lms.members.models import Member
+ from lms.notifications.service import notify_ill
+ 
++# Cancel reasons after which the member is notified.
++NOTIFIED_CANCEL_REASONS = ("staff_request", "member_deactivated")
+ 
+-def get_request_or_404(db: Session, request_id: int) -> IllRequest:
+-    request = db.get(IllRequest, request_id)
+-    if request is None:
+-        raise NotFound(
+-            f"Interlibrary request {request_id} does not exist", details={"resource": "ill_request", "id": request_id}
+-        )
+-    return request
+ 
+-
+-def _invalid_status(request: IllRequest) -> Conflict:
+-    return Conflict(
+-        f"The request has status {request.status}", code="INVALID_ILL_STATUS", details={"status": request.status}
+-    )
++def get_request_or_404(db: Session, request_id: int) -> IllRequest:
++    return checks.get_or_404(db, IllRequest, request_id, label="Interlibrary request", resource="ill_request")
+ 
+ 
+-def _event(db: Session, now: datetime.datetime, actor_id: int | None, event: str, request: IllRequest, **details: object) -> None:
++def _event(
++    db: Session, now: datetime.datetime, actor_id: int | None, event: str, request: IllRequest, **details: object
++) -> None:
+     record(
+         db,
+         at=now,
+@@ -54,14 +55,28 @@ def _event(db: Session, now: datetime.datetime, actor_id: int | None, event: str
+     )
+ 
+ 
++def _log_action(db: Session, now: datetime.datetime, request: IllRequest, partner_id: int, action: str) -> None:
++    db.add(IllRequestAction(request_id=request.id, partner_id=partner_id, action=action, on_date=now.date()))
++    db.flush()
++
++
++def _charge(
++    db: Session, now: datetime.datetime, actor: User, request: IllRequest, kind: str, amount: Decimal
++) -> None:
++    fines.create_fee(
++        db, now, actor, member_id=request.member_id, loan_id=None, kind=kind, amount=amount,
++        ill_request_id=request.id,
++    )
++
++
+ # --- member checks ----------------------------------------------------------------
+ 
+ 
+-def _total_debt(db: Session, member: Member, now: datetime.datetime, holidays: Container[datetime.date]) -> Decimal:
+-    return fines.outstanding_fees(db, member.id) + fines.accrued_late_fees(db, member.id, now, holidays)
++def _total_debt(db: Session, member_id: int, now: datetime.datetime, holidays: Container[datetime.date]) -> Decimal:
++    return fines.outstanding_fees(db, member_id) + fines.accrued_late_fees(db, member_id, now, holidays)
+ 
+ 
+-def _check_standing(db: Session, member: Member, now: datetime.datetime, holidays: Container[datetime.date]) -> None:
++def _check_standing(member: Member, now: datetime.datetime) -> None:
+     """LIB-ILL-06 checks (1) and (2)."""
+     if member.status == "passive":
+         raise Conflict("The member is passive", code="MEMBER_PASSIVE")
+@@ -69,29 +84,62 @@ def _check_standing(db: Session, member: Member, now: datetime.datetime, holiday
+         raise Conflict("The membership has expired", code="MEMBERSHIP_EXPIRED")
+ 
+ 
++def _has_overdue_loan(db: Session, member_id: int, today: datetime.date) -> bool:
++    stmt = sa.select(Loan.id).where(Loan.member_id == member_id, Loan.status == "open", Loan.due_date < today)
++    return db.scalar(stmt.limit(1)) is not None
++
++
++def _has_overdue_request(db: Session, member_id: int, today: datetime.date) -> bool:
++    stmt = sa.select(IllRequest.id).where(IllRequest.member_id == member_id, overdue_clause(today))
++    return db.scalar(stmt.limit(1)) is not None
++
++
+ def _check_debt_and_overdue(
+     db: Session, member: Member, now: datetime.datetime, holidays: Container[datetime.date]
+ ) -> None:
+     """LIB-ILL-06 checks (4) and (5)."""
+-    debt = _total_debt(db, member, now, holidays)
++    debt = _total_debt(db, member.id, now, holidays)
+     if debt >= BLOCKING_DEBT:
+         raise Conflict(
+             "The member's debt is too high", code="MEMBER_BLOCKED_BY_DEBT", details={"total_debt": format_amount(debt)}
+         )
+     today = now.date()
+-    overdue_loan = db.scalar(
+-        sa.select(Loan.id).where(Loan.member_id == member.id, Loan.status == "open", Loan.due_date < today).limit(1)
++    if _has_overdue_loan(db, member.id, today) or _has_overdue_request(db, member.id, today):
++        raise Conflict("The member has an overdue loan", code="MEMBER_HAS_OVERDUE")
++
++
++# --- creation ---------------------------------------------------------------------
++
++
++def _check_open_limit(db: Session, member: Member) -> None:
++    """LIB-ILL-06 check (6): the member has fewer open requests than the limit of the membership type."""
++    limit = OPEN_LIMITS[member.membership_type]
++    open_count = db.scalar(
++        sa.select(sa.func.count())
++        .select_from(IllRequest)
++        .where(IllRequest.member_id == member.id, IllRequest.status.in_(OPEN_STATUSES))
+     )
+-    overdue_request = db.scalar(
+-        sa.select(IllRequest.id)
+-        .where(IllRequest.member_id == member.id, IllRequest.status == "on_loan", IllRequest.due_on < today)
++    if (open_count or 0) >= limit:
++        raise Conflict("The limit of open requests is reached", code="ILL_LIMIT_REACHED", details={"limit": limit})
++
++
++def _available_locally(db: Session, isbn: str) -> int | None:
++    """The id of the first book with this ISBN that has an available copy, or ``None``."""
++    return db.scalar(
++        sa.select(Book.id)
++        .where(Book.isbn == isbn, Book.id.in_(sa.select(Copy.book_id).where(Copy.status == "available")))
++        .order_by(Book.id)
+         .limit(1)
+     )
+-    if overdue_loan is not None or overdue_request is not None:
+-        raise Conflict("The member has an overdue loan", code="MEMBER_HAS_OVERDUE")
+ 
+ 
+-# --- creation ---------------------------------------------------------------------
++def _duplicate_request(db: Session, member_id: int, isbn: str) -> int | None:
++    """The id of an open request of the member for this ISBN, or ``None``."""
++    return db.scalar(
++        sa.select(IllRequest.id)
++        .where(IllRequest.member_id == member_id, IllRequest.isbn == isbn, IllRequest.status.in_(OPEN_STATUSES))
++        .limit(1)
++    )
+ 
+ 
+ def create_request(
+@@ -106,32 +154,16 @@ def create_request(
+     isbn: str | None,
+ ) -> IllRequest:
+     """LIB-ILL-05, LIB-ILL-06."""
+-    _check_standing(db, member, now, holidays)
++    _check_standing(member, now)
+     if member.membership_type == "guest":
+         raise Conflict("Guests cannot make interlibrary requests", code="ILL_NOT_ALLOWED_FOR_TYPE")
+     _check_debt_and_overdue(db, member, now, holidays)
+-    limit = OPEN_LIMITS[member.membership_type]
+-    open_count = db.scalar(
+-        sa.select(sa.func.count()).select_from(IllRequest).where(
+-            IllRequest.member_id == member.id, IllRequest.status.in_(OPEN_STATUSES)
+-        )
+-    )
+-    if (open_count or 0) >= limit:
+-        raise Conflict("The limit of open requests is reached", code="ILL_LIMIT_REACHED", details={"limit": limit})
++    _check_open_limit(db, member)
+     if isbn is not None:
+-        local = db.scalar(
+-            sa.select(Book.id)
+-            .where(Book.isbn == isbn, Book.id.in_(sa.select(Copy.book_id).where(Copy.status == "available")))
+-            .order_by(Book.id)
+-            .limit(1)
+-        )
++        local = _available_locally(db, isbn)
+         if local is not None:
+             raise Conflict("The book is available locally", code="AVAILABLE_LOCALLY", details={"book_id": local})
+-        duplicate = db.scalar(
+-            sa.select(IllRequest.id).where(
+-                IllRequest.member_id == member.id, IllRequest.isbn == isbn, IllRequest.status.in_(OPEN_STATUSES)
+-            ).limit(1)
+-        )
++        duplicate = _duplicate_request(db, member.id, isbn)
+         if duplicate is not None:
+             raise Conflict(
+                 "The member has an open request for this ISBN", code="DUPLICATE_ILL_REQUEST", details={"id": duplicate}
+@@ -159,8 +191,8 @@ def create_request(
+ def send(db: Session, now: datetime.datetime, actor: User, request: IllRequest, partner_id: int) -> IllRequest:
+     """LIB-ILL-07."""
+     partner = partners.require_partner(db, partner_id)
+-    if request.status not in ("requested", "rejected"):
+-        raise _invalid_status(request)
++    if request.status not in RESENDABLE_STATUSES:
++        raise checks.invalid_status(request)
+     partners.require_active(partner)
+     tried = list(request.tried_partner_ids or [])
+     if partner.id in tried:
+@@ -178,8 +210,7 @@ def send(db: Session, now: datetime.datetime, actor: User, request: IllRequest,
+     request.tried_partner_ids = [*tried, partner.id]
+     request.stored_request_fee = partner.request_fee
+     request.stored_daily_late_fee = partner.daily_late_fee
+-    db.add(IllRequestAction(request_id=request.id, partner_id=partner.id, action="sent", on_date=now.date()))
+-    db.flush()
++    _log_action(db, now, request, partner.id, "sent")
+     _event(db, now, actor.id, "ill_request_sent", request, partner_id=partner.id)
+     return request
+ 
+@@ -187,12 +218,11 @@ def send(db: Session, now: datetime.datetime, actor: User, request: IllRequest,
+ def reject(db: Session, now: datetime.datetime, actor: User, request: IllRequest, reason: str) -> IllRequest:
+     """LIB-ILL-08."""
+     if request.status != "sent":
+-        raise _invalid_status(request)
++        raise checks.invalid_status(request)
+     assert request.partner_id is not None
+     request.status = "rejected"
+     request.reject_reason = reason
+-    db.add(IllRequestAction(request_id=request.id, partner_id=request.partner_id, action="rejected", on_date=now.date()))
+-    db.flush()
++    _log_action(db, now, request, request.partner_id, "rejected")
+     _event(db, now, actor.id, "ill_request_rejected", request, partner_id=request.partner_id, reason=reason)
+     notify_ill(
+         db, now, request.member_id, "ill_request_rejected",
+@@ -202,17 +232,15 @@ def reject(db: Session, now: datetime.datetime, actor: User, request: IllRequest
+     return request
+ 
+ 
+-def cancel(
+-    db: Session, now: datetime.datetime, actor: User, request: IllRequest, *, reason: str
+-) -> IllRequest:
++def cancel(db: Session, now: datetime.datetime, actor: User, request: IllRequest, *, reason: str) -> IllRequest:
+     """LIB-ILL-09. ``reason`` is ``member_request``, ``staff_request`` or ``member_deactivated``."""
+-    if request.status not in ("requested", "sent", "rejected"):
+-        raise _invalid_status(request)
++    if request.status not in CANCELLABLE_STATUSES:
++        raise checks.invalid_status(request)
+     request.status = "cancelled"
+     request.cancel_reason = reason
+     request.closed_on = now.date()
+     _event(db, now, actor.id, "ill_request_cancelled", request, reason=reason)
+-    if reason in ("staff_request", "member_deactivated"):
++    if reason in NOTIFIED_CANCEL_REASONS:
+         notify_ill(
+             db, now, request.member_id, "ill_request_cancelled",
+             f'Your interlibrary request for "{request.title}" was cancelled ({reason}).',
+@@ -221,6 +249,14 @@ def cancel(
+     return request
+ 
+ 
++def _check_loan_period(due_on: datetime.date, today: datetime.date) -> None:
++    """LIB-ILL-11."""
++    if due_on < today + datetime.timedelta(days=MIN_PERIOD_DAYS):
++        raise Conflict(
++            "The loan period is too short", code="ILL_PERIOD_TOO_SHORT", details={"due_on": due_on.isoformat()}
++        )
++
++
+ def receive(
+     db: Session,
+     now: datetime.datetime,
+@@ -233,21 +269,17 @@ def receive(
+     pickup_branch_id: int,
+ ) -> IllRequest:
+     """LIB-ILL-10, LIB-ILL-11."""
+-    branch = db.get(Branch, pickup_branch_id)
+-    if branch is None:
+-        raise reference_not_found("pickup_branch_id", pickup_branch_id)
++    branch = checks.require_branch_exists(db, "pickup_branch_id", pickup_branch_id)
+     if request.status != "sent":
+-        raise _invalid_status(request)
++        raise checks.invalid_status(request)
+     require_active_branch(db, "pickup_branch_id", pickup_branch_id)
+     today = now.date()
+     due_on = member_due_on(partner_due_on, holidays)
+-    if due_on < today + datetime.timedelta(days=MIN_PERIOD_DAYS):
+-        raise Conflict(
+-            "The loan period is too short", code="ILL_PERIOD_TOO_SHORT", details={"due_on": due_on.isoformat()}
+-        )
++    _check_loan_period(due_on, today)
++    collect_until = today + datetime.timedelta(days=COLLECT_DAYS)
+     request.status = "received"
+     request.received_on = today
+-    request.collect_until = today + datetime.timedelta(days=COLLECT_DAYS)
++    request.collect_until = collect_until
+     request.partner_due_on = partner_due_on
+     request.due_on = due_on
+     request.replacement_cost = replacement_cost
+@@ -262,7 +294,7 @@ def receive(
+     notify_ill(
+         db, now, request.member_id, "ill_request_received",
+         f'Your interlibrary request "{request.title}" has arrived. Collect it at {branch.name} '
+-        f"until {request.collect_until.isoformat()}.",
++        f"until {collect_until.isoformat()}.",
+         ill_request_id=request.id,
+     )
+     return request
+@@ -273,7 +305,7 @@ def collect(
+ ) -> IllRequest:
+     """LIB-ILL-13, LIB-ILL-14."""
+     if request.status != "received":
+-        raise _invalid_status(request)
++        raise checks.invalid_status(request)
+     today = now.date()
+     assert request.collect_until is not None
+     if today > request.collect_until:
+@@ -284,24 +316,21 @@ def collect(
+         )
+     member = db.get(Member, request.member_id)
+     assert member is not None
+-    _check_standing(db, member, now, holidays)
++    _check_standing(member, now)
+     _check_debt_and_overdue(db, member, now, holidays)
+     request.status = "on_loan"
+     request.collected_on = today
+-    _event(db, now, actor.id, "ill_request_collected", request, due_on=request.due_on.isoformat() if request.due_on else None)
++    _event(db, now, actor.id, "ill_request_collected", request, due_on=iso_or_none(request.due_on))
+     fee = request.stored_request_fee or ZERO
+     if fee > ZERO:
+-        fines.create_fee(
+-            db, now, actor, member_id=request.member_id, loan_id=None, kind="ill_request_fee", amount=fee,
+-            ill_request_id=request.id,
+-        )
++        _charge(db, now, actor, request, "ill_request_fee", fee)
+     return request
+ 
+ 
+ def renewal_request(db: Session, now: datetime.datetime, actor: User, request: IllRequest) -> IllRequest:
+     """LIB-ILL-15."""
+     if request.status != "on_loan":
+-        raise _invalid_status(request)
++        raise checks.invalid_status(request)
+     if is_overdue(request, now.date()):
+         assert request.due_on is not None
+         raise Conflict("The request is overdue", code="ILL_OVERDUE", details={"due_on": request.due_on.isoformat()})
+@@ -316,6 +345,24 @@ def renewal_request(db: Session, now: datetime.datetime, actor: User, request: I
+     return request
+ 
+ 
++def _approve_renewal(request: IllRequest, partner_due_on: datetime.date, holidays: Container[datetime.date]) -> str:
++    """Store the new dates and return the message for the member."""
++    due_on = member_due_on(partner_due_on, holidays)
++    request.renewal = "approved"
++    request.partner_due_on = partner_due_on
++    request.due_on = due_on
++    return (
++        f'The renewal of your interlibrary loan "{request.title}" was approved. '
++        f"The new due date is {due_on.isoformat()}."
++    )
++
++
++def _refuse_renewal(request: IllRequest) -> str:
++    """Mark the renewal as refused and return the message for the member."""
++    request.renewal = "refused"
++    return f'The renewal of your interlibrary loan "{request.title}" was refused.'
++
++
+ def renewal_answer(
+     db: Session,
+     now: datetime.datetime,
+@@ -335,34 +382,24 @@ def renewal_answer(
+         assert partner_due_on is not None
+         if request.partner_due_on is not None and partner_due_on <= request.partner_due_on:
+             raise ValidationFailed.single("partner_due_on", "partner_due_on must be later than the current one")
+-        request.renewal = "approved"
+-        request.partner_due_on = partner_due_on
+-        request.due_on = member_due_on(partner_due_on, holidays)
+-        message = (
+-            f'The renewal of your interlibrary loan "{request.title}" was approved. '
+-            f"The new due date is {request.due_on.isoformat()}."
+-        )
++        message = _approve_renewal(request, partner_due_on, holidays)
+     else:
+-        request.renewal = "refused"
+-        message = f'The renewal of your interlibrary loan "{request.title}" was refused.'
++        message = _refuse_renewal(request)
+     _event(
+         db, now, actor.id, "ill_renewal_answered", request,
+         approved=approved,
+-        partner_due_on=request.partner_due_on.isoformat() if request.partner_due_on else None,
+-        due_on=request.due_on.isoformat() if request.due_on else None,
++        partner_due_on=iso_or_none(request.partner_due_on),
++        due_on=iso_or_none(request.due_on),
+     )
+     notify_ill(db, now, request.member_id, "ill_renewal_answered", message, ill_request_id=request.id)
+     return request
+ 
+ 
+-def return_request(
+-    db: Session, now: datetime.datetime, actor: User, request: IllRequest, branch_id: int
+-) -> IllRequest:
++def return_request(db: Session, now: datetime.datetime, actor: User, request: IllRequest, branch_id: int) -> IllRequest:
+     """LIB-ILL-17, LIB-ILL-18."""
+-    if db.get(Branch, branch_id) is None:
+-        raise reference_not_found("branch_id", branch_id)
++    checks.require_branch_exists(db, "branch_id", branch_id)
+     if request.status != "on_loan":
+-        raise _invalid_status(request)
++        raise checks.invalid_status(request)
+     require_active_branch(db, "branch_id", branch_id)
+     today = now.date()
+     request.status = "returned"
+@@ -373,17 +410,14 @@ def return_request(
+         branch_id=branch_id, late_fee=format_amount(late_fee),
+     )
+     if late_fee > ZERO:
+-        fines.create_fee(
+-            db, now, actor, member_id=request.member_id, loan_id=None, kind="ill_late_fee", amount=late_fee,
+-            ill_request_id=request.id,
+-        )
++        _charge(db, now, actor, request, "ill_late_fee", late_fee)
+     return request
+ 
+ 
+ def close(db: Session, now: datetime.datetime, actor: User, request: IllRequest) -> IllRequest:
+     """LIB-ILL-20."""
+     if request.status not in ("returned", "uncollected"):
+-        raise _invalid_status(request)
++        raise checks.invalid_status(request)
+     request.status = "closed"
+     request.closed_on = now.date()
+     _event(db, now, actor.id, "ill_request_closed", request)
+@@ -393,7 +427,7 @@ def close(db: Session, now: datetime.datetime, actor: User, request: IllRequest)
+ def report_lost(db: Session, now: datetime.datetime, actor: User, request: IllRequest) -> IllRequest:
+     """LIB-ILL-21."""
+     if request.status != "on_loan":
+-        raise _invalid_status(request)
++        raise checks.invalid_status(request)
+     today = now.date()
+     assert request.replacement_cost is not None
+     late_fee = late_fee_on(request, today) if is_overdue(request, today) else ZERO
+@@ -404,14 +438,8 @@ def report_lost(db: Session, now: datetime.datetime, actor: User, request: IllRe
+         replacement_cost=format_amount(request.replacement_cost), late_fee=format_amount(late_fee),
+     )
+     if late_fee > ZERO:
+-        fines.create_fee(
+-            db, now, actor, member_id=request.member_id, loan_id=None, kind="ill_late_fee", amount=late_fee,
+-            ill_request_id=request.id,
+-        )
+-    fines.create_fee(
+-        db, now, actor, member_id=request.member_id, loan_id=None, kind="ill_lost", amount=request.replacement_cost,
+-        ill_request_id=request.id,
+-    )
++        _charge(db, now, actor, request, "ill_late_fee", late_fee)
++    _charge(db, now, actor, request, "ill_lost", request.replacement_cost)
+     return request
+ 
+ 
+@@ -419,19 +447,22 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]
+     """LIB-ILL-22: mark uncollected requests; returns the count and the number of overdue outgoing requests."""
+     today = now.date()
+     stale = db.scalars(
+-        sa.select(IllRequest).where(IllRequest.status == "received", IllRequest.collect_until < today).order_by(IllRequest.id)
++        sa.select(IllRequest)
++        .where(IllRequest.status == "received", IllRequest.collect_until < today)
++        .order_by(IllRequest.id)
+     ).all()
+     for request in stale:
+         request.status = "uncollected"
+-        _event(db, now, actor.id, "ill_request_uncollected", request, collect_until=request.collect_until.isoformat())
++        collect_until = iso_or_none(request.collect_until)
++        _event(db, now, actor.id, "ill_request_uncollected", request, collect_until=collect_until)
+         notify_ill(
+             db, now, request.member_id, "ill_request_uncollected",
+             f'Your interlibrary request "{request.title}" was not collected by '
+-            f"{request.collect_until.isoformat()} and goes back to the partner library.",
++            f"{collect_until} and goes back to the partner library.",
+             ill_request_id=request.id,
+         )
+     overdue_outgoing = db.scalar(
+-        sa.select(sa.func.count()).select_from(IllOutgoing).where(IllOutgoing.status == "shipped", IllOutgoing.due_on < today)
++        sa.select(sa.func.count()).select_from(IllOutgoing).where(outgoing_overdue_clause(today))
+     )
+     return len(stale), overdue_outgoing or 0
+ 
+@@ -440,14 +471,14 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]
+ 
+ 
+ def has_open_receipt(db: Session, member_id: int) -> bool:
+-    stmt = sa.select(IllRequest.id).where(IllRequest.member_id == member_id, IllRequest.status.in_(("received", "on_loan")))
++    stmt = sa.select(IllRequest.id).where(IllRequest.member_id == member_id, IllRequest.status.in_(RECEIPT_STATUSES))
+     return db.scalar(stmt.limit(1)) is not None
+ 
+ 
+ def cancel_for_deactivation(db: Session, now: datetime.datetime, actor: User, member_id: int) -> None:
+     stmt = (
+         sa.select(IllRequest)
+-        .where(IllRequest.member_id == member_id, IllRequest.status.in_(("requested", "sent", "rejected")))
++        .where(IllRequest.member_id == member_id, IllRequest.status.in_(CANCELLABLE_STATUSES))
+         .order_by(IllRequest.id)
+     )
+     for request in db.scalars(stmt).all():
+@@ -466,14 +497,14 @@ def request_list_stmt(
+     overdue: bool | None = None,
+ ) -> sa.Select[tuple[IllRequest]]:
+     """LIB-ILL-23."""
+-    stmt = sa.select(IllRequest).order_by(IllRequest.created_at, IllRequest.id)
++    conditions: list[sa.ColumnElement[bool]] = []
+     if member_id is not None:
+-        stmt = stmt.where(IllRequest.member_id == member_id)
++        conditions.append(IllRequest.member_id == member_id)
+     if status is not None:
+-        stmt = stmt.where(IllRequest.status == status)
++        conditions.append(IllRequest.status == status)
+     if partner_id is not None:
+-        stmt = stmt.where(IllRequest.partner_id == partner_id)
++        conditions.append(IllRequest.partner_id == partner_id)
+     if overdue is not None:
+-        is_over = sa.and_(IllRequest.status == "on_loan", IllRequest.due_on < today)
+-        stmt = stmt.where(is_over if overdue else sa.not_(is_over))
+-    return stmt
++        is_over = overdue_clause(today)
++        conditions.append(is_over if overdue else sa.not_(is_over))
++    return sa.select(IllRequest).where(*conditions).order_by(IllRequest.created_at, IllRequest.id)
+diff --git a/lms/ill/rules.py b/lms/ill/rules.py
+index e2eb7d0..b8e2e0d 100644
+--- a/lms/ill/rules.py
++++ b/lms/ill/rules.py
+@@ -17,6 +17,10 @@ MAX_TRIED_PARTNERS = 3  # LIB-ILL-07
+ LOCAL_BUFFER_WORKING_DAYS = 3  # LIB-ILL-12
+ 
+ 
++def iso_or_none(day: datetime.date | None) -> str | None:
++    return day.isoformat() if day is not None else None
++
++
+ def member_due_on(partner_due_on: datetime.date, holidays: Container[datetime.date]) -> datetime.date:
+     """LIB-ILL-12: the 3rd working day before ``partner_due_on``, counting back from the day before it."""
+     day = partner_due_on
+diff --git a/lms/ill/schemas.py b/lms/ill/schemas.py
+index 1bbc6fc..de57d9c 100644
+--- a/lms/ill/schemas.py
++++ b/lms/ill/schemas.py
+@@ -7,15 +7,25 @@ import re
+ from decimal import Decimal
+ from typing import Annotated, Any, Literal
+ 
+-from pydantic import BaseModel, BeforeValidator, Field, StrictBool, StrictInt, field_validator, model_validator
++from pydantic import (
++    BaseModel,
++    BeforeValidator,
++    Field,
++    StrictBool,
++    StrictInt,
++    ValidationInfo,
++    field_validator,
++    model_validator,
++)
+ 
+ from lms.catalog.isbn import normalize_isbn
+-from lms.core.money import Money, format_amount
++from lms.core.money import ZERO, Money, format_amount
+ from lms.core.schemas import RequestModel
+ from lms.core.text import is_valid_email
+ from lms.core.timeutil import format_datetime, parse_date
+-from lms.ill.accrual import is_overdue, late_fee_on
++from lms.ill.accrual import is_overdue, late_fee_on, outgoing_overdue
+ from lms.ill.models import IllOutgoing, IllPartner, IllRequest
++from lms.ill.rules import iso_or_none
+ 
+ RequestStatus = Literal[
+     "requested", "sent", "rejected", "received", "on_loan", "returned", "uncollected", "closed", "cancelled", "lost"
+@@ -27,11 +37,16 @@ _CODE_RE = re.compile(r"^[A-Z0-9]{2,10}$")
+ Id = StrictInt
+ Name = Annotated[str, Field(min_length=1, max_length=200)]
+ 
++MIN_FEE = Decimal("0.00")
+ MAX_REQUEST_FEE = Decimal("50.00")
+ MAX_DAILY_LATE_FEE = Decimal("10.00")
++MIN_OUTGOING_LIMIT = 1
++MAX_OUTGOING_LIMIT = 20
+ MIN_REPLACEMENT_COST = Decimal("0.01")
+ MAX_REPLACEMENT_COST = Decimal("100000.00")
+ 
++_MAX_FEES = {"request_fee": MAX_REQUEST_FEE, "daily_late_fee": MAX_DAILY_LATE_FEE}
++
+ 
+ def _parse_date_value(value: Any) -> datetime.date:
+     if isinstance(value, datetime.date) and not isinstance(value, datetime.datetime):
+@@ -42,44 +57,61 @@ def _parse_date_value(value: Any) -> datetime.date:
+ DateValue = Annotated[datetime.date, BeforeValidator(_parse_date_value)]
+ 
+ 
+-def _email(value: str) -> str:
++def normalize_email(value: str) -> str:
+     value = value.lower()
+     if len(value) > 254 or not is_valid_email(value):
+         raise ValueError("invalid e-mail address")
+     return value
+ 
+ 
++def _range_problem(field: str, value: Any) -> str | None:
++    """The problem text of one partner field that is out of range; ``None`` when it is fine or skipped."""
++    if value is None:
++        return None
++    if field == "max_outgoing":
++        if MIN_OUTGOING_LIMIT <= value <= MAX_OUTGOING_LIMIT:
++            return None
++        return f"max_outgoing must be between {MIN_OUTGOING_LIMIT} and {MAX_OUTGOING_LIMIT}"
++    maximum = _MAX_FEES[field]
++    if MIN_FEE <= value <= maximum:
++        return None
++    return f"{field} must be between {MIN_FEE} and {maximum}"
++
++
+ def fee_range_problems(
+     request_fee: Decimal | None, daily_late_fee: Decimal | None, max_outgoing: int | None
+ ) -> list[dict[str, str]]:
+     """The value rules of 26.1 for partners; ``None`` skips a field."""
++    values = {"request_fee": request_fee, "daily_late_fee": daily_late_fee, "max_outgoing": max_outgoing}
+     problems: list[dict[str, str]] = []
+-    if request_fee is not None and not Decimal("0.00") <= request_fee <= MAX_REQUEST_FEE:
+-        problems.append({"field": "request_fee", "problem": "request_fee must be between 0.00 and 50.00"})
+-    if daily_late_fee is not None and not Decimal("0.00") <= daily_late_fee <= MAX_DAILY_LATE_FEE:
+-        problems.append({"field": "daily_late_fee", "problem": "daily_late_fee must be between 0.00 and 10.00"})
+-    if max_outgoing is not None and not 1 <= max_outgoing <= 20:
+-        problems.append({"field": "max_outgoing", "problem": "max_outgoing must be between 1 and 20"})
++    for field, value in values.items():
++        problem = _range_problem(field, value)
++        if problem is not None:
++            problems.append({"field": field, "problem": problem})
+     return problems
+ 
+ 
+ # --- partners ---------------------------------------------------------------------
+ 
++
+ class _RangeChecks:
+     @field_validator("request_fee", "daily_late_fee", "max_outgoing", check_fields=False)
+     @classmethod
+-    def _ranges(cls, value, info):  # noqa: ANN001, ANN202
+-        kwargs = {info.field_name: value}
+-        problems = fee_range_problems(
+-            kwargs.get("request_fee"), kwargs.get("daily_late_fee"), kwargs.get("max_outgoing")
+-        )
+-        if problems:
+-            raise ValueError(problems[0]["problem"])
++    def _ranges(cls, value: Any, info: ValidationInfo) -> Any:
++        problem = _range_problem(str(info.field_name), value)
++        if problem is not None:
++            raise ValueError(problem)
+         return value
+ 
+ 
++class _EmailCheck:
++    @field_validator("email", check_fields=False)
++    @classmethod
++    def _email(cls, value: str) -> str:
++        return normalize_email(value)
+ 
+-class PartnerCreateIn(_RangeChecks, RequestModel):
++
++class PartnerCreateIn(_RangeChecks, _EmailCheck, RequestModel):
+     code: str
+     name: Name
+     email: str
+@@ -95,13 +127,8 @@ class PartnerCreateIn(_RangeChecks, RequestModel):
+             raise ValueError("code must be 2-10 characters from A-Z and 0-9")
+         return value
+ 
+-    @field_validator("email")
+-    @classmethod
+-    def _email(cls, value: str) -> str:
+-        return _email(value)
+-
+ 
+-class PartnerPatchIn(_RangeChecks, RequestModel):
++class PartnerPatchIn(_RangeChecks, _EmailCheck, RequestModel):
+     """Any subset of the fields; ``null`` is not accepted for any of them."""
+ 
+     name: Name = None  # type: ignore[assignment]
+@@ -111,11 +138,6 @@ class PartnerPatchIn(_RangeChecks, RequestModel):
+     max_outgoing: Id = None  # type: ignore[assignment]
+     is_active: StrictBool = None  # type: ignore[assignment]
+ 
+-    @field_validator("email")
+-    @classmethod
+-    def _email(cls, value: str) -> str:
+-        return _email(value)
+-
+ 
+ class PartnerOut(BaseModel):
+     id: int
+@@ -165,7 +187,7 @@ class SendIn(RequestModel):
+ 
+ 
+ class RejectIn(RequestModel):
+-    reason: Annotated[str, Field(min_length=1, max_length=200)]
++    reason: Name
+ 
+ 
+ class ReceiveIn(RequestModel):
+@@ -222,8 +244,8 @@ class RequestOut(BaseModel):
+     accrued_late_fee: str
+ 
+ 
+-def _date_str(value: datetime.date | None) -> str | None:
+-    return value.isoformat() if value is not None else None
++def _amount_str(value: Decimal | None) -> str | None:
++    return format_amount(value) if value is not None else None
+ 
+ 
+ def request_out(r: IllRequest, today: datetime.date) -> RequestOut:
+@@ -238,20 +260,20 @@ def request_out(r: IllRequest, today: datetime.date) -> RequestOut:
+         partner_id=r.partner_id,
+         tried_partner_ids=list(r.tried_partner_ids or []),
+         pickup_branch_id=r.pickup_branch_id,
+-        received_on=_date_str(r.received_on),
+-        collect_until=_date_str(r.collect_until),
+-        partner_due_on=_date_str(r.partner_due_on),
+-        due_on=_date_str(r.due_on),
+-        replacement_cost=format_amount(r.replacement_cost) if r.replacement_cost is not None else None,
++        received_on=iso_or_none(r.received_on),
++        collect_until=iso_or_none(r.collect_until),
++        partner_due_on=iso_or_none(r.partner_due_on),
++        due_on=iso_or_none(r.due_on),
++        replacement_cost=_amount_str(r.replacement_cost),
+         renewal=r.renewal,
+-        collected_on=_date_str(r.collected_on),
+-        returned_on=_date_str(r.returned_on),
+-        closed_on=_date_str(r.closed_on),
++        collected_on=iso_or_none(r.collected_on),
++        returned_on=iso_or_none(r.returned_on),
++        closed_on=iso_or_none(r.closed_on),
+         cancel_reason=r.cancel_reason,
+         reject_reason=r.reject_reason,
+         created_at=format_datetime(r.created_at),
+         overdue=overdue,
+-        accrued_late_fee=format_amount(late_fee_on(r, today) if overdue else Decimal("0.00")),
++        accrued_late_fee=format_amount(late_fee_on(r, today) if overdue else ZERO),
+     )
+ 
+ 
+@@ -283,10 +305,6 @@ class OutgoingOut(BaseModel):
+     barcode: str | None
+ 
+ 
+-def outgoing_overdue(o: IllOutgoing, today: datetime.date) -> bool:
+-    return o.status == "shipped" and o.due_on is not None and today > o.due_on
+-
+-
+ def outgoing_out(o: IllOutgoing, today: datetime.date, book_title: str, barcode: str | None) -> OutgoingOut:
+     return OutgoingOut(
+         id=o.id,
+@@ -294,10 +312,10 @@ def outgoing_out(o: IllOutgoing, today: datetime.date, book_title: str, barcode:
+         book_id=o.book_id,
+         status=o.status,
+         copy_id=o.copy_id,
+-        shipped_on=_date_str(o.shipped_on),
+-        due_on=_date_str(o.due_on),
+-        returned_on=_date_str(o.returned_on),
+-        amount_due=format_amount(o.amount_due) if o.amount_due is not None else None,
++        shipped_on=iso_or_none(o.shipped_on),
++        due_on=iso_or_none(o.due_on),
++        returned_on=iso_or_none(o.returned_on),
++        amount_due=_amount_str(o.amount_due),
+         created_at=format_datetime(o.created_at),
+         overdue=outgoing_overdue(o, today),
+         book_title=book_title,
+diff --git a/lms/ill/usage.py b/lms/ill/usage.py
+index 8f788dc..3d9b935 100644
+--- a/lms/ill/usage.py
++++ b/lms/ill/usage.py
+@@ -3,7 +3,8 @@
+ from __future__ import annotations
+ 
+ import datetime
+-from collections import defaultdict
++from collections import Counter, defaultdict
++from collections.abc import Mapping
+ from decimal import Decimal
+ 
+ import sqlalchemy as sa
+@@ -15,65 +16,101 @@ from lms.ill.models import OPEN_STATUSES, IllOutgoing, IllPartner, IllRequest, I
+ from lms.ill.schemas import IllActivityOut, IllSummaryOut
+ 
+ 
+-def member_summary(db: Session, today: datetime.date, member_id: int) -> IllSummaryOut:
+-    def count(*statuses: str) -> int:
+-        stmt = sa.select(sa.func.count()).select_from(IllRequest).where(
+-            IllRequest.member_id == member_id, IllRequest.status.in_(statuses)
+-        )
+-        return db.scalar(stmt) or 0
++def _count_requests(db: Session, member_id: int, statuses: tuple[str, ...]) -> int:
++    stmt = (
++        sa.select(sa.func.count())
++        .select_from(IllRequest)
++        .where(IllRequest.member_id == member_id, IllRequest.status.in_(statuses))
++    )
++    return db.scalar(stmt) or 0
++
+ 
++def member_summary(db: Session, today: datetime.date, member_id: int) -> IllSummaryOut:
+     return IllSummaryOut(
+-        open_requests=count(*OPEN_STATUSES),
+-        on_loan=count("on_loan"),
++        open_requests=_count_requests(db, member_id, OPEN_STATUSES),
++        on_loan=_count_requests(db, member_id, ("on_loan",)),
+         overdue=count_overdue(db, member_id, today),
+     )
+ 
+ 
+-def ill_activity(db: Session, first: datetime.date, last: datetime.date) -> list[IllActivityOut]:
+-    """One item per partner, ordered by code."""
++def _count_by_partner(
++    db: Session,
++    counts: dict[int, Counter[str]],
++    key: str,
++    partner_column: sa.ColumnElement[int],
++    *conditions: sa.ColumnElement[bool],
++) -> None:
++    """Add the number of rows matching ``conditions`` per partner to ``counts[partner_id][key]``."""
++    stmt = sa.select(partner_column, sa.func.count()).where(*conditions).group_by(partner_column)
++    for partner_id, number in db.execute(stmt):
++        counts[partner_id][key] += number
++
++
++def _count_actions(db: Session, counts: dict[int, Counter[str]], first: datetime.date, last: datetime.date) -> None:
++    """Sent and rejected actions of the period."""
++    stmt = (
++        sa.select(IllRequestAction.partner_id, IllRequestAction.action, sa.func.count())
++        .where(IllRequestAction.on_date.between(first, last))
++        .group_by(IllRequestAction.partner_id, IllRequestAction.action)
++    )
++    for partner_id, action, number in db.execute(stmt):
++        counts[partner_id][action] += number
++
++
++def _count_partner_requests(
++    db: Session, counts: dict[int, Counter[str]], first: datetime.date, last: datetime.date
++) -> None:
++    """Incoming requests received in the period and returned late in it."""
++    _count_by_partner(
++        db, counts, "received", IllRequest.partner_id,
++        IllRequest.partner_id.is_not(None), IllRequest.received_on.between(first, last),
++    )
++    _count_by_partner(
++        db, counts, "late_returns", IllRequest.partner_id,
++        IllRequest.partner_id.is_not(None),
++        IllRequest.returned_on.between(first, last),
++        IllRequest.returned_on > IllRequest.due_on,
++    )
+ 
+-    def in_range(day: datetime.date | None) -> bool:
+-        return day is not None and first <= day <= last
+ 
+-    counts: dict[int, dict[str, int]] = defaultdict(lambda: defaultdict(int))
++def _count_outgoing(
++    db: Session, counts: dict[int, Counter[str]], first: datetime.date, last: datetime.date
++) -> dict[int, Decimal]:
++    """Outgoing requests shipped, returned and lost in the period; returns the lost amount per partner."""
++    _count_by_partner(
++        db, counts, "outgoing_shipped", IllOutgoing.partner_id, IllOutgoing.shipped_on.between(first, last)
++    )
++    _count_by_partner(
++        db, counts, "outgoing_returned", IllOutgoing.partner_id, IllOutgoing.returned_on.between(first, last)
++    )
+     amounts: dict[int, Decimal] = defaultdict(lambda: ZERO)
+-    for action in db.scalars(sa.select(IllRequestAction)):
+-        if in_range(action.on_date):
+-            counts[action.partner_id][action.action] += 1
+-    for request in db.scalars(sa.select(IllRequest).where(IllRequest.partner_id.is_not(None))):
+-        assert request.partner_id is not None
+-        c = counts[request.partner_id]
+-        if in_range(request.received_on):
+-            c["received"] += 1
+-        if (
+-            in_range(request.returned_on)
+-            and request.due_on is not None
+-            and request.returned_on is not None
+-            and request.returned_on > request.due_on
+-        ):
+-            c["late_returns"] += 1
+-    for outgoing in db.scalars(sa.select(IllOutgoing)):
+-        c = counts[outgoing.partner_id]
+-        if in_range(outgoing.shipped_on):
+-            c["outgoing_shipped"] += 1
+-        if in_range(outgoing.returned_on):
+-            c["outgoing_returned"] += 1
+-        if outgoing.status == "lost" and in_range(outgoing.lost_on):
+-            c["outgoing_lost"] += 1
+-            amounts[outgoing.partner_id] += outgoing.amount_due or ZERO
+-
+-    return [
+-        IllActivityOut(
+-            partner_id=p.id,
+-            partner_code=p.code,
+-            sent=counts[p.id]["sent"],
+-            rejected=counts[p.id]["rejected"],
+-            received=counts[p.id]["received"],
+-            late_returns=counts[p.id]["late_returns"],
+-            outgoing_shipped=counts[p.id]["outgoing_shipped"],
+-            outgoing_returned=counts[p.id]["outgoing_returned"],
+-            outgoing_lost=counts[p.id]["outgoing_lost"],
+-            amount_due=format_amount(amounts[p.id]),
+-        )
+-        for p in db.scalars(sa.select(IllPartner).order_by(IllPartner.code, IllPartner.id))
+-    ]
++    lost_stmt = sa.select(IllOutgoing).where(IllOutgoing.status == "lost", IllOutgoing.lost_on.between(first, last))
++    for outgoing in db.scalars(lost_stmt):
++        counts[outgoing.partner_id]["outgoing_lost"] += 1
++        amounts[outgoing.partner_id] += outgoing.amount_due or ZERO
++    return amounts
++
++
++def _activity_row(partner: IllPartner, counts: Mapping[str, int], amount: Decimal) -> IllActivityOut:
++    return IllActivityOut(
++        partner_id=partner.id,
++        partner_code=partner.code,
++        sent=counts["sent"],
++        rejected=counts["rejected"],
++        received=counts["received"],
++        late_returns=counts["late_returns"],
++        outgoing_shipped=counts["outgoing_shipped"],
++        outgoing_returned=counts["outgoing_returned"],
++        outgoing_lost=counts["outgoing_lost"],
++        amount_due=format_amount(amount),
++    )
++
++
++def ill_activity(db: Session, first: datetime.date, last: datetime.date) -> list[IllActivityOut]:
++    """One item per partner, ordered by code."""
++    counts: dict[int, Counter[str]] = defaultdict(Counter)
++    _count_actions(db, counts, first, last)
++    _count_partner_requests(db, counts, first, last)
++    amounts = _count_outgoing(db, counts, first, last)
++    partners = db.scalars(sa.select(IllPartner).order_by(IllPartner.code, IllPartner.id))
++    return [_activity_row(p, counts[p.id], amounts[p.id]) for p in partners]
