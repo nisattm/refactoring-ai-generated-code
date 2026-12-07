@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import Decimal
 
 import sqlalchemy as sa
@@ -21,22 +21,13 @@ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> Event
     today = now.date()
     upcoming = queries.active_upcoming_registrations(db, member_id, now)
     first = today - datetime.timedelta(days=BAN_WINDOW_DAYS - 1)
-    no_shows = db.scalar(
-        sa.select(sa.func.count())
-        .select_from(EventRegistration)
-        .join(Event, Event.id == EventRegistration.event_id)
-        .where(
-            EventRegistration.member_id == member_id,
-            EventRegistration.status == "no_show",
-            Event.date >= first,
-            Event.date <= today,
-        )
-    )
+    no_shows = queries.no_show_count(db, member_id, first, today)
     bans = queries.bans_in_force(db, member_id, today)
+    counts = Counter(r.status for r, _ in upcoming)
     return EventSummaryOut(
-        registered=sum(1 for r, _ in upcoming if r.status == "registered"),
-        waitlisted=sum(1 for r, _ in upcoming if r.status == "waitlisted"),
-        no_shows_90_days=no_shows or 0,
+        registered=counts["registered"],
+        waitlisted=counts["waitlisted"],
+        no_shows_90_days=no_shows,
         banned_until=max(b.ends_on for b in bans) if bans else None,
     )
 
@@ -49,16 +40,12 @@ def attendance(
     branch_id: int | None = None,
     kind: str | None = None,
 ) -> sa.Select[tuple[Event]]:
-    stmt = (
-        sa.select(Event)
-        .where(Event.date >= first, Event.date <= last, Event.status != "draft")
-        .order_by(Event.date, Event.start_time, Event.id)
-    )
+    conditions: list[sa.ColumnElement[bool]] = [Event.date >= first, Event.date <= last, Event.status != "draft"]
     if branch_id is not None:
-        stmt = stmt.where(Event.branch_id == branch_id)
+        conditions.append(Event.branch_id == branch_id)
     if kind is not None:
-        stmt = stmt.where(Event.kind == kind)
-    return stmt
+        conditions.append(Event.kind == kind)
+    return sa.select(Event).where(*conditions).order_by(Event.date, Event.start_time, Event.id)
 
 
 def attendance_out(db: Session, event: Event) -> AttendanceOut:

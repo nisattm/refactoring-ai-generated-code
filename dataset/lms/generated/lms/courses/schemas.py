@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import datetime
 import re
+from decimal import Decimal
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StrictInt, ValidationInfo, field_validator
 
 from lms.core.errors import ValidationFailed
+from lms.core.money import format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime
 from lms.courses.models import Course, Enrollment, ReadingListItem, ReserveLoan
@@ -33,10 +35,15 @@ MIN_SPAN_DAYS = 6
 MAX_SPAN_DAYS = 179
 
 
+def format_optional(value: datetime.datetime | None) -> str | None:
+    """``format_datetime(value)``, or ``None`` for ``None``."""
+    return None if value is None else format_datetime(value)
+
+
 def check_span(starts_on: datetime.date, ends_on: datetime.date) -> str | None:
     days = (ends_on - starts_on).days
     if not MIN_SPAN_DAYS <= days <= MAX_SPAN_DAYS:
-        return "ends_on must be 6 to 179 days after starts_on"
+        return f"ends_on must be {MIN_SPAN_DAYS} to {MAX_SPAN_DAYS} days after starts_on"
     return None
 
 
@@ -145,10 +152,6 @@ class ReserveReturnIn(RequestModel):
 # --- responses ----------------------------------------------------------------------------------
 
 
-def _dt(value: datetime.datetime | None) -> str | None:
-    return None if value is None else format_datetime(value)
-
-
 class CourseOut(BaseModel):
     id: int
     code: str
@@ -176,25 +179,25 @@ class MemberCourseOut(CourseOut):
     role: str
 
 
-def course_fields(course: Course, *, enrolled: int, items: int, copies_on_reserve: int) -> dict:
-    return {
-        "id": course.id,
-        "code": course.code,
-        "title": course.title,
-        "term": course.term,
-        "instructor_id": course.instructor_id,
-        "branch_id": course.branch_id,
-        "starts_on": course.starts_on,
-        "ends_on": course.ends_on,
-        "enrollment_limit": course.enrollment_limit,
-        "status": course.status,
-        "created_at": format_datetime(course.created_at),
-        "activated_at": _dt(course.activated_at),
-        "closed_at": _dt(course.closed_at),
-        "enrolled": enrolled,
-        "items": items,
-        "copies_on_reserve": copies_on_reserve,
-    }
+def course_out(course: Course, *, enrolled: int, items: int, copies_on_reserve: int) -> CourseOut:
+    return CourseOut(
+        id=course.id,
+        code=course.code,
+        title=course.title,
+        term=course.term,
+        instructor_id=course.instructor_id,
+        branch_id=course.branch_id,
+        starts_on=course.starts_on,
+        ends_on=course.ends_on,
+        enrollment_limit=course.enrollment_limit,
+        status=course.status,
+        created_at=format_datetime(course.created_at),
+        activated_at=format_optional(course.activated_at),
+        closed_at=format_optional(course.closed_at),
+        enrolled=enrolled,
+        items=items,
+        copies_on_reserve=copies_on_reserve,
+    )
 
 
 class EnrollmentOut(BaseModel):
@@ -218,7 +221,7 @@ def enrollment_out(enrollment: Enrollment, member_no: str, full_name: str) -> En
         full_name=full_name,
         status=enrollment.status,
         enrolled_at=format_datetime(enrollment.enrolled_at),
-        dropped_at=_dt(enrollment.dropped_at),
+        dropped_at=format_optional(enrollment.dropped_at),
         drop_reason=enrollment.drop_reason,
     )
 
@@ -251,7 +254,12 @@ class ItemOut(BaseModel):
 
 
 def item_fields(
-    item: ReadingListItem, *, book_title: str, copies_on_reserve: int, available_now: int, next_due_at: datetime.datetime | None
+    item: ReadingListItem,
+    *,
+    book_title: str,
+    copies_on_reserve: int,
+    available_now: int,
+    next_due_at: datetime.datetime | None,
 ) -> ItemOut:
     return ItemOut(
         id=item.id,
@@ -267,7 +275,7 @@ def item_fields(
         book_title=book_title,
         copies_on_reserve=copies_on_reserve,
         available_now=available_now,
-        next_due_at=_dt(next_due_at),
+        next_due_at=format_optional(next_due_at),
     )
 
 
@@ -298,6 +306,34 @@ class ReserveLoanOut(BaseModel):
     accrued_late_fee: str
 
 
+def reserve_loan_out(
+    loan: ReserveLoan,
+    *,
+    book_title: str,
+    course_code: str,
+    is_overdue: bool,
+    accrued_late_fee: Decimal,
+) -> ReserveLoanOut:
+    return ReserveLoanOut(
+        id=loan.id,
+        copy_id=loan.copy_id,
+        item_id=loan.item_id,
+        course_id=loan.course_id,
+        member_id=loan.member_id,
+        lent_at=format_datetime(loan.lent_at),
+        due_at=format_datetime(loan.due_at),
+        renewed=loan.renewed,
+        status=loan.status,
+        returned_at=format_optional(loan.returned_at),
+        late_minutes=loan.late_minutes,
+        fee_id=loan.fee_id,
+        book_title=book_title,
+        course_code=course_code,
+        is_overdue=is_overdue,
+        accrued_late_fee=format_amount(accrued_late_fee),
+    )
+
+
 class ProcessOut(BaseModel):
     overdue_notices: int
     closed_courses: int
@@ -325,7 +361,3 @@ class CourseReportOut(BaseModel):
     borrowers: int
     late_returns: int
     fees_charged: str
-
-
-def reserve_loan_dt(loan: ReserveLoan) -> tuple[str, str, str | None]:
-    return format_datetime(loan.lent_at), format_datetime(loan.due_at), _dt(loan.returned_at)

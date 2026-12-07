@@ -11,6 +11,25 @@ from lms.core.db import Base
 from lms.core.timeutil import TZDateTime
 
 
+COUNT_OPEN = "open"
+COUNT_CLOSED = "closed"
+COUNT_APPLIED = "applied"
+COUNT_CANCELLED = "cancelled"
+
+OUTCOME_FOUND = "found"
+OUTCOME_MISSING = "missing"
+OUTCOME_MOVED = "moved"
+
+SCAN_UNKNOWN = "unknown"
+SCAN_DUPLICATE = "duplicate"
+SCAN_EXPECTED = "expected"
+SCAN_FOUND_LOST = "found_lost"
+SCAN_WITHDRAWN = "withdrawn"
+SCAN_WRONG_BRANCH = "wrong_branch"
+SCAN_UNEXPECTED_STATUS = "unexpected_status"
+SCAN_OUT_OF_SCOPE = "out_of_scope"
+
+
 class InventoryCount(Base):
     __tablename__ = "inventory_counts"
     __table_args__ = {"sqlite_autoincrement": True}
@@ -19,7 +38,7 @@ class InventoryCount(Base):
     branch_id: Mapped[int] = mapped_column(sa.ForeignKey("branches.id"), index=True)
     name: Mapped[str] = mapped_column(sa.String(200))
     shelf_prefix: Mapped[str | None] = mapped_column(sa.String(20), default=None)
-    status: Mapped[str] = mapped_column(sa.String(10), default="open", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=COUNT_OPEN, index=True)
     cancel_reason: Mapped[str | None] = mapped_column(sa.String(15), default=None)
     started_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
     closed_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)

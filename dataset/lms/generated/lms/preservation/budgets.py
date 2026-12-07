@@ -8,15 +8,16 @@ from decimal import Decimal
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import record
 from lms.auth.models import User
 from lms.branches.service import require_active_branch
 from lms.catalog.models import Copy
+from lms.catalog.status import invalid_status
 from lms.core.errors import Conflict
 from lms.core.money import format_amount
 from lms.core.timeutil import format_datetime
 from lms.preservation import usage
-from lms.preservation.models import Budget, Inspection
+from lms.preservation.common import audit
+from lms.preservation.models import UNINSPECTABLE_COPY_STATUSES, Budget, Inspection
 from lms.preservation.schemas import BudgetOut, InspectionOut
 
 
@@ -53,14 +54,14 @@ def set_budget(
     else:
         budget.amount = amount
     db.flush()
-    record(
+    audit(
         db,
-        at=now,
-        event="preservation_budget_set",
-        actor_user_id=actor.id,
-        entity_type="preservation_budget",
-        entity_id=budget.id,
-        details={"branch_id": branch_id, "year": year, "amount": format_amount(amount), "old_amount": old},
+        now,
+        actor.id,
+        "preservation_budget_set",
+        "preservation_budget",
+        budget.id,
+        {"branch_id": branch_id, "year": year, "amount": format_amount(amount), "old_amount": old},
     )
     return budget
 
@@ -80,12 +81,8 @@ def inspect_copy(
     db: Session, now: datetime.datetime, actor: User, copy: Copy, condition: str, note: str
 ) -> Inspection:
     """LIB-PRE-04."""
-    if copy.status in ("lost", "withdrawn"):
-        raise Conflict(
-            f"Copy {copy.id} has status {copy.status}: inspection is not allowed",
-            code="INVALID_COPY_STATUS",
-            details={"id": copy.id, "status": copy.status},
-        )
+    if copy.status in UNINSPECTABLE_COPY_STATUSES:
+        raise invalid_status(copy, "inspection")
     inspection = Inspection(
         copy_id=copy.id, condition=condition, note=note, inspected_by=actor.id, inspected_at=now
     )
@@ -93,14 +90,14 @@ def inspect_copy(
     old = copy.condition
     copy.condition = condition
     db.flush()
-    record(
+    audit(
         db,
-        at=now,
-        event="copy_inspected",
-        actor_user_id=actor.id,
-        entity_type="copy",
-        entity_id=copy.id,
-        details={"inspection_id": inspection.id, "condition": {"old": old, "new": condition}, "note": note},
+        now,
+        actor.id,
+        "copy_inspected",
+        "copy",
+        copy.id,
+        {"inspection_id": inspection.id, "condition": {"old": old, "new": condition}, "note": note},
     )
     return inspection
 
@@ -112,5 +109,3 @@ def inspections_stmt(copy_id: int) -> sa.Select[tuple[Inspection]]:
         .where(Inspection.copy_id == copy_id)
         .order_by(Inspection.inspected_at.desc(), Inspection.id.desc())
     )
-
-

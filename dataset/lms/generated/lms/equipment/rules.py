@@ -9,7 +9,7 @@ from decimal import Decimal
 
 from lms.core.calendar import add_working_days
 from lms.core.clock import LOCAL_TZ
-from lms.core.money import quantize
+from lms.core.money import ZERO, quantize
 from lms.staff.schedule import BranchSchedule
 
 DESK_OPENS = datetime.time(8, 0)
@@ -99,7 +99,7 @@ def late_hours_between(due_at: datetime.datetime, at: datetime.datetime) -> int:
 def late_fee_amount(late_hours: int, hourly_late_fee: Decimal, value: Decimal) -> Decimal:
     """LIB-EQ-23: ``min(late_hours × hourly_late_fee, 20 % of value)``, rounded once."""
     if late_hours <= 0:
-        return Decimal("0.00")
+        return ZERO
     return quantize(min(late_hours * hourly_late_fee, value * LATE_FEE_VALUE_CAP))
 
 
