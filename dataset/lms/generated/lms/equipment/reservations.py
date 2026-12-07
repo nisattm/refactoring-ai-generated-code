@@ -21,7 +21,9 @@ from lms.equipment.inventory import (
     get_type_or_404,
     has_valid_training,
 )
-from lms.equipment.lending import error, total_debt
+from lms.equipment.accrual import overdue_condition
+from lms.equipment.errors import error
+from lms.equipment.lending import total_debt
 from lms.equipment.models import (
     EquipmentItem,
     EquipmentLoan,
@@ -31,7 +33,6 @@ from lms.equipment.models import (
 from lms.equipment.rules import (
     DEBT_BLOCK,
     EQUIPMENT_RULES,
-    GRACE,
     HALF_HOUR,
     MAX_AHEAD_DAYS,
     MIN_LEAD,
@@ -159,9 +160,7 @@ def create_reservation(
         )
     if _booked_overlapping(db, member.id, type_id, starts_at, ends_at):
         raise error("DUPLICATE_EQUIPMENT_RESERVATION", "The member already has an overlapping reservation of this type")
-    intervals = capacity.existing_intervals(db, type_id, branch_id, now)
-    cap = capacity.capacity(db, type_id, branch_id)
-    if not capacity.fits(intervals, capacity.hold_interval(starts_at, ends_at), cap, now):
+    if not capacity.has_room(db, type_id, branch_id, now, capacity.hold_interval(starts_at, ends_at)):
         next_free = _next_free_at(db, now, holidays, equipment_type, branch_id, starts_at)
         raise error(
             "NO_EQUIPMENT_AVAILABLE",
@@ -258,11 +257,7 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]
 
     notices = 0
     today = now.date()
-    overdue = db.scalars(
-        sa.select(EquipmentLoan)
-        .where(EquipmentLoan.status == "open", EquipmentLoan.due_at < now - GRACE)
-        .order_by(EquipmentLoan.id)
-    )
+    overdue = db.scalars(sa.select(EquipmentLoan).where(overdue_condition(now)).order_by(EquipmentLoan.id))
     for loan in list(overdue):
         if equipment_overdue_notice_sent(db, loan.id, today):
             continue
