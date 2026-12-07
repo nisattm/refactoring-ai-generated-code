@@ -12,10 +12,11 @@ from lms.audit.service import changes
 from lms.auth.models import User
 from lms.catalog.models import Book
 from lms.core.errors import NotFound, ValidationFailed
+from lms.core.money import format_amount
 from lms.core.text import normalize
 from lms.digital import state
 from lms.digital.models import DigitalHold, DigitalLicense, DigitalResource
-from lms.digital.queue import cancel_hold, move_queue
+from lms.digital.queue import cancel_open_holds, move_queue
 from lms.digital.rules import DEFAULT_LOAN_DAYS
 from lms.digital.schemas import (
     LicenseCreateIn,
@@ -25,7 +26,6 @@ from lms.digital.schemas import (
     ResourceOut,
     resource_out,
 )
-from lms.core.money import format_amount
 from lms.purchasing.models import PurchaseOrder
 
 ORDER_STATUSES_FOR_LICENSE = ("ordered", "partially_received", "received")
@@ -95,10 +95,8 @@ def create_resource(db: Session, now: datetime.datetime, actor: User, body: Reso
     return resource
 
 
-def update_resource(
-    db: Session, now: datetime.datetime, actor: User, resource: DigitalResource, fields: dict[str, Any]
-) -> DigitalResource:
-    """LIB-DIG-02, LIB-DIG-03."""
+def _update_problems(db: Session, resource: DigitalResource, fields: dict[str, Any]) -> list[dict[str, str]]:
+    """Problems of a resource update; for a database the ebook-only fields are dropped from ``fields``."""
     problems: list[dict[str, str]] = []
     if resource.kind == "database":
         if fields.get("book_id") is not None:
@@ -115,6 +113,14 @@ def update_resource(
     for name in ("title", "provider", "is_active"):
         if name in fields and fields[name] is None:
             problems.append(_problem(name, f"{name} must not be null"))
+    return problems
+
+
+def update_resource(
+    db: Session, now: datetime.datetime, actor: User, resource: DigitalResource, fields: dict[str, Any]
+) -> DigitalResource:
+    """LIB-DIG-02, LIB-DIG-03."""
+    problems = _update_problems(db, resource, fields)
     if problems:
         raise ValidationFailed(problems)
 
@@ -133,13 +139,7 @@ def update_resource(
 
 def _on_deactivated(db: Session, now: datetime.datetime, actor_id: int, resource: DigitalResource) -> None:
     """LIB-DIG-03."""
-    holds = db.scalars(
-        sa.select(DigitalHold)
-        .where(DigitalHold.resource_id == resource.id, DigitalHold.status.in_(("waiting", "ready")))
-        .order_by(DigitalHold.created_at, DigitalHold.id)
-    )
-    for hold in list(holds):
-        cancel_hold(db, now, actor_id, hold, "resource_inactive")
+    cancel_open_holds(db, now, actor_id, "resource_inactive", DigitalHold.resource_id == resource.id)
     for session in state.open_sessions(db, resource.id, now):
         session.closed_at = now
 
