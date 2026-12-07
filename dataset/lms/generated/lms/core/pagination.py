@@ -13,9 +13,14 @@ from sqlalchemy.orm import Session
 T = TypeVar("T")
 
 
+DEFAULT_PAGE = 1
+DEFAULT_PAGE_SIZE = 20
+MAX_PAGE_SIZE = 100
+
+
 class PageParams(BaseModel):
-    page: int = 1
-    page_size: int = 20
+    page: int = DEFAULT_PAGE
+    page_size: int = DEFAULT_PAGE_SIZE
 
     @property
     def offset(self) -> int:
@@ -23,8 +28,8 @@ class PageParams(BaseModel):
 
 
 def page_params(
-    page: Annotated[int, Query(ge=1)] = 1,
-    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+    page: Annotated[int, Query(ge=1)] = DEFAULT_PAGE,
+    page_size: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = DEFAULT_PAGE_SIZE,
 ) -> PageParams:
     return PageParams(page=page, page_size=page_size)
 

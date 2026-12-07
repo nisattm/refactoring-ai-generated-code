@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import datetime
 from collections import defaultdict
-from collections.abc import Container
+from collections.abc import Callable, Container
 from typing import Any
 
 import sqlalchemy as sa
@@ -19,8 +19,9 @@ from lms.core.errors import Conflict, NotFound, ValidationFailed
 from lms.events.queries import events_using_room
 from lms.rooms.lifecycle import cancel_booking
 from lms.rooms.models import Room, RoomBooking
-from lms.rooms.queries import bookings_on, is_active, is_person
-from lms.rooms.rules import ACTIVE_STATUSES
+from lms.rooms.queries import bookings_on, is_person, ordered, overlaps
+from lms.rooms.queries import is_active as booking_is_active
+from lms.rooms.rules import ACTIVE_STATUSES, SLOT
 from lms.rooms.schemas import (
     AvailabilityOut,
     SlotOut,
@@ -29,8 +30,6 @@ from lms.rooms.schemas import (
     room_hours_problems,
 )
 from lms.staff.schedule import has_closure_on
-
-_SLOT = datetime.timedelta(minutes=30)
 
 
 def get_room_or_404(db: Session, room_id: int) -> Room:
@@ -52,6 +51,31 @@ def _snapshot(room: Room) -> dict[str, Any]:
     }
 
 
+def _resolve_capacity_and_validate(
+    kind: str,
+    capacity: int | None,
+    min_participants: int | None,
+    opens_at: datetime.time,
+    closes_at: datetime.time,
+) -> tuple[int, int]:
+    """Apply the defaults of an individual room and validate capacity and hours; returns the final pair."""
+    problems: list[dict[str, str]] = []
+    if kind == "individual":
+        capacity = 1 if capacity is None else capacity
+        min_participants = 1 if min_participants is None else min_participants
+    else:
+        if capacity is None:
+            problems.append({"field": "capacity", "problem": "capacity is required for a group room"})
+        if min_participants is None:
+            problems.append({"field": "min_participants", "problem": "min_participants is required for a group room"})
+    if capacity is not None and min_participants is not None:
+        problems += room_capacity_problems(kind, capacity, min_participants)
+    problems += room_hours_problems(opens_at, closes_at)
+    if capacity is None or min_participants is None or problems:
+        raise ValidationFailed(problems)
+    return capacity, min_participants
+
+
 def create_room(
     db: Session,
     now: datetime.datetime,
@@ -68,21 +92,7 @@ def create_room(
     closes_at: datetime.time,
 ) -> Room:
     """LIB-ROOM-01, LIB-ROOM-02."""
-    problems: list[dict[str, str]] = []
-    if kind == "individual":
-        capacity = 1 if capacity is None else capacity
-        min_participants = 1 if min_participants is None else min_participants
-    else:
-        if capacity is None:
-            problems.append({"field": "capacity", "problem": "capacity is required for a group room"})
-        if min_participants is None:
-            problems.append({"field": "min_participants", "problem": "min_participants is required for a group room"})
-    if capacity is not None and min_participants is not None:
-        problems += room_capacity_problems(kind, capacity, min_participants)
-    problems += room_hours_problems(opens_at, closes_at)
-    if problems:
-        raise ValidationFailed(problems)
-    assert capacity is not None and min_participants is not None
+    capacity, min_participants = _resolve_capacity_and_validate(kind, capacity, min_participants, opens_at, closes_at)
 
     require_active_branch(db, "branch_id", branch_id)
     if db.scalar(sa.select(Room.id).where(Room.branch_id == branch_id, Room.code == code)) is not None:
@@ -137,8 +147,8 @@ def _conflicting_bookings(
     return sorted(ids)
 
 
-def update_room(db: Session, now: datetime.datetime, actor: User, room: Room, fields: dict[str, Any]) -> Room:
-    """LIB-ROOM-04 to LIB-ROOM-06. ``fields`` holds only the fields present in the request."""
+def _new_values(room: Room, fields: dict[str, Any]) -> dict[str, Any]:
+    """The values of the room after the update; raises ``ValidationFailed`` when they are not valid."""
     new = {
         name: fields.get(name, getattr(room, name))
         for name in ("name", "features", "capacity", "min_participants", "opens_at", "closes_at", "is_active")
@@ -147,6 +157,24 @@ def update_room(db: Session, now: datetime.datetime, actor: User, room: Room, fi
     problems += room_hours_problems(new["opens_at"], new["closes_at"])
     if problems:
         raise ValidationFailed(problems)
+    return new
+
+
+def _cancel_future_bookings_of_room(db: Session, now: datetime.datetime, actor: User, room: Room) -> None:
+    """Cancel the ``booked`` bookings of the room that start after now (the room was deactivated)."""
+    stmt = ordered(
+        sa.select(RoomBooking).where(
+            RoomBooking.room_id == room.id, RoomBooking.status == "booked", RoomBooking.date >= now.date()
+        )
+    )
+    for booking in list(db.scalars(stmt)):
+        if booking.start_at > now:
+            cancel_booking(db, now, actor.id, booking, "room_closed")
+
+
+def update_room(db: Session, now: datetime.datetime, actor: User, room: Room, fields: dict[str, Any]) -> Room:
+    """LIB-ROOM-04 to LIB-ROOM-06. ``fields`` holds only the fields present in the request."""
+    new = _new_values(room, fields)
 
     conflicts = _conflicting_bookings(db, now, room, new, fields)
     if conflicts:
@@ -166,14 +194,7 @@ def update_room(db: Session, now: datetime.datetime, actor: User, room: Room, fi
             db, at=now, event="room_updated", actor_user_id=actor.id, entity_type="room", entity_id=room.id, details=diff
         )
     if deactivating:
-        stmt = (
-            sa.select(RoomBooking)
-            .where(RoomBooking.room_id == room.id, RoomBooking.status == "booked", RoomBooking.date >= now.date())
-            .order_by(RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
-        )
-        for booking in list(db.scalars(stmt)):
-            if booking.start_at > now:
-                cancel_booking(db, now, actor.id, booking, "room_closed")
+        _cancel_future_bookings_of_room(db, now, actor, room)
     return room
 
 
@@ -194,8 +215,8 @@ def _slots(room: Room) -> list[tuple[datetime.time, datetime.time]]:
     end = datetime.datetime.combine(anchor, room.closes_at)
     slots = []
     while cursor < end:
-        slots.append((cursor.time(), (cursor + _SLOT).time()))
-        cursor += _SLOT
+        slots.append((cursor.time(), (cursor + SLOT).time()))
+        cursor += SLOT
     return slots
 
 
@@ -212,19 +233,20 @@ def availability(
     """LIB-ROOM-08."""
     if not is_open_on(db, room, day, holidays):
         return AvailabilityOut(room_id=room.id, date=day.isoformat(), open=False, slots=[])
-    active = [b for b in bookings_on(db, day, ACTIVE_STATUSES) if b.room_id == room.id and is_active(b, now)]
+    active = [b for b in bookings_on(db, day, ACTIVE_STATUSES) if b.room_id == room.id and booking_is_active(b, now)]
     events = events_using_room(db, room.id, day)  # LIB-EVT-11
     slots: list[SlotOut] = []
     for start, end in _slots(room):
         booking = next((b for b in active if b.start_time <= start and end <= b.end_time), None)
-        in_event = any(e.start_time < end and start < e.end_time for e in events)
-        shown = booking is not None and (staff or (member_id is not None and is_person(booking, member_id)))
+        in_event = any(overlaps(start, end, e.start_time, e.end_time) for e in events)
+        shown = staff or (member_id is not None and booking is not None and is_person(booking, member_id))
+        visible_booking = booking if shown else None
         slots.append(
             SlotOut(
                 start=format_time(start),
                 end=format_time(end),
                 free=booking is None and not in_event,
-                booking_id=booking.id if shown and booking is not None else None,
+                booking_id=visible_booking.id if visible_booking is not None else None,
             )
         )
     return AvailabilityOut(room_id=room.id, date=day.isoformat(), open=True, slots=slots)
@@ -241,18 +263,40 @@ def filter_rooms(
 ) -> list[Room]:
     """LIB-ROOM-03: rooms ordered by branch and code."""
     stmt = sa.select(Room).order_by(Room.branch_id, Room.code, Room.id)
-    if branch_id is not None:
-        stmt = stmt.where(Room.branch_id == branch_id)
-    if kind is not None:
-        stmt = stmt.where(Room.kind == kind)
-    if is_active is not None:
-        stmt = stmt.where(Room.is_active == is_active)
-    if min_capacity is not None:
-        stmt = stmt.where(Room.capacity >= min_capacity)
+    # Expressions are built lazily so that an omitted (None) filter is never compared.
+    criteria: list[tuple[Any, Callable[[Any], sa.ColumnElement[bool]]]] = [
+        (branch_id, lambda value: Room.branch_id == value),
+        (kind, lambda value: Room.kind == value),
+        (is_active, lambda value: Room.is_active == value),
+        (min_capacity, lambda value: Room.capacity >= value),
+    ]
+    for value, build in criteria:
+        if value is not None:
+            stmt = stmt.where(build(value))
     rooms = list(db.scalars(stmt))
     if features:
         rooms = [r for r in rooms if all(f in r.features for f in features)]
     return rooms
+
+
+def _is_free(
+    db: Session,
+    room: Room,
+    holidays: Container[datetime.date],
+    day: datetime.date,
+    start: datetime.time,
+    end: datetime.time,
+    busy: list[RoomBooking],
+) -> bool:
+    """The room is open on the day, the interval is within its hours and no booking or event overlaps it."""
+    if not is_open_on(db, room, day, holidays):
+        return False
+    if start < room.opens_at or end > room.closes_at:
+        return False
+    if any(overlaps(start, end, b.start_time, b.end_time) for b in busy):
+        return False
+    events = events_using_room(db, room.id, day)
+    return not any(overlaps(start, end, e.start_time, e.end_time) for e in events)
 
 
 def free_rooms(
@@ -267,17 +311,10 @@ def free_rooms(
     """LIB-ROOM-09."""
     busy: dict[int, list[RoomBooking]] = defaultdict(list)
     for booking in bookings_on(db, day, ACTIVE_STATUSES):
-        if is_active(booking, now):
+        if booking_is_active(booking, now):
             busy[booking.room_id].append(booking)
-    result = []
-    for room in filter_rooms(db, **filters):
-        if not is_open_on(db, room, day, holidays):
-            continue
-        if start < room.opens_at or end > room.closes_at:
-            continue
-        if any(b.start_time < end and start < b.end_time for b in busy[room.id]):
-            continue
-        if any(e.start_time < end and start < e.end_time for e in events_using_room(db, room.id, day)):
-            continue
-        result.append(room)
-    return result
+    return [
+        room
+        for room in filter_rooms(db, **filters)
+        if _is_free(db, room, holidays, day, start, end, busy[room.id])
+    ]

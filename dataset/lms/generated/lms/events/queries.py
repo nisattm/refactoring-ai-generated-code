@@ -11,13 +11,12 @@ from sqlalchemy.orm import Session
 
 from lms.events.models import (
     ACTIVE_REGISTRATION_STATUSES,
+    OPEN_STATUSES,
     Event,
     EventBan,
     EventRegistration,
 )
 from lms.staff.models import COUNTING_STATUSES, Shift
-
-OPEN_STATUSES = ("draft", "published")
 
 
 def overlaps(a_start: datetime.time, a_end: datetime.time, b_start: datetime.time, b_end: datetime.time) -> bool:
@@ -34,12 +33,13 @@ def upcoming_or_draft(db: Session, *conditions: sa.ColumnElement[bool], now: dat
         .where(Event.status.in_(OPEN_STATUSES), Event.date >= now.date(), *conditions)
         .order_by(Event.date, Event.start_time, Event.id)
     )
-    return [e for e in db.scalars(stmt) if e.status == "draft" or e.start_at > now]
+    return [e for e in db.scalars(stmt) if e.is_open(now)]
 
 
 def branch_has_open_events(db: Session, branch_id: int, now: datetime.datetime) -> bool:
     """LIB-EVT-42: a ``draft`` or upcoming ``published`` event (a ``draft`` counts whatever its date)."""
-    if db.scalar(sa.select(Event.id).where(Event.branch_id == branch_id, Event.status == "draft").limit(1)) is not None:
+    draft = sa.select(Event.id).where(Event.branch_id == branch_id, Event.status == "draft").limit(1)
+    if db.scalar(draft) is not None:
         return True
     published = db.scalars(
         sa.select(Event).where(Event.branch_id == branch_id, Event.status == "published", Event.date >= now.date())
@@ -50,7 +50,7 @@ def branch_has_open_events(db: Session, branch_id: int, now: datetime.datetime) 
 def open_event_ids_of_staff(db: Session, staff_id: int, now: datetime.datetime) -> list[int]:
     """LIB-EVT-43: ids of the ``draft`` and upcoming ``published`` events a staff profile is responsible for."""
     stmt = sa.select(Event).where(Event.staff_id == staff_id, Event.status.in_(OPEN_STATUSES))
-    return sorted(e.id for e in db.scalars(stmt) if e.status == "draft" or e.start_at > now)
+    return sorted(e.id for e in db.scalars(stmt) if e.is_open(now))
 
 
 def events_using_room(
@@ -77,22 +77,29 @@ def room_event_conflict(
     return None
 
 
-def staff_covered(db: Session, event: Event) -> bool:
-    """LIB-EVT-03 (9), LIB-EVT-09: a counting shift of the responsible staff member at the event's branch on
-    the date that covers the whole interval."""
+def staff_covered_at(
+    db: Session, staff_id: int, branch_id: int, day: datetime.date, start: datetime.time, end: datetime.time
+) -> bool:
+    """LIB-EVT-03 (9), LIB-EVT-09: a counting shift of the staff member at the branch on ``day`` that covers the
+    whole interval."""
     stmt = (
         sa.select(Shift.id)
         .where(
-            Shift.staff_id == event.staff_id,
-            Shift.branch_id == event.branch_id,
-            Shift.date == event.date,
+            Shift.staff_id == staff_id,
+            Shift.branch_id == branch_id,
+            Shift.date == day,
             Shift.status.in_(COUNTING_STATUSES),
-            Shift.start_time <= event.start_time,
-            Shift.end_time >= event.end_time,
+            Shift.start_time <= start,
+            Shift.end_time >= end,
         )
         .limit(1)
     )
     return db.scalar(stmt) is not None
+
+
+def staff_covered(db: Session, event: Event) -> bool:
+    """LIB-EVT-03 (9), LIB-EVT-09: the responsible staff member has a shift covering the event."""
+    return staff_covered_at(db, event.staff_id, event.branch_id, event.date, event.start_time, event.end_time)
 
 
 # --- registrations ---------------------------------------------------------------------------
@@ -107,6 +114,45 @@ def count_with_status(db: Session, event_id: int, *statuses: str) -> int:
 
 def has_registration(db: Session, event_id: int) -> bool:
     return db.scalar(sa.select(EventRegistration.id).where(EventRegistration.event_id == event_id).limit(1)) is not None
+
+
+def registrations_with_status(db: Session, event_id: int, *statuses: str) -> list[EventRegistration]:
+    """Registrations of the event in one of ``statuses``, ordered by id."""
+    stmt = (
+        sa.select(EventRegistration)
+        .where(EventRegistration.event_id == event_id, EventRegistration.status.in_(statuses))
+        .order_by(EventRegistration.id)
+    )
+    return list(db.scalars(stmt))
+
+
+def has_active_registration(db: Session, event_id: int, member_id: int) -> bool:
+    stmt = sa.select(EventRegistration.id).where(
+        EventRegistration.event_id == event_id,
+        EventRegistration.member_id == member_id,
+        EventRegistration.status.in_(ACTIVE_REGISTRATION_STATUSES),
+    )
+    return bool(db.scalar(stmt))
+
+
+def no_show_count(
+    db: Session, member_id: int, first: datetime.date, last: datetime.date, *, after: datetime.date | None = None
+) -> int:
+    """No-shows of the member for events dated ``first``..``last`` (and after ``after`` if given)."""
+    stmt = (
+        sa.select(sa.func.count())
+        .select_from(EventRegistration)
+        .join(Event, Event.id == EventRegistration.event_id)
+        .where(
+            EventRegistration.member_id == member_id,
+            EventRegistration.status == "no_show",
+            Event.date >= first,
+            Event.date <= last,
+        )
+    )
+    if after is not None:
+        stmt = stmt.where(Event.date > after)
+    return db.scalar(stmt) or 0
 
 
 def waiting_list(db: Session, event_id: int) -> list[EventRegistration]:

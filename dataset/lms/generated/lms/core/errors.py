@@ -59,3 +59,11 @@ class ValidationFailed(ApiError):
 def reference_not_found(field: str, value: Any) -> NotFound:
     """LIB-COM-29: a referenced entity does not exist."""
     return NotFound(f"{field} {value} does not exist", details={"field": field, "id": value})
+
+
+def resource_not_found(resource: str, id: Any) -> NotFound:
+    """A requested resource does not exist (404)."""
+    return NotFound(
+        f"{resource[:1].upper()}{resource[1:]} {id} does not exist",
+        details={"resource": resource, "id": id},
+    )
