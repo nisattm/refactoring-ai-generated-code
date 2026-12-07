@@ -43,16 +43,15 @@ def out(db: Session, participation: Participation) -> ParticipationOut:
 # --- join and leave -----------------------------------------------------------------------------
 
 
-def join(
+def _check_can_join(
     db: Session,
     now: datetime.datetime,
     holidays: Container[datetime.date],
-    actor: User,
     program: Program,
     member: Member,
-    public: bool | None,
-) -> Participation:
-    """LIB-RDP-10 to LIB-RDP-12."""
+    existing: Participation | None,
+) -> None:
+    """The conditions of LIB-RDP-10 to LIB-RDP-12; ``existing`` is the member's earlier participation."""
     today = now.date()
     if program.status != "published":
         raise Conflict("The program is not open", code="PROGRAM_NOT_OPEN", details={"status": program.status})
@@ -68,12 +67,13 @@ def join(
             code="PROGRAM_NOT_FOR_TYPE",
             details={"audience": program.audience},
         )
-    existing = find(db, program.id, member.id)
     if existing is not None and existing.status in ("active", "completed"):
         raise Conflict("The member already joined", code="ALREADY_JOINED", details={"participation_id": existing.id})
     participants, _ = counts(db, program.id)
     if program.max_participants is not None and participants >= program.max_participants:
-        raise Conflict("The program is full", code="PROGRAM_FULL", details={"max_participants": program.max_participants})
+        raise Conflict(
+            "The program is full", code="PROGRAM_FULL", details={"max_participants": program.max_participants}
+        )
     debt = fines.outstanding_fees(db, member.id) + fines.accrued_late_fees(db, member.id, now, holidays)
     if debt >= DEBT_BLOCK:
         raise Conflict(
@@ -92,6 +92,20 @@ def join(
         raise Conflict(
             "The member takes part in too many programs", code="PROGRAM_LIMIT_REACHED", details={"limit": PROGRAM_LIMIT}
         )
+
+
+def join(
+    db: Session,
+    now: datetime.datetime,
+    holidays: Container[datetime.date],
+    actor: User,
+    program: Program,
+    member: Member,
+    public: bool | None,
+) -> Participation:
+    """LIB-RDP-10 to LIB-RDP-12."""
+    existing = find(db, program.id, member.id)
+    _check_can_join(db, now, holidays, program, member, existing)
 
     if existing is not None:  # LIB-RDP-13: the old participation, with its entries, becomes active again
         existing.status = "active"
@@ -170,7 +184,9 @@ def member_programs_stmt(member_id: int) -> sa.Select[tuple[Participation]]:
     )
 
 
-def member_program_out(db: Session, participation: Participation, rank_cache: dict[int, dict[int, int]]) -> MemberProgramOut:
+def member_program_out(
+    db: Session, participation: Participation, rank_cache: dict[int, dict[int, int]]
+) -> MemberProgramOut:
     program = db.get(Program, participation.program_id)
     assert program is not None
     if program.id not in rank_cache:
@@ -247,7 +263,9 @@ def leaderboard(db: Session, program_id: int, *, staff: bool) -> list[Leaderboar
 def certificate(db: Session, participation: Participation) -> CertificateOut:
     """LIB-RDP-34."""
     if participation.completed_at is None or participation.completion_no is None:
-        raise Conflict("The participation is not completed", code="NOT_COMPLETED", details={"status": participation.status})
+        raise Conflict(
+            "The participation is not completed", code="NOT_COMPLETED", details={"status": participation.status}
+        )
     program = db.get(Program, participation.program_id)
     member = db.get(Member, participation.member_id)
     assert program is not None and member is not None

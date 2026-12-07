@@ -105,7 +105,9 @@ def _add_weekly_bonus(db: Session, now: datetime.datetime, participation: Partic
         )
 
 
-def _reward(db: Session, now: datetime.datetime, actor: User, participation: Participation, program: Program) -> Decimal:
+def _reward(
+    db: Session, now: datetime.datetime, actor: User, participation: Participation, program: Program
+) -> Decimal:
     """LIB-RDP-32: waive open, unpaid late fees in order while they fit into the rest of ``reward_waiver``."""
     left = program.reward_waiver
     waived = ZERO
@@ -123,7 +125,9 @@ def _reward(db: Session, now: datetime.datetime, actor: User, participation: Par
     return waived
 
 
-def _complete(db: Session, now: datetime.datetime, actor: User, participation: Participation, program: Program) -> None:
+def _complete(
+    db: Session, now: datetime.datetime, actor: User, participation: Participation, program: Program
+) -> None:
     """LIB-RDP-28."""
     last = db.scalar(
         sa.select(sa.func.max(Participation.completion_no)).where(Participation.program_id == program.id)
@@ -237,17 +241,24 @@ def _running_participations(db: Session, member_id: int, day: datetime.date) -> 
     return [(p, program) for p, program in db.execute(stmt).all()]
 
 
+def _eligible_participations(
+    db: Session, now: datetime.datetime, member_id: int, branch_id: int
+) -> list[tuple[Participation, Program]]:
+    """The running participations of a member that joined before ``now`` and whose program covers ``branch_id``."""
+    return [
+        (participation, program)
+        for participation, program in _running_participations(db, member_id, now.date())
+        if participation.joined_at <= now and (program.branch_id is None or program.branch_id == branch_id)
+    ]
+
+
 def on_loan_returned(db: Session, now: datetime.datetime, actor: User, loan: Loan) -> None:
     """LIB-RDP-16 to LIB-RDP-18, LIB-RDP-41: called when a loan was returned (not when it was lost)."""
     day = now.date()
     book_id = db.scalar(sa.select(Copy.book_id).where(Copy.id == loan.copy_id))
     if book_id is None:
         return
-    for participation, program in _running_participations(db, loan.member_id, day):
-        if participation.joined_at > now:
-            continue
-        if program.branch_id is not None and program.branch_id != loan.branch_id:
-            continue
+    for participation, program in _eligible_participations(db, now, loan.member_id, loan.branch_id):
         if _has_book(db, participation.id, book_id):
             continue
         late = loan.returned_on is not None and loan.returned_on > loan.due_date
@@ -270,11 +281,7 @@ def on_event_attended(
 ) -> None:
     """LIB-RDP-21."""
     day = now.date()
-    for participation, program in _running_participations(db, member_id, day):
-        if participation.joined_at > now:
-            continue
-        if program.branch_id is not None and program.branch_id != branch_id:
-            continue
+    for participation, program in _eligible_participations(db, now, member_id, branch_id):
         exists = sa.select(Entry.id).where(Entry.participation_id == participation.id, Entry.event_id == event_id)
         if db.scalar(exists.limit(1)) is not None:
             continue
@@ -323,26 +330,48 @@ def add_manual(
             details={"limit": MANUAL_ENTRY_LIMIT},
         )
     entry = add_entry(
-        db, now, actor, participation, program, source="manual", points=POINTS_MANUAL, on=today, book_id=book.id,
+        db,
+        now,
+        actor,
+        participation,
+        program,
+        source="manual",
+        points=POINTS_MANUAL,
+        on=today,
+        book_id=book.id,
         note=note,
     )
     db.flush()
+    _record_entry_event(db, now, actor, "program_entry_added", entry.id, program, participation, book.id, entry.points)
+    return entry
+
+
+def _record_entry_event(
+    db: Session,
+    now: datetime.datetime,
+    actor: User,
+    event: str,
+    entry_id: int,
+    program: Program,
+    participation: Participation,
+    book_id: int | None,
+    points: int,
+) -> None:
     record(
         db,
         at=now,
-        event="program_entry_added",
+        event=event,
         actor_user_id=actor.id,
         entity_type="program_entry",
-        entity_id=entry.id,
+        entity_id=entry_id,
         details={
             "program_id": program.id,
             "participation_id": participation.id,
             "member_id": participation.member_id,
-            "book_id": book.id,
-            "points": entry.points,
+            "book_id": book_id,
+            "points": points,
         },
     )
-    return entry
 
 
 def remove_manual(db: Session, now: datetime.datetime, actor: User, entry: Entry) -> None:
@@ -358,21 +387,7 @@ def remove_manual(db: Session, now: datetime.datetime, actor: User, entry: Entry
     entry_id, points, book_id = entry.id, entry.points, entry.book_id
     db.delete(entry)
     recompute(db, participation, program)
-    record(
-        db,
-        at=now,
-        event="program_entry_removed",
-        actor_user_id=actor.id,
-        entity_type="program_entry",
-        entity_id=entry_id,
-        details={
-            "program_id": program.id,
-            "participation_id": participation.id,
-            "member_id": participation.member_id,
-            "book_id": book_id,
-            "points": points,
-        },
-    )
+    _record_entry_event(db, now, actor, "program_entry_removed", entry_id, program, participation, book_id, points)
 
 
 # --- reading ------------------------------------------------------------------------------------
@@ -394,4 +409,5 @@ def book_titles(db: Session, entries: list[Entry]) -> dict[int, str]:
     ids = {e.book_id for e in entries if e.book_id is not None}
     if not ids:
         return {}
-    return {book_id: title for book_id, title in db.execute(sa.select(Book.id, Book.title).where(Book.id.in_(ids))).all()}
+    rows = db.execute(sa.select(Book.id, Book.title).where(Book.id.in_(ids))).all()
+    return {book_id: title for book_id, title in rows}

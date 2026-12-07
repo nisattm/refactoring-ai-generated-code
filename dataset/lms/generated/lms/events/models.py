@@ -14,6 +14,7 @@ from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
 
 ACTIVE_REGISTRATION_STATUSES = ("registered", "waitlisted")
+OPEN_STATUSES =("draft", "published")
 
 
 class EventSeries(Base):
