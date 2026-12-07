@@ -37,7 +37,7 @@ def loan_interval(loan: EquipmentLoan, now: datetime.datetime) -> Interval:
     return (loan.loaned_at, loan.due_at + GRACE)
 
 
-def capacity(db: Session, type_id: int, branch_id: int) -> int:
+def lendable_count(db: Session, type_id: int, branch_id: int) -> int:
     """The number of lendable items of the type at the branch."""
     stmt = sa.select(sa.func.count()).select_from(EquipmentItem).where(
         EquipmentItem.type_id == type_id,
@@ -57,15 +57,12 @@ def existing_intervals(
     exclude_reservation_id: int | None = None,
 ) -> list[Interval]:
     """Intervals of the open loans and the holding reservations of the type at the branch."""
-    intervals: list[Interval] = []
     loans = db.scalars(
         sa.select(EquipmentLoan).where(
             EquipmentLoan.type_id == type_id, EquipmentLoan.branch_id == branch_id, EquipmentLoan.status == "open"
         )
     )
-    for loan in loans:
-        if loan.id != exclude_loan_id:
-            intervals.append(loan_interval(loan, now))
+    loan_intervals = [loan_interval(loan, now) for loan in loans if loan.id != exclude_loan_id]
     reservations = db.scalars(
         sa.select(EquipmentReservation).where(
             EquipmentReservation.type_id == type_id,
@@ -73,10 +70,12 @@ def existing_intervals(
             EquipmentReservation.status == "booked",
         )
     )
-    for reservation in reservations:
-        if reservation.id != exclude_reservation_id and not is_expired(reservation, now):
-            intervals.append(hold_interval(reservation.starts_at, reservation.ends_at))
-    return intervals
+    reservation_intervals = [
+        hold_interval(reservation.starts_at, reservation.ends_at)
+        for reservation in reservations
+        if reservation.id != exclude_reservation_id and not is_expired(reservation, now)
+    ]
+    return loan_intervals + reservation_intervals
 
 
 def demand_at(intervals: Iterable[Interval], t: datetime.datetime) -> int:
@@ -91,15 +90,26 @@ def max_demand(intervals: list[Interval], start: datetime.datetime, end: datetim
     return max(demand_at(intervals, t) for t in points)
 
 
-def fits(
-    intervals: list[Interval],
-    new: Interval,
-    cap: int,
-    now: datetime.datetime,
-) -> bool:
+def fits(intervals: list[Interval], new: Interval, cap: int, now: datetime.datetime) -> bool:
     """LIB-EQ-27: with ``new`` counted, the demand stays within ``cap`` at every moment ``t >= now`` of ``new``."""
     start = max(new[0], now)
     return max_demand(intervals + [new], start, new[1]) <= cap
+
+
+def has_room(
+    db: Session,
+    type_id: int,
+    branch_id: int,
+    now: datetime.datetime,
+    interval: Interval,
+    exclude_loan_id: int | None = None,
+    exclude_reservation_id: int | None = None,
+) -> bool:
+    """LIB-EQ-27: whether ``interval`` fits next to the existing demand of the type at the branch."""
+    intervals = existing_intervals(
+        db, type_id, branch_id, now, exclude_loan_id=exclude_loan_id, exclude_reservation_id=exclude_reservation_id
+    )
+    return fits(intervals, interval, lendable_count(db, type_id, branch_id), now)
 
 
 def survives_removal_of_item(db: Session, item: EquipmentItem, now: datetime.datetime) -> bool:
@@ -107,5 +117,5 @@ def survives_removal_of_item(db: Session, item: EquipmentItem, now: datetime.dat
     if item.status not in LENDABLE_STATUSES:
         return True
     intervals = existing_intervals(db, item.type_id, item.branch_id, now)
-    cap = capacity(db, item.type_id, item.branch_id) - 1
+    cap = lendable_count(db, item.type_id, item.branch_id) - 1
     return max_demand(intervals, now, FAR_FUTURE) <= cap

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StrictBool, StringConstraints, field_validator
+from pydantic import AfterValidator, BaseModel, Field, StrictBool, StringConstraints, field_validator
 
 from lms.auth.models import User
 from lms.auth.passwords import password_problem
@@ -27,6 +28,10 @@ def _check_policy(value: str) -> str:
     return value
 
 
+# A raw password that also satisfies the password policy (LIB-AUTH-02).
+PolicyPassword = Annotated[RawPassword, AfterValidator(_check_policy)]
+
+
 def _check_email(value: str) -> str:
     value = value.lower()
     if len(value) > 254:
@@ -44,38 +49,23 @@ class LoginIn(RequestModel):
 
 class ChangePasswordIn(RequestModel):
     current_password: Annotated[RawPassword, Field(min_length=1)]
-    new_password: RawPassword
-
-    @field_validator("new_password")
-    @classmethod
-    def _policy(cls, value: str) -> str:
-        return _check_policy(value)
+    new_password: PolicyPassword
 
 
 class ResetPasswordIn(RequestModel):
-    new_password: RawPassword
-
-    @field_validator("new_password")
-    @classmethod
-    def _policy(cls, value: str) -> str:
-        return _check_policy(value)
+    new_password: PolicyPassword
 
 
 class UserCreateIn(RequestModel):
     email: str
     full_name: FullName
     role: StaffRole
-    password: RawPassword
+    password: PolicyPassword
 
     @field_validator("email")
     @classmethod
     def _email(cls, value: str) -> str:
         return _check_email(value)
-
-    @field_validator("password")
-    @classmethod
-    def _policy(cls, value: str) -> str:
-        return _check_policy(value)
 
 
 class UserPatchIn(RequestModel):
@@ -97,6 +87,10 @@ class UserOut(BaseModel):
     last_login_at: str | None
 
 
+def _format_optional(value: datetime.datetime | None) -> str | None:
+    return format_datetime(value) if value else None
+
+
 def user_out(user: User) -> UserOut:
     return UserOut(
         id=user.id,
@@ -106,7 +100,7 @@ def user_out(user: User) -> UserOut:
         is_active=user.is_active,
         member_id=user.member_id,
         created_at=format_datetime(user.created_at),
-        last_login_at=format_datetime(user.last_login_at) if user.last_login_at else None,
+        last_login_at=_format_optional(user.last_login_at),
     )
 
 

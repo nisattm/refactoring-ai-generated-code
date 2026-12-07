@@ -12,6 +12,7 @@ from lms.core.db import Base
 from lms.core.timeutil import TZDateTime
 
 COUNTING_STATUSES = ("planned", "completed")
+OPEN_LEAVE_STATUSES = ("pending", "approved")
 
 
 class StaffProfile(Base):

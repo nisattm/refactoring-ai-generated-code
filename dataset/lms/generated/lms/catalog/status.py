@@ -8,33 +8,57 @@ from lms.catalog.models import Copy
 from lms.core.errors import Conflict
 
 CopyStatus = Literal[
-    "available", "on_loan", "on_hold", "in_transfer", "damaged", "lost", "withdrawn", "at_partner", "on_reserve", "in_repair", "missing"
+    "available",
+    "on_loan",
+    "on_hold",
+    "in_transfer",
+    "damaged",
+    "lost",
+    "withdrawn",
+    "at_partner",
+    "on_reserve",
+    "in_repair",
+    "missing",
 ]
 
+# The status names, defined once. They must match the values of ``CopyStatus``.
+AVAILABLE = "available"
+ON_LOAN = "on_loan"
+ON_HOLD = "on_hold"
+IN_TRANSFER = "in_transfer"
+DAMAGED = "damaged"
+LOST = "lost"
+WITHDRAWN = "withdrawn"
+AT_PARTNER = "at_partner"
+ON_RESERVE = "on_reserve"
+IN_REPAIR = "in_repair"
+MISSING = "missing"
+
 ALLOWED_TRANSITIONS: dict[str, frozenset[str]] = {
-    "available": frozenset(
-        {"on_loan", "on_hold", "in_transfer", "withdrawn", "at_partner", "on_reserve", "in_repair", "missing"}
-    ),
+    AVAILABLE: frozenset({ON_LOAN, ON_HOLD, IN_TRANSFER, WITHDRAWN, AT_PARTNER, ON_RESERVE, IN_REPAIR, MISSING}),
     # on_hold -> on_hold and in_transfer -> in_transfer: the release procedure and transfer arrival
     # may keep a copy held or start a new transfer.
-    "on_hold": frozenset({"on_loan", "available", "in_transfer", "on_hold", "missing"}),
-    "on_loan": frozenset({"available", "on_hold", "in_transfer", "damaged", "lost"}),
-    "in_transfer": frozenset({"available", "on_hold", "in_transfer"}),
-    "damaged": frozenset({"available", "on_hold", "in_transfer", "withdrawn", "in_repair", "missing"}),
-    "lost": frozenset({"withdrawn"}),
-    "withdrawn": frozenset(),
+    ON_HOLD: frozenset({ON_LOAN, AVAILABLE, IN_TRANSFER, ON_HOLD, MISSING}),
+    ON_LOAN: frozenset({AVAILABLE, ON_HOLD, IN_TRANSFER, DAMAGED, LOST}),
+    IN_TRANSFER: frozenset({AVAILABLE, ON_HOLD, IN_TRANSFER}),
+    DAMAGED: frozenset({AVAILABLE, ON_HOLD, IN_TRANSFER, WITHDRAWN, IN_REPAIR, MISSING}),
+    LOST: frozenset({WITHDRAWN}),
+    WITHDRAWN: frozenset(),
     # Lent to a partner library (LIB-ILL-31).
-    "at_partner": frozenset({"available", "lost"}),
+    AT_PARTNER: frozenset({AVAILABLE, LOST}),
     # Kept at the reserve desk for a course (LIB-CRS-20); leaves through the release procedure or when lost.
-    "on_reserve": frozenset({"available", "on_hold", "in_transfer", "lost", "missing"}),
+    ON_RESERVE: frozenset({AVAILABLE, ON_HOLD, IN_TRANSFER, LOST, MISSING}),
     # At the workshop or bindery (LIB-PRE-27); leaves through the release procedure, back to damaged, or lost.
-    "in_repair": frozenset({"available", "on_hold", "in_transfer", "damaged", "lost"}),
+    IN_REPAIR: frozenset({AVAILABLE, ON_HOLD, IN_TRANSFER, DAMAGED, LOST}),
     # Not found in an inventory count (LIB-INV-26); leaves through the release procedure, as lost or withdrawn.
-    "missing": frozenset({"available", "on_hold", "in_transfer", "lost", "withdrawn"}),
+    MISSING: frozenset({AVAILABLE, ON_HOLD, IN_TRANSFER, LOST, WITHDRAWN}),
 }
 
 # Statuses that do not count towards a book's lendability or availability totals (LIB-CAT-12, LIB-INV-27).
-GONE_STATUSES = ("lost", "withdrawn", "missing")
+GONE_STATUSES = (LOST, WITHDRAWN, MISSING)
+
+# Statuses from which a copy can be withdrawn (LIB-CAT-10).
+WITHDRAWABLE_STATUSES = (AVAILABLE, DAMAGED, LOST, MISSING)
 
 
 def invalid_status(copy: Copy, action: str) -> Conflict:

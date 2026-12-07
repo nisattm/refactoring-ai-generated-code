@@ -4,14 +4,13 @@ from __future__ import annotations
 
 import datetime
 
-import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import record
 from lms.auth.models import User
 from lms.core.money import ZERO
 from lms.events import queries
-from lms.events.models import Event, EventRegistration
+from lms.events.common import audit
+from lms.events.models import ACTIVE_REGISTRATION_STATUSES, Event, EventRegistration
 from lms.events.rules import (
     PROMOTION_CLOSES_BEFORE,
     WAIVE_EVENT_CANCELLED,
@@ -85,24 +84,19 @@ def mark_cancelled(
     reg.cancelled_at = now
     reg.cancel_reason = reason
     reg.late_cancellation = late
-    record(
+    audit(
         db,
-        at=now,
-        event="event_registration_cancelled",
-        actor_user_id=actor.id if actor is not None else None,
-        entity_type="event_registration",
-        entity_id=reg.id,
-        details={"event_id": reg.event_id, "member_id": reg.member_id, "reason": reason, "late_cancellation": late},
+        now,
+        actor.id if actor is not None else None,
+        "event_registration_cancelled",
+        "event_registration",
+        reg.id,
+        {"event_id": reg.event_id, "member_id": reg.member_id, "reason": reason, "late_cancellation": late},
     )
 
 
 def active_registrations(db: Session, event_id: int) -> list[EventRegistration]:
-    stmt = (
-        sa.select(EventRegistration)
-        .where(EventRegistration.event_id == event_id, EventRegistration.status.in_(("registered", "waitlisted")))
-        .order_by(EventRegistration.id)
-    )
-    return list(db.scalars(stmt))
+    return queries.registrations_with_status(db, event_id, *ACTIVE_REGISTRATION_STATUSES)
 
 
 def cancel_event(db: Session, now: datetime.datetime, actor: User, event: Event, reason: str) -> None:
@@ -110,15 +104,7 @@ def cancel_event(db: Session, now: datetime.datetime, actor: User, event: Event,
     its member notified."""
     event.status = "cancelled"
     event.cancel_reason = reason
-    record(
-        db,
-        at=now,
-        event="event_cancelled",
-        actor_user_id=actor.id,
-        entity_type="event",
-        entity_id=event.id,
-        details={"reason": reason, "date": event.date.isoformat()},
-    )
+    audit(db, now, actor.id, "event_cancelled", "event", event.id, {"reason": reason, "date": event.date.isoformat()})
     for reg in active_registrations(db, event.id):
         mark_cancelled(db, now, actor, reg, "event_cancelled")
         waive_fee(db, now, actor, reg, WAIVE_EVENT_CANCELLED, unpaid_only=False)
@@ -164,6 +150,11 @@ def promote_waiting(db: Session, now: datetime.datetime, actor: User, event: Eve
 # --- effects on one member's registrations ---------------------------------------------------------
 
 
+def _in_range(day: datetime.date, first: datetime.date | None, last: datetime.date | None) -> bool:
+    """Whether ``day`` lies in ``first``..``last``; a missing bound is open."""
+    return (first is None or day >= first) and (last is None or day <= last)
+
+
 def release_member(
     db: Session,
     now: datetime.datetime,
@@ -181,7 +172,7 @@ def release_member(
     cancelled: list[int] = []
     freed: dict[int, Event] = {}
     for reg, event in queries.active_upcoming_registrations(db, member_id, now):
-        if (first is not None and event.date < first) or (last is not None and event.date > last):
+        if not _in_range(event.date, first, last):
             continue
         was_registered = reg.status == "registered"
         mark_cancelled(db, now, actor, reg, reason)
