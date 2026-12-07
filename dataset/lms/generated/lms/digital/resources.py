@@ -12,6 +12,7 @@ from lms.audit.service import changes
 from lms.auth.models import User
 from lms.catalog.models import Book
 from lms.core.errors import NotFound, ValidationFailed
+from lms.core.money import format_amount
 from lms.core.text import normalize
 from lms.digital import state
 from lms.digital.models import DigitalHold, DigitalLicense, DigitalResource
@@ -25,7 +26,6 @@ from lms.digital.schemas import (
     ResourceOut,
     resource_out,
 )
-from lms.core.money import format_amount
 from lms.purchasing.models import PurchaseOrder
 
 ORDER_STATUSES_FOR_LICENSE = ("ordered", "partially_received", "received")
