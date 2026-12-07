@@ -12,7 +12,24 @@ from lms.core.db import Base
 from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
 
-OPEN_STATUSES = ("offered", "accepted", "partially_received")
+STATUS_OFFERED = "offered"
+STATUS_ACCEPTED = "accepted"
+STATUS_REJECTED = "rejected"
+STATUS_PARTIALLY_RECEIVED = "partially_received"
+STATUS_RECEIVED = "received"
+STATUS_EXPIRED = "expired"
+STATUS_CANCELLED = "cancelled"
+
+DECISION_PENDING = "pending"
+DECISION_ACCEPTED = "accepted"
+DECISION_DECLINED = "declined"
+
+DECLINE_DUPLICATE = "duplicate"
+DECLINE_POOR_CONDITION = "poor_condition"
+DECLINE_TOO_OLD = "too_old"
+
+OPEN_STATUSES = (STATUS_OFFERED, STATUS_ACCEPTED, STATUS_PARTIALLY_RECEIVED)
+PENDING_RECEIVE_STATUSES = (STATUS_ACCEPTED, STATUS_PARTIALLY_RECEIVED)
 
 
 class Donor(Base):
@@ -42,7 +59,7 @@ class Donation(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     donor_id: Mapped[int] = mapped_column(sa.ForeignKey("donors.id"), index=True)
     branch_id: Mapped[int] = mapped_column(sa.ForeignKey("branches.id"), index=True)
-    status: Mapped[str] = mapped_column(sa.String(20), default="offered", index=True)
+    status: Mapped[str] = mapped_column(sa.String(20), default=STATUS_OFFERED, index=True)
     note: Mapped[str] = mapped_column(sa.String(500), default="")
     offered_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
     reviewed_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
@@ -68,7 +85,7 @@ class DonationItem(Base):
     publication_year: Mapped[int]
     condition: Mapped[str] = mapped_column(sa.String(10))
     quantity: Mapped[int]
-    decision: Mapped[str] = mapped_column(sa.String(10), default="pending")
+    decision: Mapped[str] = mapped_column(sa.String(10), default=DECISION_PENDING)
     decline_reason: Mapped[str | None] = mapped_column(sa.String(20), default=None)
     book_id: Mapped[int | None] = mapped_column(sa.ForeignKey("books.id"), index=True, default=None)
     accepted_quantity: Mapped[int | None] = mapped_column(default=None)

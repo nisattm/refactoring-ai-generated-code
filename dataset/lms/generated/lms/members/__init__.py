@@ -1,1 +1,1 @@
-"""Module placeholder; implemented in a later step."""
+"""Module 3: members, their membership types, registration, renewal and activation (section 7)."""

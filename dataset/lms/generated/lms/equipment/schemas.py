@@ -27,6 +27,7 @@ from lms.equipment.models import (
     EquipmentTraining,
     EquipmentType,
 )
+from lms.equipment.rules import is_overdue
 
 PeriodUnit = Literal["hours", "working_days"]
 ItemStatus = Literal["available", "on_loan", "in_repair", "lost", "retired"]
@@ -68,8 +69,22 @@ def _parse_starts_at(value: Any) -> datetime.datetime:
 StartsAt = Annotated[datetime.datetime, BeforeValidator(_parse_starts_at)]
 
 
-def _upper_code(value: str) -> str:
-    return value.upper()
+def _normalized_code(value: str, pattern: re.Pattern[str], message: str) -> str:
+    """Upper-case ``value`` and check it against ``pattern``."""
+    value = value.upper()
+    if not pattern.match(value):
+        raise ValueError(message)
+    return value
+
+
+def _check_value_range(value: Decimal) -> Decimal:
+    if not MIN_VALUE <= value <= MAX_VALUE:
+        raise ValueError("value must be between 1.00 and 100000.00")
+    return value
+
+
+def _format_optional(value: datetime.datetime | None) -> str | None:
+    return format_datetime(value) if value is not None else None
 
 
 def type_range_problems(
@@ -80,8 +95,8 @@ def type_range_problems(
     if period is not None:
         upper = 8 if period_unit == "hours" else 10
         if not 1 <= period <= upper:
-            where = "hours" if period_unit == "hours" else "working_days"
-            problems.append({"field": "period", "problem": f"period must be 1-{upper}" + (f" for {where}" if period_unit else "")})
+            suffix = f" for {period_unit}" if period_unit else ""
+            problems.append({"field": "period", "problem": f"period must be 1-{upper}{suffix}"})
     if hourly_late_fee is not None and not MIN_LATE_FEE <= hourly_late_fee <= MAX_LATE_FEE:
         problems.append({"field": "hourly_late_fee", "problem": "hourly_late_fee must be between 0.50 and 50.00"})
     if max_open is not None and not 1 <= max_open <= 3:
@@ -101,10 +116,7 @@ class TypeCreateIn(RequestModel):
     @field_validator("code")
     @classmethod
     def _code(cls, value: str) -> str:
-        value = _upper_code(value)
-        if not _TYPE_CODE_RE.match(value):
-            raise ValueError("code must be 2-20 characters from A-Z, 0-9 and _")
-        return value
+        return _normalized_code(value, _TYPE_CODE_RE, "code must be 2-20 characters from A-Z, 0-9 and _")
 
 
 class TypePatchIn(RequestModel):
@@ -159,17 +171,12 @@ class ItemCreateIn(RequestModel):
     @field_validator("asset_tag")
     @classmethod
     def _tag(cls, value: str) -> str:
-        value = _upper_code(value)
-        if not _ASSET_TAG_RE.match(value):
-            raise ValueError("asset_tag must be 4-20 characters from A-Z, 0-9 and -")
-        return value
+        return _normalized_code(value, _ASSET_TAG_RE, "asset_tag must be 4-20 characters from A-Z, 0-9 and -")
 
     @field_validator("value")
     @classmethod
     def _value(cls, value: Decimal) -> Decimal:
-        if not MIN_VALUE <= value <= MAX_VALUE:
-            raise ValueError("value must be between 1.00 and 100000.00")
-        return value
+        return _check_value_range(value)
 
 
 class ItemPatchIn(RequestModel):
@@ -180,9 +187,7 @@ class ItemPatchIn(RequestModel):
     @field_validator("value")
     @classmethod
     def _value(cls, value: Decimal) -> Decimal:
-        if not MIN_VALUE <= value <= MAX_VALUE:
-            raise ValueError("value must be between 1.00 and 100000.00")
-        return value
+        return _check_value_range(value)
 
 
 class ItemOut(BaseModel):
@@ -284,7 +289,7 @@ def loan_out(
         due_at=format_datetime(loan.due_at),
         extended=loan.extended,
         status=loan.status,
-        returned_at=format_datetime(loan.returned_at) if loan.returned_at is not None else None,
+        returned_at=_format_optional(loan.returned_at),
         return_condition=loan.return_condition,
         late_hours=loan.late_hours,
         lent_by=loan.lent_by,
@@ -292,7 +297,7 @@ def loan_out(
         asset_tag=asset_tag,
         type_id=loan.type_id,
         type_code=type_code,
-        overdue=loan.status == "open" and now > loan.due_at + datetime.timedelta(minutes=15),
+        overdue=loan.status == "open" and is_overdue(loan.due_at, now),
         accrued_late_fee=format_amount(accrued),
     )
 
@@ -329,7 +334,7 @@ def reservation_out(r: EquipmentReservation) -> ReservationOut:
         status=r.status,
         loan_id=r.loan_id,
         created_at=format_datetime(r.created_at),
-        closed_at=format_datetime(r.closed_at) if r.closed_at is not None else None,
+        closed_at=_format_optional(r.closed_at),
         cancel_reason=r.cancel_reason,
     )
 
