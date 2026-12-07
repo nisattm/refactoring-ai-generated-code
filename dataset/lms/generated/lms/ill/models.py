@@ -15,6 +15,17 @@ from lms.core.timeutil import TZDateTime
 # Statuses of an open incoming request (26.2).
 OPEN_STATUSES = ("requested", "sent", "rejected", "received", "on_loan")
 
+# Statuses from which an incoming request can be cancelled.
+CANCELLABLE_STATUSES = ("requested", "sent", "rejected")
+# Statuses from which an incoming request can be sent to a partner.
+RESENDABLE_STATUSES = ("requested", "rejected")
+# Statuses in which the member holds or may collect the book.
+RECEIPT_STATUSES = ("received", "on_loan")
+# Statuses of an incoming request that count as open for its partner.
+PARTNER_INCOMING_STATUSES = ("sent", "received", "on_loan")
+# Statuses of an open outgoing request.
+OPEN_OUTGOING_STATUSES = ("requested", "shipped")
+
 
 class IllPartner(Base):
     __tablename__ = "ill_partners"

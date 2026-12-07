@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, Field, StrictBool, StrictInt, field_validator, model_validator
 
@@ -14,7 +14,7 @@ from lms.suggestions.rules import MIN_YEAR
 
 SuggestionStatus = Literal["submitted", "approved", "ordered", "available", "rejected", "withdrawn", "merged", "expired"]
 RejectReason = Literal["already_owned", "out_of_scope", "too_expensive", "not_available", "other"]
-REJECT_REASONS = ("already_owned", "out_of_scope", "too_expensive", "not_available", "other")
+REJECT_REASONS = get_args(RejectReason)
 
 MIN_PRICE = Decimal("0.01")
 MAX_PRICE = Decimal("5000.00")
@@ -38,6 +38,13 @@ class _IsbnCheck:
     @classmethod
     def _isbn(cls, value: str | None) -> str | None:
         return None if value is None else normalize_isbn(value)
+
+
+class _PriceCheck:
+    @field_validator("estimated_price", check_fields=False)
+    @classmethod
+    def _price(cls, value: Decimal) -> Decimal:
+        return _check_price(value)
 
 
 class SuggestIn(_IsbnCheck, RequestModel):
@@ -65,27 +72,17 @@ class SupportIn(RequestModel):
     reserve_on_arrival: StrictBool = True
 
 
-class ApproveIn(RequestModel):
+class ApproveIn(_PriceCheck, RequestModel):
     book_id: StrictInt
     quantity: Quantity
     estimated_price: Money
     review_note: ReviewNote = ""
 
-    @field_validator("estimated_price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _check_price(value)
 
-
-class ApprovalPatchIn(RequestModel):
+class ApprovalPatchIn(_PriceCheck, RequestModel):
     quantity: Quantity = None  # type: ignore[assignment]
     estimated_price: Money = None  # type: ignore[assignment]
     review_note: ReviewNote = None  # type: ignore[assignment]
-
-    @field_validator("estimated_price")
-    @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
-        return _check_price(value)
 
 
 class RejectIn(RequestModel):
