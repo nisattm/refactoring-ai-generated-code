@@ -14,6 +14,20 @@ from lms.core.timeutil import TZDateTime
 
 DEFAULT_DAY_PASS_PRICE = Decimal("5.00")
 
+CARD_ACTIVE = "active"
+CARD_LOST = "lost"
+CARD_DAMAGED = "damaged"
+CARD_EXPIRED = "expired"
+CARD_REVOKED = "revoked"
+
+PASS_UNUSED = "unused"
+PASS_USED = "used"
+PASS_CANCELLED = "cancelled"
+
+CLOSED_BY_EXIT = "exit"
+CLOSED_BY_STAFF = "staff"
+CLOSED_BY_CLOSING = "closing"
+
 
 class Card(Base):
     __tablename__ = "cards"
@@ -21,7 +35,7 @@ class Card(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     member_id: Mapped[int] = mapped_column(sa.ForeignKey("members.id"), index=True)
-    status: Mapped[str] = mapped_column(sa.String(10), default="active", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=CARD_ACTIVE, index=True)
     issued_on: Mapped[datetime.date] = mapped_column(sa.Date)
     expires_on: Mapped[datetime.date] = mapped_column(sa.Date)
     replaces_id: Mapped[int | None] = mapped_column(default=None)
@@ -54,7 +68,7 @@ class DayPass(Base):
     visitor_name: Mapped[str] = mapped_column(sa.String(200))
     valid_on: Mapped[datetime.date] = mapped_column(sa.Date, index=True)
     price: Mapped[Decimal] = mapped_column(MoneyType)
-    status: Mapped[str] = mapped_column(sa.String(10), default="unused", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=PASS_UNUSED, index=True)
     sold_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
     sold_by: Mapped[int] = mapped_column(sa.ForeignKey("users.id"))
 
