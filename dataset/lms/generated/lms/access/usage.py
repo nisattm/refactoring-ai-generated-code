@@ -1,6 +1,6 @@
 """Hooks and figures of module 28 used by other modules (members, branches).
 
-Imports only models, schemas and the audit log, so that the other modules can use it without import cycles."""
+Imports only models, schemas and rules, so that the other modules can use it without import cycles."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ import re
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.access.models import Card, DayPass, Visit
+from lms.access.models import CARD_ACTIVE, CARD_REVOKED, CLOSED_BY_STAFF, PASS_UNUSED, Card, DayPass, Visit
+from lms.access.rules import month_bounds
 from lms.access.schemas import AccessSummaryOut
-from lms.core.clock import LOCAL_TZ
 
 _CARD_NO = re.compile(r"LC([0-9]{8})")
 
@@ -26,7 +26,7 @@ def find_card(db: Session, card_no: str) -> Card | None:
 
 
 def active_card(db: Session, member_id: int) -> Card | None:
-    stmt = sa.select(Card).where(Card.member_id == member_id, Card.status == "active").order_by(Card.id.desc())
+    stmt = sa.select(Card).where(Card.member_id == member_id, Card.status == CARD_ACTIVE).order_by(Card.id.desc())
     return db.scalar(stmt.limit(1))
 
 
@@ -40,6 +40,12 @@ def open_visit_of_member(db: Session, member_id: int) -> Visit | None:
     return db.scalar(stmt.limit(1))
 
 
+def close_visit(visit: Visit, now: datetime.datetime, closed_by: str) -> None:
+    """End a visit at ``now``; ``closed_by`` tells who ended it."""
+    visit.left_at = now
+    visit.closed_by = closed_by
+
+
 def on_membership_renewed(db: Session, member_id: int, valid_until: datetime.date) -> None:
     """LIB-ACC-07: the active card follows the renewal."""
     card = active_card(db, member_id)
@@ -51,12 +57,11 @@ def on_member_deactivated(db: Session, now: datetime.datetime, member_id: int) -
     """LIB-ACC-36: the active card is revoked and an open visit is ended."""
     card = active_card(db, member_id)
     if card is not None:
-        card.status = "revoked"
+        card.status = CARD_REVOKED
         card.ended_on = now.date()
     visit = open_visit_of_member(db, member_id)
     if visit is not None:
-        visit.left_at = now
-        visit.closed_by = "staff"
+        close_visit(visit, now, CLOSED_BY_STAFF)
     db.flush()
 
 
@@ -65,7 +70,7 @@ def branch_in_use(db: Session, branch_id: int, today: datetime.date) -> bool:
     if db.scalar(sa.select(Visit.id).where(Visit.branch_id == branch_id, Visit.left_at.is_(None)).limit(1)):
         return True
     unused = sa.select(DayPass.id).where(
-        DayPass.branch_id == branch_id, DayPass.status == "unused", DayPass.valid_on >= today
+        DayPass.branch_id == branch_id, DayPass.status == PASS_UNUSED, DayPass.valid_on >= today
     )
     return db.scalar(unused.limit(1)) is not None
 
@@ -74,10 +79,7 @@ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> Acces
     """LIB-ACC-38."""
     card = latest_card(db, member_id)
     visit = open_visit_of_member(db, member_id)
-    first = now.date().replace(day=1)
-    following = (first + datetime.timedelta(days=32)).replace(day=1)
-    start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
-    end = datetime.datetime.combine(following, datetime.time.min, LOCAL_TZ)
+    start, end = month_bounds(now.date())
     visits = db.scalar(
         sa.select(sa.func.count())
         .select_from(Visit)

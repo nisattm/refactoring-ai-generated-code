@@ -12,7 +12,19 @@ from lms.core.db import Base
 from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
 
-OPEN_STATUSES = ("submitted", "approved", "ordered")
+SUBMITTED = "submitted"
+APPROVED = "approved"
+ORDERED = "ordered"
+AVAILABLE = "available"
+REJECTED = "rejected"
+WITHDRAWN = "withdrawn"
+MERGED = "merged"
+EXPIRED = "expired"
+
+OPEN_STATUSES = (SUBMITTED, APPROVED, ORDERED)
+REVIEWABLE_STATUSES = (SUBMITTED, APPROVED)  # may be rejected, withdrawn by staff and be the target of a merge
+APPROVED_OR_LATER = (APPROVED, ORDERED, AVAILABLE)  # the book of such a suggestion is in use
+COUNTED_FOR_BOOK = (APPROVED, ORDERED)  # counted in ``BookOut.open_suggestions``
 
 
 class Suggestion(Base):
@@ -27,13 +39,15 @@ class Suggestion(Base):
     publication_year: Mapped[int | None] = mapped_column(default=None)
     reason: Mapped[str] = mapped_column(sa.String(500), default="")
     branch_id: Mapped[int] = mapped_column(sa.ForeignKey("branches.id"), index=True)
-    status: Mapped[str] = mapped_column(sa.String(10), default="submitted", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=SUBMITTED, index=True)
     reject_reason: Mapped[str | None] = mapped_column(sa.String(20), default=None)
     review_note: Mapped[str] = mapped_column(sa.String(500), default="")
     book_id: Mapped[int | None] = mapped_column(sa.ForeignKey("books.id"), index=True, default=None)
     quantity: Mapped[int | None] = mapped_column(default=None)
     estimated_price: Mapped[Decimal | None] = mapped_column(MoneyType, default=None)
-    purchase_order_id: Mapped[int | None] = mapped_column(sa.ForeignKey("purchase_orders.id"), index=True, default=None)
+    purchase_order_id: Mapped[int | None] = mapped_column(
+        sa.ForeignKey("purchase_orders.id"), index=True, default=None
+    )
     merged_into_id: Mapped[int | None] = mapped_column(sa.ForeignKey("suggestions.id"), default=None)
     withdraw_reason: Mapped[str | None] = mapped_column(sa.String(20), default=None)
     submitted_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)

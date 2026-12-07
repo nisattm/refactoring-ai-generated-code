@@ -8,7 +8,6 @@ from collections.abc import Container
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import record
 from lms.auth.models import User
 from lms.core.errors import Conflict, NotFound
 from lms.core.money import format_amount
@@ -16,8 +15,17 @@ from lms.core.timeutil import format_datetime
 from lms.events.rules import EVENT_RULES
 from lms.fines import service as fines
 from lms.members.models import Member
-from lms.programs import ranking
-from lms.programs.models import Participation, Program
+from lms.programs import common, ranking
+from lms.programs.models import (
+    COUNTED_STATUSES,
+    LEAVE_MEMBER_REQUEST,
+    PARTICIPATION_ACTIVE,
+    PARTICIPATION_LEFT,
+    PROGRAM_CLOSED,
+    PROGRAM_PUBLISHED,
+    Participation,
+    Program,
+)
 from lms.programs.programs import counts
 from lms.programs.rules import DEBT_BLOCK, PROGRAM_LIMIT
 from lms.programs.schemas import (
@@ -28,6 +36,8 @@ from lms.programs.schemas import (
     ParticipationOut,
     participation_out,
 )
+
+RankCache = dict[int, dict[int, int]]
 
 
 def find(db: Session, program_id: int, member_id: int) -> Participation | None:
@@ -43,21 +53,33 @@ def out(db: Session, participation: Participation) -> ParticipationOut:
 # --- join and leave -----------------------------------------------------------------------------
 
 
-def join(
+def _active_elsewhere_count(db: Session, member_id: int, program_id: int) -> int:
+    """The ``active`` participations of the member in other programs."""
+    count = db.scalar(
+        sa.select(sa.func.count())
+        .select_from(Participation)
+        .where(
+            Participation.member_id == member_id,
+            Participation.status == PARTICIPATION_ACTIVE,
+            Participation.program_id != program_id,
+        )
+    )
+    return count or 0
+
+
+def _check_may_join(
     db: Session,
     now: datetime.datetime,
     holidays: Container[datetime.date],
-    actor: User,
     program: Program,
     member: Member,
-    public: bool | None,
-) -> Participation:
-    """LIB-RDP-10 to LIB-RDP-12."""
+) -> Participation | None:
+    """LIB-RDP-10 to LIB-RDP-12: all the checks; returns the existing participation (``left``), if any."""
     today = now.date()
-    if program.status != "published":
+    if program.status != PROGRAM_PUBLISHED:
         raise Conflict("The program is not open", code="PROGRAM_NOT_OPEN", details={"status": program.status})
     if program.ends_on < today:
-        raise Conflict("The program has ended", code="PROGRAM_ENDED", details={"ends_on": program.ends_on.isoformat()})
+        raise common.program_ended(program)
     if member.status == "passive":
         raise Conflict("The member is passive", code="MEMBER_PASSIVE")
     if today > member.valid_until:
@@ -69,32 +91,36 @@ def join(
             details={"audience": program.audience},
         )
     existing = find(db, program.id, member.id)
-    if existing is not None and existing.status in ("active", "completed"):
+    if existing is not None and existing.status in COUNTED_STATUSES:
         raise Conflict("The member already joined", code="ALREADY_JOINED", details={"participation_id": existing.id})
     participants, _ = counts(db, program.id)
     if program.max_participants is not None and participants >= program.max_participants:
-        raise Conflict("The program is full", code="PROGRAM_FULL", details={"max_participants": program.max_participants})
+        raise Conflict(
+            "The program is full", code="PROGRAM_FULL", details={"max_participants": program.max_participants}
+        )
     debt = fines.outstanding_fees(db, member.id) + fines.accrued_late_fees(db, member.id, now, holidays)
     if debt >= DEBT_BLOCK:
         raise Conflict(
             "The member's debt blocks joining", code="MEMBER_BLOCKED_BY_DEBT", details={"total_debt": format_amount(debt)}
         )
-    active_elsewhere = db.scalar(
-        sa.select(sa.func.count())
-        .select_from(Participation)
-        .where(
-            Participation.member_id == member.id,
-            Participation.status == "active",
-            Participation.program_id != program.id,
-        )
-    )
-    if (active_elsewhere or 0) >= PROGRAM_LIMIT:
+    if _active_elsewhere_count(db, member.id, program.id) >= PROGRAM_LIMIT:
         raise Conflict(
             "The member takes part in too many programs", code="PROGRAM_LIMIT_REACHED", details={"limit": PROGRAM_LIMIT}
         )
+    return existing
 
+
+def _activate(
+    db: Session,
+    now: datetime.datetime,
+    program: Program,
+    member: Member,
+    existing: Participation | None,
+    public: bool | None,
+) -> Participation:
+    """The new participation, or the ``left`` one made ``active`` again (LIB-RDP-13)."""
     if existing is not None:  # LIB-RDP-13: the old participation, with its entries, becomes active again
-        existing.status = "active"
+        existing.status = PARTICIPATION_ACTIVE
         existing.left_at = None
         existing.leave_reason = None
         if public is not None:
@@ -104,7 +130,7 @@ def join(
         participation = Participation(
             program_id=program.id,
             member_id=member.id,
-            status="active",
+            status=PARTICIPATION_ACTIVE,
             joined_at=now,
             public=True if public is None else public,
             points=0,
@@ -113,14 +139,29 @@ def join(
         )
         db.add(participation)
     db.flush()
-    record(
+    return participation
+
+
+def join(
+    db: Session,
+    now: datetime.datetime,
+    holidays: Container[datetime.date],
+    actor: User,
+    program: Program,
+    member: Member,
+    public: bool | None,
+) -> Participation:
+    """LIB-RDP-10 to LIB-RDP-12."""
+    existing = _check_may_join(db, now, holidays, program, member)
+    participation = _activate(db, now, program, member, existing, public)
+    common.audit(
         db,
-        at=now,
-        event="program_joined",
-        actor_user_id=actor.id,
-        entity_type="program_participation",
-        entity_id=participation.id,
-        details={"program_id": program.id, "member_id": member.id},
+        now,
+        actor.id,
+        "program_joined",
+        "program_participation",
+        participation.id,
+        {"program_id": program.id, "member_id": member.id},
     )
     return participation
 
@@ -133,27 +174,19 @@ def leave(db: Session, now: datetime.datetime, actor: User, program: Program, me
             "The member has not joined this program",
             details={"resource": "participation", "program_id": program.id, "member_id": member.id},
         )
-    if participation.status != "active":
-        raise Conflict(
-            "The participation is not active",
-            code="PARTICIPATION_NOT_ACTIVE",
-            details={"status": participation.status},
-        )
-    if program.status == "closed":
-        raise Conflict(
-            "The program status does not allow this", code="INVALID_PROGRAM_STATUS", details={"status": program.status}
-        )
-    participation.status = "left"
-    participation.left_at = now
-    participation.leave_reason = "member_request"
-    record(
+    if participation.status != PARTICIPATION_ACTIVE:
+        raise common.participation_not_active(participation)
+    if program.status == PROGRAM_CLOSED:
+        raise common.invalid_program_status(program)
+    common.mark_left(participation, now, LEAVE_MEMBER_REQUEST)
+    common.audit(
         db,
-        at=now,
-        event="program_left",
-        actor_user_id=actor.id,
-        entity_type="program_participation",
-        entity_id=participation.id,
-        details={"program_id": program.id, "member_id": member.id, "leave_reason": "member_request"},
+        now,
+        actor.id,
+        "program_left",
+        "program_participation",
+        participation.id,
+        {"program_id": program.id, "member_id": member.id, "leave_reason": LEAVE_MEMBER_REQUEST},
     )
     return participation
 
@@ -170,12 +203,12 @@ def member_programs_stmt(member_id: int) -> sa.Select[tuple[Participation]]:
     )
 
 
-def member_program_out(db: Session, participation: Participation, rank_cache: dict[int, dict[int, int]]) -> MemberProgramOut:
+def member_program_out(db: Session, participation: Participation, rank_cache: RankCache) -> MemberProgramOut:
     program = db.get(Program, participation.program_id)
     assert program is not None
     if program.id not in rank_cache:
         rank_cache[program.id] = ranking.ranks(db, program.id)
-    rank = rank_cache[program.id].get(participation.id) if participation.status != "left" else None
+    rank = rank_cache[program.id].get(participation.id) if participation.status != PARTICIPATION_LEFT else None
     return MemberProgramOut(
         participation_id=participation.id,
         program_id=program.id,
@@ -214,7 +247,7 @@ def _names(db: Session, member_ids: list[int]) -> dict[int, str]:
     if not member_ids:
         return {}
     rows = db.execute(sa.select(Member.id, Member.full_name).where(Member.id.in_(set(member_ids)))).all()
-    return {member_id: name for member_id, name in rows}
+    return dict(rows)
 
 
 def display_name(full_name: str) -> str:
@@ -247,7 +280,9 @@ def leaderboard(db: Session, program_id: int, *, staff: bool) -> list[Leaderboar
 def certificate(db: Session, participation: Participation) -> CertificateOut:
     """LIB-RDP-34."""
     if participation.completed_at is None or participation.completion_no is None:
-        raise Conflict("The participation is not completed", code="NOT_COMPLETED", details={"status": participation.status})
+        raise Conflict(
+            "The participation is not completed", code="NOT_COMPLETED", details={"status": participation.status}
+        )
     program = db.get(Program, participation.program_id)
     member = db.get(Member, participation.member_id)
     assert program is not None and member is not None

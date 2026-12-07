@@ -7,17 +7,19 @@ import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import record
 from lms.auth.models import User
+from lms.events import queries
 from lms.events.bans import apply_no_show_ban
+from lms.events.common import audit
 from lms.events.lifecycle import event_label, mark_cancelled
-from lms.events.models import Event, EventRegistration
+from lms.events.models import ACTIVE_REGISTRATION_STATUSES, Event
 from lms.events.rules import REMINDER_WINDOW
 from lms.notifications.service import event_reminder_sent, notify_event
 
 
-def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int, int, int]:
-    """Returns ``(completed_events, no_shows, bans, reminders)``."""
+def _complete_ended_events(db: Session, now: datetime.datetime, actor: User) -> tuple[list[Event], int, list[int]]:
+    """Complete the published events that are over: registered members become ``no_show``, waitlisted ones are
+    cancelled. Returns the events, the number of no-shows and the ids of the no-show members (first seen first)."""
     ended = [
         e
         for e in db.scalars(
@@ -28,35 +30,31 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
         if e.end_at < now
     ]
     no_shows = 0
-    members: list[int] = []
+    members: dict[int, None] = {}
     for event in ended:
         event.status = "completed"
-        registrations = db.scalars(
-            sa.select(EventRegistration)
-            .where(EventRegistration.event_id == event.id, EventRegistration.status.in_(("registered", "waitlisted")))
-            .order_by(EventRegistration.id)
-        ).all()
-        for reg in registrations:
+        for reg in queries.registrations_with_status(db, event.id, *ACTIVE_REGISTRATION_STATUSES):
             if reg.status == "registered":
                 reg.status = "no_show"
                 no_shows += 1
-                if reg.member_id not in members:
-                    members.append(reg.member_id)
-                record(
+                members.setdefault(reg.member_id)
+                audit(
                     db,
-                    at=now,
-                    event="event_no_show",
-                    actor_user_id=actor.id,
-                    entity_type="event_registration",
-                    entity_id=reg.id,
-                    details={"event_id": event.id, "member_id": reg.member_id},
+                    now,
+                    actor.id,
+                    "event_no_show",
+                    "event_registration",
+                    reg.id,
+                    {"event_id": event.id, "member_id": reg.member_id},
                 )
             else:
                 mark_cancelled(db, now, actor, reg, "event_cancelled")
     db.flush()
+    return ended, no_shows, list(members)
 
-    bans = sum(1 for member_id in members if apply_no_show_ban(db, now, actor, member_id) is not None)
 
+def _send_reminders(db: Session, now: datetime.datetime) -> int:
+    """Remind the registered members of the events starting within the reminder window; returns the count."""
     reminders = 0
     soon = db.scalars(
         sa.select(Event)
@@ -70,12 +68,7 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
     for event in soon:
         if not now < event.start_at <= now + REMINDER_WINDOW:
             continue
-        registrations = db.scalars(
-            sa.select(EventRegistration)
-            .where(EventRegistration.event_id == event.id, EventRegistration.status == "registered")
-            .order_by(EventRegistration.id)
-        ).all()
-        for reg in registrations:
+        for reg in queries.registrations_with_status(db, event.id, "registered"):
             if event_reminder_sent(db, reg.id):
                 continue
             notify_event(
@@ -88,14 +81,21 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int,
                 event_registration_id=reg.id,
             )
             reminders += 1
+    return reminders
 
-    record(
+
+def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int, int, int]:
+    """Returns ``(completed_events, no_shows, bans, reminders)``."""
+    ended, no_shows, members = _complete_ended_events(db, now, actor)
+    bans = sum(1 for member_id in members if apply_no_show_ban(db, now, actor, member_id) is not None)
+    reminders = _send_reminders(db, now)
+    audit(
         db,
-        at=now,
-        event="events_processed",
-        actor_user_id=actor.id,
-        entity_type="event",
-        entity_id=None,
-        details={"completed_events": len(ended), "no_shows": no_shows, "bans": bans, "reminders": reminders},
+        now,
+        actor.id,
+        "events_processed",
+        "event",
+        None,
+        {"completed_events": len(ended), "no_shows": no_shows, "bans": bans, "reminders": reminders},
     )
     return len(ended), no_shows, bans, reminders
