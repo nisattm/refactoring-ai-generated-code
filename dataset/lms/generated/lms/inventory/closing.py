@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime
-from collections.abc import Container
+from collections.abc import Container, Sequence
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -13,7 +13,7 @@ from lms.catalog.models import Book, Copy
 from lms.catalog.release import release_copy
 from lms.core.errors import Forbidden
 from lms.inventory import rules
-from lms.inventory.counts import _emit, expected_ids, invalid_count_status, summary_of
+from lms.inventory.counts import emit_count_event, expected_ids, invalid_count_status, scanned_copy_ids, summary_of
 from lms.inventory.missing import mark_missing, restore_copy
 from lms.inventory.models import InventoryCount, InventoryLine, InventoryScan
 from lms.inventory.schemas import LineOut, SummaryOut
@@ -23,29 +23,27 @@ def close_count(db: Session, now: datetime.datetime, actor: User, count: Invento
     """LIB-INV-14, LIB-INV-15."""
     if count.status != "open":
         raise invalid_count_status(count, "closing")
-    scanned = set(
-        db.scalars(
-            sa.select(InventoryScan.copy_id).where(InventoryScan.count_id == count.id, InventoryScan.copy_id.is_not(None))
-        )
-    )
+    scanned = scanned_copy_ids(db, count.id)
     expected = expected_ids(db, count.id)
     copies = {c.id: c for c in db.scalars(sa.select(Copy).where(Copy.id.in_(expected)))} if expected else {}
     for copy_id in expected:
-        copy = copies[copy_id]
-        if copy_id in scanned:
-            outcome = "found"
-        elif copy.status in rules.SHELF_STATUSES and copy.current_branch_id == count.branch_id:
-            outcome = "missing"
-        else:
-            outcome = "moved"
+        outcome = _line_outcome(copies[copy_id], count, copy_id in scanned)
         db.add(InventoryLine(count_id=count.id, copy_id=copy_id, outcome=outcome))
     count.status = "closed"
     count.closed_at = now
     db.flush()
     summary = summary_of(db, count.id)
     assert summary is not None
-    _emit(db, now, actor, "inventory_count_closed", count, **summary.model_dump())
+    emit_count_event(db, now, actor, "inventory_count_closed", count, **summary.model_dump())
     return summary
+
+
+def _line_outcome(copy: Copy, count: InventoryCount, was_scanned: bool) -> str:
+    if was_scanned:
+        return "found"
+    if rules.is_on_shelf_of(copy.status, copy.current_branch_id, count.branch_id):
+        return "missing"
+    return "moved"
 
 
 def line_list_stmt(count_id: int, outcome: str | None) -> sa.Select[tuple[InventoryLine, str, str, str | None]]:
@@ -91,47 +89,85 @@ def apply_count(
     if count.status != "closed":
         raise invalid_count_status(count, "applying")
 
-    marked = 0
-    missing_lines = db.scalars(
-        sa.select(InventoryLine.copy_id)
-        .where(InventoryLine.count_id == count.id, InventoryLine.outcome == "missing")
-        .order_by(InventoryLine.copy_id)
-    ).all()
-    for copy_id in missing_lines:  # (1)
-        copy = db.get(Copy, copy_id)
-        assert copy is not None
-        if copy.status in rules.SHELF_STATUSES and copy.current_branch_id == count.branch_id:
-            mark_missing(db, now, copy)
-            marked += 1
-
-    found = 0
-    relocated = 0
+    marked = _mark_missing_lines(db, now, count)
     scans = db.scalars(
         sa.select(InventoryScan)
         .where(InventoryScan.count_id == count.id, InventoryScan.result.in_(("found_lost", "wrong_branch")))
         .order_by(InventoryScan.id)
     ).all()
-    for scan in scans:
-        if scan.result == "found_lost" and scan.copy_id is not None:  # (2)
-            copy = db.get(Copy, scan.copy_id)
-            assert copy is not None
-            if copy.status in ("lost", "missing"):
-                restore_copy(db, now, actor.id, holidays, copy, count.branch_id)
-                scan.applied = True
-                found += 1
-    for scan in scans:
-        if scan.result == "wrong_branch" and scan.copy_id is not None:  # (3)
-            copy = db.get(Copy, scan.copy_id)
-            assert copy is not None
-            if copy.status == "available" and copy.current_branch_id != count.branch_id:
-                copy.current_branch_id = count.branch_id
-                db.flush()
-                release_copy(db, copy, now, holidays, actor.id)
-                scan.applied = True
-                relocated += 1
+    found = _restore_found_lost(db, now, actor, holidays, count, scans)
+    relocated = _relocate_wrong_branch(db, now, actor, holidays, count, scans)
 
     count.status = "applied"
     count.applied_at = now
     db.flush()
-    _emit(db, now, actor, "inventory_count_applied", count, missing_marked=marked, found=found, relocated=relocated)
+    emit_count_event(db, now, actor, "inventory_count_applied", count, missing_marked=marked, found=found, relocated=relocated)
     return marked, found, relocated
+
+
+def _scanned_copy(db: Session, scan: InventoryScan) -> Copy:
+    assert scan.copy_id is not None
+    copy = db.get(Copy, scan.copy_id)
+    assert copy is not None
+    return copy
+
+
+def _mark_missing_lines(db: Session, now: datetime.datetime, count: InventoryCount) -> int:
+    """LIB-INV-18 step 1: copies of ``missing`` lines that are still on the shelf become missing."""
+    copy_ids = db.scalars(
+        sa.select(InventoryLine.copy_id)
+        .where(InventoryLine.count_id == count.id, InventoryLine.outcome == "missing")
+        .order_by(InventoryLine.copy_id)
+    ).all()
+    marked = 0
+    for copy_id in copy_ids:
+        copy = db.get(Copy, copy_id)
+        assert copy is not None
+        if rules.is_on_shelf_of(copy.status, copy.current_branch_id, count.branch_id):
+            mark_missing(db, now, copy)
+            marked += 1
+    return marked
+
+
+def _restore_found_lost(
+    db: Session,
+    now: datetime.datetime,
+    actor: User,
+    holidays: Container[datetime.date],
+    count: InventoryCount,
+    scans: Sequence[InventoryScan],
+) -> int:
+    """LIB-INV-18 step 2: lost or missing copies that were scanned are back at the branch."""
+    found = 0
+    for scan in scans:
+        if scan.result != "found_lost" or scan.copy_id is None:
+            continue
+        copy = _scanned_copy(db, scan)
+        if copy.status in rules.LOST_STATUSES:
+            restore_copy(db, now, actor.id, holidays, copy, count.branch_id)
+            scan.applied = True
+            found += 1
+    return found
+
+
+def _relocate_wrong_branch(
+    db: Session,
+    now: datetime.datetime,
+    actor: User,
+    holidays: Container[datetime.date],
+    count: InventoryCount,
+    scans: Sequence[InventoryScan],
+) -> int:
+    """LIB-INV-18 step 3: available copies scanned at another branch move to the branch of the count."""
+    relocated = 0
+    for scan in scans:
+        if scan.result != "wrong_branch" or scan.copy_id is None:
+            continue
+        copy = _scanned_copy(db, scan)
+        if copy.status == "available" and copy.current_branch_id != count.branch_id:
+            copy.current_branch_id = count.branch_id
+            db.flush()
+            release_copy(db, copy, now, holidays, actor.id)
+            scan.applied = True
+            relocated += 1
+    return relocated

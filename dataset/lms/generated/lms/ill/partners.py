@@ -10,17 +10,23 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import changes, record
 from lms.auth.models import User
-from lms.core.errors import Conflict, NotFound, reference_not_found
+from lms.core.errors import Conflict, reference_not_found
 from lms.core.money import format_amount
 from lms.core.text import normalize
+from lms.ill.common import ill_not_found
 from lms.ill.models import IllOutgoing, IllPartner, IllRequest
 from lms.ill.schemas import PartnerOut, partner_out
+
+_FEE_FIELDS = ("request_fee", "daily_late_fee")
+# Statuses in which a request counts as open for a partner (LIB-ILL-04).
+_OPEN_INCOMING = ("sent", "received", "on_loan")
+_OPEN_OUTGOING = ("requested", "shipped")
 
 
 def get_partner_or_404(db: Session, partner_id: int) -> IllPartner:
     partner = db.get(IllPartner, partner_id)
     if partner is None:
-        raise NotFound(f"Partner {partner_id} does not exist", details={"resource": "ill_partner", "id": partner_id})
+        raise ill_not_found("ill_partner", "Partner", partner_id)
     return partner
 
 
@@ -41,7 +47,14 @@ def require_active(partner: IllPartner) -> None:
 
 
 def _shown(fields: dict[str, Any]) -> dict[str, Any]:
-    return {k: (format_amount(v) if k in ("request_fee", "daily_late_fee") else v) for k, v in fields.items()}
+    return {k: (format_amount(v) if k in _FEE_FIELDS else v) for k, v in fields.items()}
+
+
+def _shown_change(name: str, change: dict[str, Any]) -> dict[str, Any]:
+    """An ``{"old": ..., "new": ...}`` entry of the audit details, with amounts formatted."""
+    if name not in _FEE_FIELDS:
+        return change
+    return {side: format_amount(value) for side, value in change.items()}
 
 
 def create_partner(
@@ -99,7 +112,6 @@ def update_partner(
     for name, value in fields.items():
         setattr(partner, name, value)
     if diff:
-        shown = {k: {f: (format_amount(v) if k in ("request_fee", "daily_late_fee") else v) for f, v in d.items()} for k, d in diff.items()}
         record(
             db,
             at=now,
@@ -107,24 +119,28 @@ def update_partner(
             actor_user_id=actor.id,
             entity_type="ill_partner",
             entity_id=partner.id,
-            details=shown,
+            details={name: _shown_change(name, change) for name, change in diff.items()},
         )
     return partner
 
 
+def open_outgoing_count(db: Session, partner_id: int) -> int:
+    stmt = sa.select(sa.func.count()).select_from(IllOutgoing).where(
+        IllOutgoing.partner_id == partner_id, IllOutgoing.status.in_(_OPEN_OUTGOING)
+    )
+    return db.scalar(stmt) or 0
+
+
+def open_incoming_count(db: Session, partner_id: int) -> int:
+    stmt = sa.select(sa.func.count()).select_from(IllRequest).where(
+        IllRequest.partner_id == partner_id, IllRequest.status.in_(_OPEN_INCOMING)
+    )
+    return db.scalar(stmt) or 0
+
+
 def counts(db: Session, partner_id: int) -> tuple[int, int]:
     """``open_incoming`` and ``open_outgoing`` (LIB-ILL-04)."""
-    incoming = db.scalar(
-        sa.select(sa.func.count()).select_from(IllRequest).where(
-            IllRequest.partner_id == partner_id, IllRequest.status.in_(("sent", "received", "on_loan"))
-        )
-    )
-    outgoing = db.scalar(
-        sa.select(sa.func.count()).select_from(IllOutgoing).where(
-            IllOutgoing.partner_id == partner_id, IllOutgoing.status.in_(("requested", "shipped"))
-        )
-    )
-    return incoming or 0, outgoing or 0
+    return open_incoming_count(db, partner_id), open_outgoing_count(db, partner_id)
 
 
 def to_out(db: Session, partner: IllPartner) -> PartnerOut:
