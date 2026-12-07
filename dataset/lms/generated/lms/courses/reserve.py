@@ -8,36 +8,26 @@ from collections.abc import Container
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import record
 from lms.auth.models import User
 from lms.catalog.models import Copy
 from lms.catalog.status import invalid_status
-from lms.core.errors import Conflict, NotFound, reference_not_found
+from lms.core.errors import reference_not_found
 from lms.courses import placement
-from lms.courses.models import Course, ReadingListItem, ReserveLoan
+from lms.courses.common import audit, error, get_or_404, require_course_not_closed, require_item_not_removed
+from lms.courses.models import ITEM_REMOVED, ITEM_REQUESTED, Course, ReadingListItem, ReserveLoan
+from lms.courses.queries import count_reserved, open_loan_ids
 from lms.courses.schemas import PlacedCopyOut
 from lms.reservations.service import release_copy
 
 
-def _error(code: str, message: str, **details: object) -> Conflict:
-    return Conflict(message, code=code, details=details)
-
-
 def get_item_or_404(db: Session, item_id: int) -> ReadingListItem:
-    item = db.get(ReadingListItem, item_id)
-    if item is None:
-        raise NotFound(f"Reading list item {item_id} does not exist", details={"resource": "reading_list_item", "id": item_id})
-    return item
-
-
-def has_open_loan(db: Session, copy_id: int) -> ReserveLoan | None:
-    return db.scalar(sa.select(ReserveLoan).where(ReserveLoan.copy_id == copy_id, ReserveLoan.status == "open"))
+    return get_or_404(db, ReadingListItem, item_id, "Reading list item", "reading_list_item")
 
 
 def refresh_item_status(db: Session, item: ReadingListItem) -> None:
     """The item is ``requested`` while no copy is on reserve for it (29.1)."""
-    if item.status != "removed" and placement.count_reserved(db, item.id) == 0:
-        item.status = "requested"
+    if item.status != ITEM_REMOVED and count_reserved(db, item.id) == 0:
+        item.status = ITEM_REQUESTED
 
 
 def take_off_reserve(
@@ -55,14 +45,14 @@ def take_off_reserve(
     item = db.get(ReadingListItem, item_id) if item_id is not None else None
     if item is not None:
         refresh_item_status(db, item)
-    record(
+    audit(
         db,
-        at=now,
-        event="reserve_copy_removed",
-        actor_user_id=actor_user_id,
-        entity_type="copy",
-        entity_id=copy.id,
-        details={"item_id": item_id, "course_id": course_id},
+        now,
+        actor_user_id,
+        "reserve_copy_removed",
+        "copy",
+        copy.id,
+        {"item_id": item_id, "course_id": course_id},
     )
     release_copy(db, copy, now, holidays, actor_user_id, course_reserves=False)
 
@@ -74,9 +64,7 @@ def take_all_off_reserve(
     holidays: Container[datetime.date],
     *conditions: sa.ColumnElement[bool],
 ) -> int:
-    copies = db.scalars(
-        sa.select(Copy).where(Copy.status == "on_reserve", *conditions).order_by(Copy.id)
-    ).all()
+    copies = db.scalars(sa.select(Copy).where(Copy.status == "on_reserve", *conditions).order_by(Copy.id)).all()
     for copy in copies:
         take_off_reserve(db, now, actor_user_id, holidays, copy)
     return len(copies)
@@ -88,9 +76,9 @@ def unreserve(
     """LIB-CRS-21."""
     if copy.status != "on_reserve":
         raise invalid_status(copy, "taking off reserve")
-    loan_ids = placement.open_loan_ids(db, ReserveLoan.copy_id == copy.id)
+    loan_ids = open_loan_ids(db, ReserveLoan.copy_id == copy.id)
     if loan_ids:
-        raise _error("RESERVE_COPY_ON_LOAN", "The copy is on a reserve loan", loan_ids=loan_ids)
+        raise error("RESERVE_COPY_ON_LOAN", "The copy is on a reserve loan", loan_ids=loan_ids)
     take_off_reserve(db, now, actor.id, holidays, copy)
     return copy
 
@@ -104,17 +92,19 @@ def place_by_hand(
         raise reference_not_found("copy_id", copy_id)
     course = db.get(Course, item.course_id)
     assert course is not None
-    if course.status == "closed":
-        raise _error("INVALID_COURSE_STATUS", "The course is closed", status=course.status)
-    if item.status == "removed":
-        raise _error("ITEM_REMOVED", "The reading list item was removed", id=item.id)
+    require_course_not_closed(course)
+    require_item_not_removed(item)
     if copy.book_id != item.book_id:
-        raise _error("WRONG_BOOK", "The copy is of another book", book_id=item.book_id)
+        raise error("WRONG_BOOK", "The copy is of another book", book_id=item.book_id)
     if copy.status != "available":
-        raise _error("INVALID_COPY_STATUS", f"Copy {copy.id} has status {copy.status}", id=copy.id, status=copy.status)
+        raise error("INVALID_COPY_STATUS", f"Copy {copy.id} has status {copy.status}", id=copy.id, status=copy.status)
     if copy.current_branch_id != course.branch_id:
-        raise _error("COPY_AT_OTHER_BRANCH", "The copy is not at the branch of the course", branch_id=course.branch_id)
-    if placement.count_reserved(db, item.id) >= item.copies_wanted:
-        raise _error("RESERVE_COPIES_COMPLETE", "The item has all the copies it wants", copies_wanted=item.copies_wanted)
+        raise error(
+            "COPY_AT_OTHER_BRANCH", "The copy is not at the branch of the course", branch_id=course.branch_id
+        )
+    if count_reserved(db, item.id) >= item.copies_wanted:
+        raise error(
+            "RESERVE_COPIES_COMPLETE", "The item has all the copies it wants", copies_wanted=item.copies_wanted
+        )
     placement.place_copy(db, now, actor.id, copy, item, course)
     return PlacedCopyOut(copy_id=copy.id, barcode=copy.barcode, item_id=item.id, course_id=course.id, on_loan=False)

@@ -7,24 +7,19 @@ import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import record
 from lms.auth.models import User
 from lms.branches.models import Branch
-from lms.core.errors import Conflict, NotFound, reference_not_found
+from lms.core.errors import Conflict, reference_not_found
 from lms.core.timeutil import format_datetime
 from lms.preservation import jobs
-from lms.preservation.models import RepairJob, Shipment
+from lms.preservation.common import audit, get_or_404, supplier_inactive
+from lms.preservation.models import APPROVED, SENT, RepairJob, Shipment
 from lms.preservation.schemas import ShipmentOut
 from lms.purchasing.models import Supplier
 
 
 def get_shipment_or_404(db: Session, shipment_id: int) -> Shipment:
-    shipment = db.get(Shipment, shipment_id)
-    if shipment is None:
-        raise NotFound(
-            f"Shipment {shipment_id} does not exist", details={"resource": "repair_shipment", "id": shipment_id}
-        )
-    return shipment
+    return get_or_404(db, Shipment, shipment_id, "Shipment", "repair_shipment")
 
 
 def shipment_out(db: Session, shipment: Shipment) -> ShipmentOut:
@@ -37,9 +32,45 @@ def shipment_out(db: Session, shipment: Shipment) -> ShipmentOut:
         supplier_id=shipment.supplier_id,
         branch_id=shipment.branch_id,
         job_ids=[job_id for job_id, _ in rows],
-        open_jobs=sum(1 for _, status in rows if status == "sent"),
+        open_jobs=sum(1 for _, status in rows if status == SENT),
         sent_at=format_datetime(shipment.sent_at),
     )
+
+
+def _load_jobs(db: Session, job_ids: list[int]) -> list[RepairJob]:
+    found: list[RepairJob] = []
+    for job_id in job_ids:
+        job = db.get(RepairJob, job_id)
+        if job is None:
+            raise reference_not_found("job_ids", job_id)
+        found.append(job)
+    return found
+
+
+def _fits_shipment(job: RepairJob, supplier_id: int, branch_id: int) -> bool:
+    """Whether the job is an approved job of the supplier and the branch of the shipment."""
+    return (
+        job.status == APPROVED
+        and job.provider == "supplier"
+        and job.supplier_id == supplier_id
+        and job.branch_id == branch_id
+    )
+
+
+def _check_shippable(found: list[RepairJob], supplier_id: int) -> None:
+    branch_id = found[0].branch_id
+    for job in found:
+        if not _fits_shipment(job, supplier_id, branch_id):
+            raise Conflict(
+                f"Repair job {job.id} cannot be sent in this shipment",
+                code="SHIPMENT_MISMATCH",
+                details={"job_id": job.id},
+            )
+
+
+def _next_code(db: Session, branch: Branch) -> str:
+    count = db.scalar(sa.select(sa.func.count()).select_from(Shipment).where(Shipment.branch_id == branch.id)) or 0
+    return f"SH-{branch.code}-{count + 1}"
 
 
 def create_shipment(
@@ -49,50 +80,27 @@ def create_shipment(
     supplier = db.get(Supplier, supplier_id)
     if supplier is None:
         raise reference_not_found("supplier_id", supplier_id)
-    found: list[RepairJob] = []
-    for job_id in job_ids:
-        job = db.get(RepairJob, job_id)
-        if job is None:
-            raise reference_not_found("job_ids", job_id)
-        found.append(job)
+    found = _load_jobs(db, job_ids)
     if not supplier.is_active:
-        raise Conflict(
-            f"Supplier {supplier.id} is inactive",
-            code="SUPPLIER_INACTIVE",
-            details={"field": "supplier_id", "id": supplier.id},
-        )
+        raise supplier_inactive(supplier)
+    _check_shippable(found, supplier_id)
     branch_id = found[0].branch_id
-    for job in found:
-        if (
-            job.status != "approved"
-            or job.provider != "supplier"
-            or job.supplier_id != supplier_id
-            or job.branch_id != branch_id
-        ):
-            raise Conflict(
-                f"Repair job {job.id} cannot be sent in this shipment",
-                code="SHIPMENT_MISMATCH",
-                details={"job_id": job.id},
-            )
     branch = db.get(Branch, branch_id)
     assert branch is not None
-    count = db.scalar(sa.select(sa.func.count()).select_from(Shipment).where(Shipment.branch_id == branch_id)) or 0
-    shipment = Shipment(
-        code=f"SH-{branch.code}-{count + 1}", supplier_id=supplier_id, branch_id=branch_id, sent_at=now
-    )
+    shipment = Shipment(code=_next_code(db, branch), supplier_id=supplier_id, branch_id=branch_id, sent_at=now)
     db.add(shipment)
     db.flush()
     for job in found:
         jobs.start_repair(db, now, job, shipment.id)
     db.flush()
-    record(
+    audit(
         db,
-        at=now,
-        event="repair_shipment_sent",
-        actor_user_id=actor.id,
-        entity_type="repair_shipment",
-        entity_id=shipment.id,
-        details={
+        now,
+        actor.id,
+        "repair_shipment_sent",
+        "repair_shipment",
+        shipment.id,
+        {
             "code": shipment.code,
             "supplier_id": supplier_id,
             "branch_id": branch_id,
@@ -104,9 +112,9 @@ def create_shipment(
 
 def shipment_list_stmt(supplier_id: int | None, branch_id: int | None) -> sa.Select[tuple[Shipment]]:
     """LIB-PRE-20."""
-    stmt = sa.select(Shipment).order_by(Shipment.id.desc())
+    conditions: list[sa.ColumnElement[bool]] = []
     if supplier_id is not None:
-        stmt = stmt.where(Shipment.supplier_id == supplier_id)
+        conditions.append(Shipment.supplier_id == supplier_id)
     if branch_id is not None:
-        stmt = stmt.where(Shipment.branch_id == branch_id)
-    return stmt
+        conditions.append(Shipment.branch_id == branch_id)
+    return sa.select(Shipment).where(*conditions).order_by(Shipment.id.desc())

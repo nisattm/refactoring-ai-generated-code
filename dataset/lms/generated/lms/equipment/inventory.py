@@ -52,30 +52,43 @@ def type_or_reference_404(db: Session, field: str, type_id: int) -> EquipmentTyp
 # --- types ---------------------------------------------------------------------------------
 
 
+def _count_items(db: Session, type_id: int, *conditions: sa.ColumnElement[bool]) -> int:
+    stmt = sa.select(sa.func.count()).select_from(EquipmentItem).where(EquipmentItem.type_id == type_id, *conditions)
+    return db.scalar(stmt) or 0
+
+
 def item_counts(db: Session, type_id: int) -> tuple[int, int]:
     """``items_total`` (not retired) and ``items_available`` over all branches (LIB-EQ-06)."""
-    total = db.scalar(
-        sa.select(sa.func.count()).select_from(EquipmentItem).where(
-            EquipmentItem.type_id == type_id, EquipmentItem.status != "retired"
-        )
-    )
-    available = db.scalar(
-        sa.select(sa.func.count()).select_from(EquipmentItem).where(
-            EquipmentItem.type_id == type_id, EquipmentItem.status == "available"
-        )
-    )
-    return total or 0, available or 0
+    total = _count_items(db, type_id, EquipmentItem.status != "retired")
+    available = _count_items(db, type_id, EquipmentItem.status == "available")
+    return total, available
 
 
-def _type_snapshot(t: EquipmentType) -> dict[str, Any]:
+def _type_values(t: EquipmentType) -> dict[str, Any]:
     return {
         "name": t.name,
         "period": t.period,
-        "hourly_late_fee": format_amount(t.hourly_late_fee),
+        "hourly_late_fee": t.hourly_late_fee,
         "requires_training": t.requires_training,
         "max_open_per_member": t.max_open_per_member,
         "is_active": t.is_active,
     }
+
+
+def _type_snapshot(t: EquipmentType) -> dict[str, Any]:
+    snapshot = _type_values(t)
+    snapshot["hourly_late_fee"] = format_amount(snapshot["hourly_late_fee"])
+    return snapshot
+
+
+def booked_reservations(db: Session, *conditions: sa.ColumnElement[bool]) -> list[EquipmentReservation]:
+    """The ``booked`` reservations that match ``conditions``, ordered by ``starts_at`` and ``id``."""
+    stmt = (
+        sa.select(EquipmentReservation)
+        .where(EquipmentReservation.status == "booked", *conditions)
+        .order_by(EquipmentReservation.starts_at, EquipmentReservation.id)
+    )
+    return list(db.scalars(stmt))
 
 
 def create_type(
@@ -121,11 +134,19 @@ def create_type(
     return equipment_type
 
 
+def _cancel_reservations_of_type(
+    db: Session, now: datetime.datetime, actor: User, equipment_type: EquipmentType
+) -> None:
+    """LIB-EQ-05: the booked reservations of a deactivated type are cancelled."""
+    for reservation in booked_reservations(db, EquipmentReservation.type_id == equipment_type.id):
+        cancel_reservation(db, now, actor.id, reservation, "type_inactive", equipment_type)
+
+
 def update_type(
     db: Session, now: datetime.datetime, actor: User, equipment_type: EquipmentType, fields: dict[str, Any]
 ) -> EquipmentType:
     """LIB-EQ-04, LIB-EQ-05. ``fields`` holds only the fields present in the request."""
-    new = {name: fields.get(name, value) for name, value in _type_snapshot_raw(equipment_type).items()}
+    new = {name: fields.get(name, value) for name, value in _type_values(equipment_type).items()}
     problems = type_range_problems(
         equipment_type.period_unit, new["period"], new["hourly_late_fee"], new["max_open_per_member"]
     )
@@ -148,25 +169,8 @@ def update_type(
             details=diff,
         )
     if deactivating:
-        stmt = (
-            sa.select(EquipmentReservation)
-            .where(EquipmentReservation.type_id == equipment_type.id, EquipmentReservation.status == "booked")
-            .order_by(EquipmentReservation.starts_at, EquipmentReservation.id)
-        )
-        for reservation in list(db.scalars(stmt)):
-            cancel_reservation(db, now, actor.id, reservation, "type_inactive", equipment_type)
+        _cancel_reservations_of_type(db, now, actor, equipment_type)
     return equipment_type
-
-
-def _type_snapshot_raw(t: EquipmentType) -> dict[str, Any]:
-    return {
-        "name": t.name,
-        "period": t.period,
-        "hourly_late_fee": t.hourly_late_fee,
-        "requires_training": t.requires_training,
-        "max_open_per_member": t.max_open_per_member,
-        "is_active": t.is_active,
-    }
 
 
 def cancel_reservation(
@@ -263,25 +267,34 @@ def _item_error(code: str, message: str, item: EquipmentItem) -> Conflict:
     return Conflict(message, code=code, details={"id": item.id, "status": item.status})
 
 
-def update_item(db: Session, now: datetime.datetime, actor: User, item: EquipmentItem, fields: dict[str, Any]) -> EquipmentItem:
+_ITEM_UPDATE_FIELDS = ("serial_no", "value", "branch_id")
+
+
+def _item_snapshot(item: EquipmentItem) -> dict[str, Any]:
+    snapshot = {name: getattr(item, name) for name in _ITEM_UPDATE_FIELDS}
+    snapshot["value"] = format_amount(snapshot["value"])
+    return snapshot
+
+
+def update_item(
+    db: Session, now: datetime.datetime, actor: User, item: EquipmentItem, fields: dict[str, Any]
+) -> EquipmentItem:
     """LIB-EQ-08."""
     moving = "branch_id" in fields and fields["branch_id"] != item.branch_id
     if "branch_id" in fields:
         require_active_branch(db, "branch_id", fields["branch_id"])
     if moving:
         if item.status != "available":
-            raise _item_error("INVALID_ITEM_STATUS", "The branch of an item can only change while it is available", item)
+            raise _item_error(
+                "INVALID_ITEM_STATUS", "The branch of an item can only change while it is available", item
+            )
         if not capacity.survives_removal_of_item(db, item, now):
             raise _item_error("ITEM_NEEDED_FOR_RESERVATION", "A reservation needs this item at its branch", item)
-    names = ("serial_no", "value", "branch_id")
-    old = {n: getattr(item, n) for n in names}
-    for name in names:
+    old = _item_snapshot(item)
+    for name in _ITEM_UPDATE_FIELDS:
         if name in fields:
             setattr(item, name, fields[name])
-    diff = changes(
-        {n: format_amount(v) if n == "value" else v for n, v in old.items()},
-        {n: format_amount(getattr(item, n)) if n == "value" else getattr(item, n) for n in names},
-    )
+    diff = changes(old, _item_snapshot(item))
     if diff:
         record(
             db,
@@ -295,23 +308,30 @@ def update_item(db: Session, now: datetime.datetime, actor: User, item: Equipmen
     return item
 
 
+def _change_status(
+    db: Session, now: datetime.datetime, actor: User, item: EquipmentItem, new_status: str, event: str
+) -> None:
+    """Set the status of the item and record the change under ``event``."""
+    old = item.status
+    item.status = new_status
+    record(
+        db,
+        at=now,
+        event=event,
+        actor_user_id=actor.id,
+        entity_type="equipment_item",
+        entity_id=item.id,
+        details={"status": {"old": old, "new": new_status}},
+    )
+
+
 def retire_item(db: Session, now: datetime.datetime, actor: User, item: EquipmentItem) -> EquipmentItem:
     """LIB-EQ-10."""
     if item.status not in ("available", "in_repair"):
         raise _item_error("INVALID_ITEM_STATUS", "Only an available or in_repair item can be retired", item)
     if not capacity.survives_removal_of_item(db, item, now):
         raise _item_error("ITEM_NEEDED_FOR_RESERVATION", "A reservation needs this item", item)
-    old = item.status
-    item.status = "retired"
-    record(
-        db,
-        at=now,
-        event="equipment_item_retired",
-        actor_user_id=actor.id,
-        entity_type="equipment_item",
-        entity_id=item.id,
-        details={"status": {"old": old, "new": "retired"}},
-    )
+    _change_status(db, now, actor, item, "retired", "equipment_item_retired")
     return item
 
 
@@ -319,16 +339,7 @@ def repair_done(db: Session, now: datetime.datetime, actor: User, item: Equipmen
     """LIB-EQ-10."""
     if item.status != "in_repair":
         raise _item_error("INVALID_ITEM_STATUS", "Only an in_repair item can come back from repair", item)
-    item.status = "available"
-    record(
-        db,
-        at=now,
-        event="equipment_item_repaired",
-        actor_user_id=actor.id,
-        entity_type="equipment_item",
-        entity_id=item.id,
-        details={"status": {"old": "in_repair", "new": "available"}},
-    )
+    _change_status(db, now, actor, item, "available", "equipment_item_repaired")
     return item
 
 
@@ -337,12 +348,10 @@ def item_list_stmt(
 ) -> sa.Select[tuple[EquipmentItem]]:
     """LIB-EQ-09."""
     stmt = sa.select(EquipmentItem).order_by(EquipmentItem.asset_tag, EquipmentItem.id)
-    if type_id is not None:
-        stmt = stmt.where(EquipmentItem.type_id == type_id)
-    if branch_id is not None:
-        stmt = stmt.where(EquipmentItem.branch_id == branch_id)
-    if status is not None:
-        stmt = stmt.where(EquipmentItem.status == status)
+    filters = [(EquipmentItem.type_id, type_id), (EquipmentItem.branch_id, branch_id), (EquipmentItem.status, status)]
+    for column, value in filters:
+        if value is not None:
+            stmt = stmt.where(column == value)
     if q is not None and q.strip():
         needle = normalize(q.strip())
         stmt = stmt.where(
@@ -382,7 +391,9 @@ def record_training(
         raise ValidationFailed.single("completed_on", "completed_on must not be after today")
     equipment_type = type_or_reference_404(db, "type_id", type_id)
     if not equipment_type.requires_training:
-        raise Conflict("The equipment type does not require training", code="TRAINING_NOT_REQUIRED", details={"type_id": type_id})
+        raise Conflict(
+            "The equipment type does not require training", code="TRAINING_NOT_REQUIRED", details={"type_id": type_id}
+        )
     training = EquipmentTraining(
         member_id=member.id,
         type_id=type_id,
