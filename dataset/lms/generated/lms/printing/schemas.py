@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
@@ -11,7 +12,7 @@ from lms.core.money import ZERO, format_amount
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime
 from lms.printing.models import Printer, PrintJob, PrintPack
-from lms.printing.rules import MAX_PAPER
+from lms.printing.rules import MAX_COPIES, MAX_JOB_PAGES, MAX_PAPER
 
 PrinterStatus = Literal["active", "out_of_service", "retired"]
 JobStatus = Literal["queued", "printed", "cancelled", "expired", "failed"]
@@ -59,8 +60,8 @@ class PrintJobIn(RequestModel):
     member_id: StrictInt | None = None
     printer_id: StrictInt
     title: Annotated[str, Field(min_length=1, max_length=100)]
-    pages: Annotated[StrictInt, Field(ge=1, le=500)]
-    copies: Annotated[StrictInt, Field(ge=1, le=20)] = 1
+    pages: Annotated[StrictInt, Field(ge=1, le=MAX_JOB_PAGES)]
+    copies: Annotated[StrictInt, Field(ge=1, le=MAX_COPIES)] = 1
     color: StrictBool = False
     duplex: StrictBool = False
 
@@ -131,6 +132,10 @@ class PrintJobOut(BaseModel):
     failed_reason: str | None
 
 
+def _dt(value: datetime.datetime | None) -> str | None:
+    return None if value is None else format_datetime(value)
+
+
 def job_out(job: PrintJob, printer: Printer, amount: Decimal = ZERO) -> PrintJobOut:
     return PrintJobOut(
         id=job.id,
@@ -144,7 +149,7 @@ def job_out(job: PrintJob, printer: Printer, amount: Decimal = ZERO) -> PrintJob
         duplex=job.duplex,
         status=job.status,
         submitted_at=format_datetime(job.submitted_at),
-        released_at=format_datetime(job.released_at) if job.released_at is not None else None,
+        released_at=_dt(job.released_at),
         sheets=job.sheets,
         free_pages=job.free_pages,
         pack_pages=job.pack_pages,

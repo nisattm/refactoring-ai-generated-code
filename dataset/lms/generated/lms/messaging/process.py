@@ -7,10 +7,10 @@ import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import record
 from lms.auth.models import User
 from lms.messaging.announcements import release_due
-from lms.messaging.models import Message, Thread
+from lms.messaging.common import audit
+from lms.messaging.models import ANSWERED, CLOSE_INACTIVE, Message, Thread
 from lms.messaging.rules import INACTIVE_DAYS
 from lms.messaging.schemas import ProcessOut
 from lms.messaging.usage import close_thread
@@ -19,12 +19,21 @@ from lms.messaging.usage import close_thread
 def close_inactive(db: Session, now: datetime.datetime, actor: User) -> int:
     """LIB-MSG-28: ``answered`` threads whose last message is more than 14 days old."""
     limit = datetime.timedelta(days=INACTIVE_DAYS)
-    answered = db.scalars(sa.select(Thread).where(Thread.status == "answered").order_by(Thread.id)).all()
+    last_message = (
+        sa.select(Message.thread_id, sa.func.max(Message.created_at).label("last_at"))
+        .group_by(Message.thread_id)
+        .subquery()
+    )
+    answered = db.execute(
+        sa.select(Thread, last_message.c.last_at)
+        .join(last_message, last_message.c.thread_id == Thread.id)
+        .where(Thread.status == ANSWERED)
+        .order_by(Thread.id)
+    ).all()
     closed = 0
-    for thread in answered:
-        last = db.scalar(sa.select(sa.func.max(Message.created_at)).where(Message.thread_id == thread.id))
-        if last is not None and now - last > limit:
-            close_thread(db, now, actor.id, thread, "inactive")
+    for thread, last_at in answered:
+        if last_at is not None and now - last_at > limit:
+            close_thread(db, now, actor.id, thread, CLOSE_INACTIVE)
             closed += 1
     return closed
 
@@ -33,13 +42,5 @@ def process(db: Session, now: datetime.datetime, actor: User) -> ProcessOut:
     released = release_due(db, now)
     closed = close_inactive(db, now, actor)
     result = ProcessOut(announcements_released=released, threads_closed=closed)
-    record(
-        db,
-        at=now,
-        event="messaging_processed",
-        actor_user_id=actor.id,
-        entity_type="messaging",
-        entity_id=None,
-        details=result.model_dump(),
-    )
+    audit(db, now, actor.id, "messaging_processed", "messaging", None, result.model_dump())
     return result

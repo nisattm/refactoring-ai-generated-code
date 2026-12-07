@@ -2,20 +2,20 @@
 
 from __future__ import annotations
 
+import datetime
+
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.programs.models import LEVELS, Participation
+from lms.programs.models import COUNTED_STATUSES, LEVELS, Participation
+from lms.programs.rules import LEVEL_MULTIPLIERS
 
 
 def level_for(books: int, goal_books: int) -> str:
     """34.2: the level by the number of books."""
-    if books >= 3 * goal_books:
-        return "gold"
-    if books >= 2 * goal_books:
-        return "silver"
-    if books >= goal_books:
-        return "bronze"
+    for level, multiplier in LEVEL_MULTIPLIERS:
+        if books >= multiplier * goal_books:
+            return level
     return "none"
 
 
@@ -23,7 +23,7 @@ def level_index(level: str) -> int:
     return LEVELS.index(level)
 
 
-def _key(p: Participation) -> tuple:
+def _key(p: Participation) -> tuple[int, bool, datetime.datetime, datetime.datetime, int]:
     """LIB-RDP-26: points descending, completed first (earliest completion), then ``joined_at``, then ``id``."""
     return (
         -p.points,
@@ -37,7 +37,7 @@ def _key(p: Participation) -> tuple:
 def counted(db: Session, program_id: int) -> list[Participation]:
     """The ``active`` and ``completed`` participations of a program."""
     stmt = sa.select(Participation).where(
-        Participation.program_id == program_id, Participation.status.in_(("active", "completed"))
+        Participation.program_id == program_id, Participation.status.in_(COUNTED_STATUSES)
     )
     return list(db.scalars(stmt))
 
