@@ -6,6 +6,8 @@ import datetime
 from decimal import Decimal
 from typing import Literal
 
+from lms.core.clock import LOCAL_TZ
+
 OFFER_LIMIT = 3
 EXPECTED_DAYS = 14
 KEEP_DAYS = 180
@@ -13,6 +15,7 @@ TOO_OLD_YEARS = 30
 DUPLICATE_COPIES = 3
 MAX_ITEMS = 30
 MAX_TOTAL_QUANTITY = 100
+MIN_PUBLICATION_YEAR = 1450
 
 Level = Literal["none", "bronze", "silver", "gold"]
 LEVEL_RANK = {"none": 0, "bronze": 1, "silver": 2, "gold": 3}
@@ -31,6 +34,11 @@ def level_of(value: Decimal) -> Level:
     if value >= BRONZE:
         return "bronze"
     return "none"
+
+
+def day_start(day: datetime.date) -> datetime.datetime:
+    """Midnight at the start of ``day`` in local time."""
+    return datetime.datetime.combine(day, datetime.time.min, LOCAL_TZ)
 
 
 def keep_until(acquired_on: datetime.date) -> datetime.date:
