@@ -54,28 +54,31 @@ def type_or_reference_404(db: Session, field: str, type_id: int) -> EquipmentTyp
 
 def item_counts(db: Session, type_id: int) -> tuple[int, int]:
     """``items_total`` (not retired) and ``items_available`` over all branches (LIB-EQ-06)."""
-    total = db.scalar(
-        sa.select(sa.func.count()).select_from(EquipmentItem).where(
-            EquipmentItem.type_id == type_id, EquipmentItem.status != "retired"
-        )
-    )
-    available = db.scalar(
-        sa.select(sa.func.count()).select_from(EquipmentItem).where(
-            EquipmentItem.type_id == type_id, EquipmentItem.status == "available"
-        )
-    )
-    return total or 0, available or 0
+
+    def count(*conditions: Any) -> int:
+        stmt = sa.select(sa.func.count()).select_from(EquipmentItem).where(EquipmentItem.type_id == type_id, *conditions)
+        return db.scalar(stmt) or 0
+
+    return count(EquipmentItem.status != "retired"), count(EquipmentItem.status == "available")
 
 
-def _type_snapshot(t: EquipmentType) -> dict[str, Any]:
+def _type_snapshot_raw(t: EquipmentType) -> dict[str, Any]:
+    """The editable fields of a type (LIB-EQ-04) with their stored values."""
     return {
         "name": t.name,
         "period": t.period,
-        "hourly_late_fee": format_amount(t.hourly_late_fee),
+        "hourly_late_fee": t.hourly_late_fee,
         "requires_training": t.requires_training,
         "max_open_per_member": t.max_open_per_member,
         "is_active": t.is_active,
     }
+
+
+def _type_snapshot(t: EquipmentType) -> dict[str, Any]:
+    """``_type_snapshot_raw`` with the fee formatted for the audit log."""
+    snapshot = _type_snapshot_raw(t)
+    snapshot["hourly_late_fee"] = format_amount(t.hourly_late_fee)
+    return snapshot
 
 
 def create_type(
@@ -156,17 +159,6 @@ def update_type(
         for reservation in list(db.scalars(stmt)):
             cancel_reservation(db, now, actor.id, reservation, "type_inactive", equipment_type)
     return equipment_type
-
-
-def _type_snapshot_raw(t: EquipmentType) -> dict[str, Any]:
-    return {
-        "name": t.name,
-        "period": t.period,
-        "hourly_late_fee": t.hourly_late_fee,
-        "requires_training": t.requires_training,
-        "max_open_per_member": t.max_open_per_member,
-        "is_active": t.is_active,
-    }
 
 
 def cancel_reservation(
