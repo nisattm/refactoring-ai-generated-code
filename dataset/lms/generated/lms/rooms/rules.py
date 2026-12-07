@@ -9,6 +9,7 @@ from decimal import ROUND_HALF_UP, Decimal
 NO_SHOW_GRACE = datetime.timedelta(minutes=15)
 CHECK_IN_EARLY = datetime.timedelta(minutes=10)
 LATE_CANCELLATION_WINDOW = datetime.timedelta(hours=2)
+HALF_HOUR = datetime.timedelta(minutes=30)
 NO_SHOW_FEE = Decimal("10.00")
 INCIDENT_BAN_THRESHOLD = 3
 INCIDENT_WINDOW_DAYS = 30
