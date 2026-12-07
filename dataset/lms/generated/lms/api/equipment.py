@@ -4,18 +4,26 @@ from __future__ import annotations
 
 import datetime
 from decimal import Decimal
-from typing import Annotated, Any
+from typing import Annotated
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Path, Query, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, Query, Request
 
-from lms.auth.deps import AdminOnly, AnyUser, CurrentPrincipal, Principal, StaffOnly
-from lms.core.clock import local_now
+from lms.api.common import (
+    PathId,
+    acting_member_id,
+    date_param,
+    ensure_own_or_staff,
+    is_member,
+    now_of,
+    optional_date,
+    parsed_fields,
+    provided_fields,
+)
+from lms.auth.deps import AdminOnly, AnyUser, CurrentPrincipal, StaffOnly
 from lms.core.db import SessionDep
-from lms.core.errors import Forbidden, ValidationFailed, reference_not_found
+from lms.core.errors import ValidationFailed, reference_not_found
 from lms.core.pagination import Page, PageDep, paginate
-from lms.core.timeutil import parse_date
 from lms.equipment import inventory, lending
 from lms.equipment import reservations as reservation_service
 from lms.equipment.models import EquipmentLoan, EquipmentTraining, EquipmentType
@@ -51,38 +59,7 @@ from lms.members.service import get_member_or_404
 
 router = APIRouter(tags=["equipment"])
 
-TypeId = Annotated[int, Path(ge=1)]
-ItemId = Annotated[int, Path(ge=1)]
-LoanId = Annotated[int, Path(ge=1)]
-ReservationId = Annotated[int, Path(ge=1)]
-MemberId = Annotated[int, Path(ge=1)]
-
-
-def _optional_date(name: str, raw: str | None) -> datetime.date | None:
-    if raw is None:
-        return None
-    try:
-        return parse_date(raw.strip())
-    except ValueError:
-        raise ValidationFailed.single(name, "expected a valid date in the form YYYY-MM-DD") from None
-
-
-def _fields_of(body: BaseModel) -> dict[str, Any]:
-    """The parsed values of a request body (``model_dump`` would serialize amounts to strings)."""
-    return {name: getattr(body, name) for name in type(body).model_fields}
-
-
-def _own_member_id(principal: Principal) -> int:
-    member_id = principal.user.member_id
-    if member_id is None:
-        raise Forbidden("The authenticated user has no member record")
-    return member_id
-
-
-def _own_or_staff(principal: Principal, member_id: int) -> None:
-    """LIB-AUTH-25."""
-    if principal.user.role == "member" and principal.user.member_id != member_id:
-        raise Forbidden("Only your own equipment data can be accessed")
+OWN_EQUIPMENT_DATA_ONLY = "Only your own equipment data can be accessed"
 
 
 def _loan_out(db: SessionDep, loan: EquipmentLoan, now: datetime.datetime) -> EquipmentLoanOut:
@@ -100,8 +77,8 @@ def _type_out(db: SessionDep, equipment_type: EquipmentType) -> TypeOut:
 
 @router.post("/equipment-types", response_model=TypeOut, status_code=201)
 def create_type(body: TypeCreateIn, request: Request, db: SessionDep, admin: AdminOnly) -> TypeOut:
-    now = local_now(request.app.state.settings.clock)
-    equipment_type = inventory.create_type(db, now, admin.user, **_fields_of(body))
+    now = now_of(request)
+    equipment_type = inventory.create_type(db, now, admin.user, **parsed_fields(body))
     return _type_out(db, equipment_type)
 
 
@@ -116,14 +93,14 @@ def list_types(
 
 
 @router.get("/equipment-types/{type_id}", response_model=TypeOut)
-def get_type(type_id: TypeId, db: SessionDep, _: AnyUser) -> TypeOut:
+def get_type(type_id: PathId, db: SessionDep, _: AnyUser) -> TypeOut:
     return _type_out(db, inventory.get_type_or_404(db, type_id))
 
 
 @router.patch("/equipment-types/{type_id}", response_model=TypeOut)
-def update_type(type_id: TypeId, body: TypePatchIn, request: Request, db: SessionDep, admin: AdminOnly) -> TypeOut:
-    now = local_now(request.app.state.settings.clock)
-    fields = {name: getattr(body, name) for name in body.model_fields_set}
+def update_type(type_id: PathId, body: TypePatchIn, request: Request, db: SessionDep, admin: AdminOnly) -> TypeOut:
+    now = now_of(request)
+    fields = provided_fields(body)
     problems = type_range_problems(None, fields.get("period"), fields.get("hourly_late_fee"), fields.get("max_open_per_member"))
     if problems:
         raise ValidationFailed(problems)
@@ -133,32 +110,25 @@ def update_type(type_id: TypeId, body: TypePatchIn, request: Request, db: Sessio
 
 @router.get("/equipment-types/{type_id}/availability", response_model=AvailabilityOut)
 def type_availability(
-    type_id: TypeId,
+    type_id: PathId,
     request: Request,
     db: SessionDep,
     _: AnyUser,
     branch_id: Annotated[int | None, Query()] = None,
     date: Annotated[str | None, Query()] = None,
 ) -> AvailabilityOut:
-    settings = request.app.state.settings
     problems: list[dict[str, str]] = []
     if branch_id is None:
         problems.append({"field": "branch_id", "problem": "field required"})
-    day: datetime.date | None = None
-    if date is None:
-        problems.append({"field": "date", "problem": "field required"})
-    else:
-        try:
-            day = parse_date(date.strip())
-        except ValueError:
-            problems.append({"field": "date", "problem": "expected a valid date in the form YYYY-MM-DD"})
+    day = date_param("date", date, problems)
     if problems:
         raise ValidationFailed(problems)
     assert branch_id is not None and day is not None
     equipment_type = inventory.get_type_or_404(db, type_id)
     if db.get(Branch, branch_id) is None:
         raise reference_not_found("branch_id", branch_id)
-    return reservation_service.availability(db, local_now(settings.clock), settings.holidays, equipment_type, branch_id, day)
+    holidays = request.app.state.settings.holidays
+    return reservation_service.availability(db, now_of(request), holidays, equipment_type, branch_id, day)
 
 
 # --- items -----------------------------------------------------------------------------------
@@ -166,8 +136,8 @@ def type_availability(
 
 @router.post("/equipment-items", response_model=ItemOut, status_code=201)
 def create_item(body: ItemCreateIn, request: Request, db: SessionDep, admin: AdminOnly) -> ItemOut:
-    now = local_now(request.app.state.settings.clock)
-    return item_out(inventory.create_item(db, now, admin.user, **_fields_of(body)))
+    now = now_of(request)
+    return item_out(inventory.create_item(db, now, admin.user, **parsed_fields(body)))
 
 
 @router.get("/equipment-items", response_model=Page[ItemOut])
@@ -185,28 +155,28 @@ def list_items(
 
 
 @router.get("/equipment-items/{item_id}", response_model=ItemOut)
-def get_item(item_id: ItemId, db: SessionDep, _: StaffOnly) -> ItemOut:
+def get_item(item_id: PathId, db: SessionDep, _: StaffOnly) -> ItemOut:
     return item_out(inventory.get_item_or_404(db, item_id))
 
 
 @router.patch("/equipment-items/{item_id}", response_model=ItemOut)
-def update_item(item_id: ItemId, body: ItemPatchIn, request: Request, db: SessionDep, admin: AdminOnly) -> ItemOut:
-    now = local_now(request.app.state.settings.clock)
+def update_item(item_id: PathId, body: ItemPatchIn, request: Request, db: SessionDep, admin: AdminOnly) -> ItemOut:
+    now = now_of(request)
     item = inventory.get_item_or_404(db, item_id)
-    fields = {name: getattr(body, name) for name in body.model_fields_set}
+    fields = provided_fields(body)
     return item_out(inventory.update_item(db, now, admin.user, item, fields))
 
 
 @router.post("/equipment-items/{item_id}/retire", response_model=ItemOut)
-def retire_item(item_id: ItemId, request: Request, db: SessionDep, admin: AdminOnly) -> ItemOut:
-    now = local_now(request.app.state.settings.clock)
+def retire_item(item_id: PathId, request: Request, db: SessionDep, admin: AdminOnly) -> ItemOut:
+    now = now_of(request)
     item = inventory.get_item_or_404(db, item_id)
     return item_out(inventory.retire_item(db, now, admin.user, item))
 
 
 @router.post("/equipment-items/{item_id}/repair-done", response_model=ItemOut)
-def repair_done(item_id: ItemId, request: Request, db: SessionDep, staff: StaffOnly) -> ItemOut:
-    now = local_now(request.app.state.settings.clock)
+def repair_done(item_id: PathId, request: Request, db: SessionDep, staff: StaffOnly) -> ItemOut:
+    now = now_of(request)
     item = inventory.get_item_or_404(db, item_id)
     return item_out(inventory.repair_done(db, now, staff.user, item))
 
@@ -216,9 +186,9 @@ def repair_done(item_id: ItemId, request: Request, db: SessionDep, staff: StaffO
 
 @router.post("/members/{member_id}/equipment-trainings", response_model=TrainingOut, status_code=201)
 def record_training(
-    member_id: MemberId, body: TrainingIn, request: Request, db: SessionDep, staff: StaffOnly
+    member_id: PathId, body: TrainingIn, request: Request, db: SessionDep, staff: StaffOnly
 ) -> TrainingOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     if body.completed_on > now.date():
         raise ValidationFailed.single("completed_on", "completed_on must not be after today")
     member = get_member_or_404(db, member_id)
@@ -229,9 +199,9 @@ def record_training(
 
 
 @router.get("/members/{member_id}/equipment-trainings", response_model=Page[TrainingOut])
-def list_trainings(member_id: MemberId, db: SessionDep, principal: CurrentPrincipal, page: PageDep) -> Page[TrainingOut]:
+def list_trainings(member_id: PathId, db: SessionDep, principal: CurrentPrincipal, page: PageDep) -> Page[TrainingOut]:
     member = get_member_or_404(db, member_id)
-    _own_or_staff(principal, member.id)
+    ensure_own_or_staff(principal, member.id, OWN_EQUIPMENT_DATA_ONLY)
     stmt = sa.select(EquipmentTraining).where(EquipmentTraining.member_id == member.id).order_by(EquipmentTraining.id)
     return paginate(db, stmt, page, training_out)
 
@@ -241,12 +211,17 @@ def list_trainings(member_id: MemberId, db: SessionDep, principal: CurrentPrinci
 
 @router.post("/equipment-loans", response_model=EquipmentLoanOut, status_code=201)
 def create_loan(body: LoanCreateIn, request: Request, db: SessionDep, staff: StaffOnly) -> EquipmentLoanOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+    now = now_of(request)
     if (body.item_id is None) == (body.reservation_id is None):
         raise ValidationFailed.single("item_id", "exactly one of item_id and reservation_id is required")
     loan = lending.lend(
-        db, now, staff.user, settings.holidays, member_id=body.member_id, item_id=body.item_id, reservation_id=body.reservation_id
+        db,
+        now,
+        staff.user,
+        request.app.state.settings.holidays,
+        member_id=body.member_id,
+        item_id=body.item_id,
+        reservation_id=body.reservation_id,
     )
     return _loan_out(db, loan, now)
 
@@ -263,7 +238,7 @@ def list_loans(
     branch_id: Annotated[int | None, Query()] = None,
     overdue: Annotated[bool | None, Query()] = None,
 ) -> Page[EquipmentLoanOut]:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     stmt = lending.loan_list_stmt(
         now, member_id=member_id, status=status, type_id=type_id, branch_id=branch_id, overdue=overdue
     )
@@ -271,16 +246,16 @@ def list_loans(
 
 
 @router.get("/equipment-loans/{loan_id}", response_model=EquipmentLoanOut)
-def get_loan(loan_id: LoanId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> EquipmentLoanOut:
-    now = local_now(request.app.state.settings.clock)
+def get_loan(loan_id: PathId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> EquipmentLoanOut:
+    now = now_of(request)
     loan = lending.get_loan_or_404(db, loan_id)
-    _own_or_staff(principal, loan.member_id)
+    ensure_own_or_staff(principal, loan.member_id, OWN_EQUIPMENT_DATA_ONLY)
     return _loan_out(db, loan, now)
 
 
 @router.get("/members/{member_id}/equipment-loans", response_model=Page[EquipmentLoanOut])
 def list_member_loans(
-    member_id: MemberId,
+    member_id: PathId,
     request: Request,
     db: SessionDep,
     principal: CurrentPrincipal,
@@ -290,9 +265,9 @@ def list_member_loans(
     branch_id: Annotated[int | None, Query()] = None,
     overdue: Annotated[bool | None, Query()] = None,
 ) -> Page[EquipmentLoanOut]:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     member: Member = get_member_or_404(db, member_id)
-    _own_or_staff(principal, member.id)
+    ensure_own_or_staff(principal, member.id, OWN_EQUIPMENT_DATA_ONLY)
     stmt = lending.loan_list_stmt(
         now, member_id=member.id, status=status, type_id=type_id, branch_id=branch_id, overdue=overdue
     )
@@ -300,8 +275,8 @@ def list_member_loans(
 
 
 @router.post("/equipment-loans/{loan_id}/return", response_model=EquipmentLoanOut)
-def return_loan(loan_id: LoanId, body: ReturnIn, request: Request, db: SessionDep, staff: StaffOnly) -> EquipmentLoanOut:
-    now = local_now(request.app.state.settings.clock)
+def return_loan(loan_id: PathId, body: ReturnIn, request: Request, db: SessionDep, staff: StaffOnly) -> EquipmentLoanOut:
+    now = now_of(request)
     if body.condition == "damaged":
         if body.damage_fee is None:
             raise ValidationFailed.single("damage_fee", "damage_fee is required for a damaged return")
@@ -315,18 +290,17 @@ def return_loan(loan_id: LoanId, body: ReturnIn, request: Request, db: SessionDe
 
 
 @router.post("/equipment-loans/{loan_id}/extend", response_model=EquipmentLoanOut)
-def extend_loan(loan_id: LoanId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> EquipmentLoanOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
+def extend_loan(loan_id: PathId, request: Request, db: SessionDep, principal: CurrentPrincipal) -> EquipmentLoanOut:
+    now = now_of(request)
     loan = lending.get_loan_or_404(db, loan_id)
-    _own_or_staff(principal, loan.member_id)
-    lending.extend(db, now, principal.user, settings.holidays, loan)
+    ensure_own_or_staff(principal, loan.member_id, OWN_EQUIPMENT_DATA_ONLY)
+    lending.extend(db, now, principal.user, request.app.state.settings.holidays, loan)
     return _loan_out(db, loan, now)
 
 
 @router.post("/equipment-loans/{loan_id}/report-lost", response_model=EquipmentLoanOut)
-def report_lost(loan_id: LoanId, request: Request, db: SessionDep, staff: StaffOnly) -> EquipmentLoanOut:
-    now = local_now(request.app.state.settings.clock)
+def report_lost(loan_id: PathId, request: Request, db: SessionDep, staff: StaffOnly) -> EquipmentLoanOut:
+    now = now_of(request)
     loan = lending.get_loan_or_404(db, loan_id)
     lending.report_lost(db, now, staff.user, loan)
     return _loan_out(db, loan, now)
@@ -339,21 +313,15 @@ def report_lost(loan_id: LoanId, request: Request, db: SessionDep, staff: StaffO
 def create_reservation(
     body: ReservationCreateIn, request: Request, db: SessionDep, principal: CurrentPrincipal
 ) -> ReservationOut:
-    settings = request.app.state.settings
-    now = local_now(settings.clock)
-    if principal.user.role == "member":
-        if body.member_id is not None:
-            raise ValidationFailed.single("member_id", "members reserve for themselves and must not send member_id")
-        member_id = _own_member_id(principal)
-    else:
-        if body.member_id is None:
-            raise ValidationFailed.single("member_id", "member_id is required for librarians and admins")
-        member_id = body.member_id
+    now = now_of(request)
+    member_id = acting_member_id(
+        principal, body.member_id, "members reserve for themselves and must not send member_id"
+    )
     reservation = reservation_service.create_reservation(
         db,
         now,
         principal.user,
-        settings.holidays,
+        request.app.state.settings.holidays,
         type_id=body.type_id,
         branch_id=body.branch_id,
         member_id=member_id,
@@ -379,22 +347,22 @@ def list_reservations(
         status=status,
         type_id=type_id,
         branch_id=branch_id,
-        first=_optional_date("from", first),
-        last=_optional_date("to", to),
+        first=optional_date("from", first),
+        last=optional_date("to", to),
     )
     return paginate(db, stmt, page, reservation_out)
 
 
 @router.get("/equipment-reservations/{reservation_id}", response_model=ReservationOut)
-def get_reservation(reservation_id: ReservationId, db: SessionDep, principal: CurrentPrincipal) -> ReservationOut:
+def get_reservation(reservation_id: PathId, db: SessionDep, principal: CurrentPrincipal) -> ReservationOut:
     reservation = reservation_service.get_reservation_or_404(db, reservation_id)
-    _own_or_staff(principal, reservation.member_id)
+    ensure_own_or_staff(principal, reservation.member_id, OWN_EQUIPMENT_DATA_ONLY)
     return reservation_out(reservation)
 
 
 @router.get("/members/{member_id}/equipment-reservations", response_model=Page[ReservationOut])
 def list_member_reservations(
-    member_id: MemberId,
+    member_id: PathId,
     db: SessionDep,
     principal: CurrentPrincipal,
     page: PageDep,
@@ -404,10 +372,10 @@ def list_member_reservations(
     first: Annotated[str | None, Query(alias="from")] = None,
     to: Annotated[str | None, Query()] = None,
 ) -> Page[ReservationOut]:
-    first_date = _optional_date("from", first)
-    last_date = _optional_date("to", to)
+    first_date = optional_date("from", first)
+    last_date = optional_date("to", to)
     member = get_member_or_404(db, member_id)
-    _own_or_staff(principal, member.id)
+    ensure_own_or_staff(principal, member.id, OWN_EQUIPMENT_DATA_ONLY)
     stmt = reservation_service.reservation_list_stmt(
         member_id=member.id, status=status, type_id=type_id, branch_id=branch_id, first=first_date, last=last_date
     )
@@ -416,17 +384,17 @@ def list_member_reservations(
 
 @router.post("/equipment-reservations/{reservation_id}/cancel", response_model=ReservationOut)
 def cancel_reservation(
-    reservation_id: ReservationId, request: Request, db: SessionDep, principal: CurrentPrincipal
+    reservation_id: PathId, request: Request, db: SessionDep, principal: CurrentPrincipal
 ) -> ReservationOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     reservation = reservation_service.get_reservation_or_404(db, reservation_id)
-    _own_or_staff(principal, reservation.member_id)
-    reservation_service.cancel(db, now, principal.user, reservation, by_member=principal.user.role == "member")
+    ensure_own_or_staff(principal, reservation.member_id, OWN_EQUIPMENT_DATA_ONLY)
+    reservation_service.cancel(db, now, principal.user, reservation, by_member=is_member(principal))
     return reservation_out(reservation)
 
 
 @router.post("/equipment/process", response_model=ProcessOut)
 def process(request: Request, db: SessionDep, staff: StaffOnly) -> ProcessOut:
-    now = local_now(request.app.state.settings.clock)
+    now = now_of(request)
     expired, notices = reservation_service.process(db, now, staff.user)
     return ProcessOut(expired_reservations=expired, overdue_notices=notices)
