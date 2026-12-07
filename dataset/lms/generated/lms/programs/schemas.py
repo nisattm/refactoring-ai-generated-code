@@ -71,7 +71,9 @@ class ProgramPatchIn(RequestModel):
     def _waiver(cls, value: Decimal | None) -> Decimal | None:
         return None if value is None else _check_waiver(value)
 
-    @field_validator("name", "description", "audience", "starts_on", "ends_on", "goal_books", "reward_waiver", mode="before")
+    @field_validator(
+        "name", "description", "audience", "starts_on", "ends_on", "goal_books", "reward_waiver", mode="before"
+    )
     @classmethod
     def _not_null(cls, value: object) -> object:
         if value is None:

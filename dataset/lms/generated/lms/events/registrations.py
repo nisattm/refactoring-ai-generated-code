@@ -4,16 +4,14 @@ from __future__ import annotations
 
 import datetime
 from collections.abc import Container
-from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
-from lms.audit.service import record
 from lms.auth.models import User
-from lms.core.errors import Conflict, NotFound
 from lms.core.money import format_amount
 from lms.events import queries
+from lms.events.common import audit, error, get_or_404
 from lms.events.lifecycle import issue_fee, mark_cancelled, promote_waiting, waive_fee
 from lms.events.models import Event, EventRegistration
 from lms.events.rules import (
@@ -25,29 +23,26 @@ from lms.events.rules import (
     WAIVE_TIMELY,
 )
 from lms.events.schemas import RegistrationOut, registration_out
-from lms.programs import entries as program_entries
 from lms.fines import service as fines
 from lms.members.models import Member
-
-
-def _error(code: str, message: str, **details: Any) -> Conflict:
-    return Conflict(message, code=code, details=details)
+from lms.programs import entries as program_entries
 
 
 def get_registration_or_404(db: Session, registration_id: int) -> EventRegistration:
-    reg = db.get(EventRegistration, registration_id)
-    if reg is None:
-        raise NotFound(
-            f"Event registration {registration_id} does not exist",
-            details={"resource": "event_registration", "id": registration_id},
-        )
-    return reg
+    return get_or_404(
+        db, EventRegistration, registration_id, label="Event registration", resource="event_registration"
+    )
+
+
+def _event_of(db: Session, reg: EventRegistration) -> Event:
+    event = db.get(Event, reg.event_id)
+    assert event is not None
+    return event
 
 
 def to_out(db: Session, reg: EventRegistration, event: Event | None = None) -> RegistrationOut:
     if event is None:
-        event = db.get(Event, reg.event_id)
-        assert event is not None
+        event = _event_of(db, reg)
     return registration_out(reg, event, queries.position_of(db, reg))
 
 
@@ -63,22 +58,55 @@ def _check_member(
 ) -> None:
     """Steps (3) to (7) of LIB-EVT-20."""
     if member.status == "passive":
-        raise _error("MEMBER_PASSIVE", "The member is passive")
+        raise error("MEMBER_PASSIVE", "The member is passive")
     if event.date > member.valid_until:
-        raise _error("MEMBERSHIP_EXPIRED", "The membership is not valid on the event date")
+        raise error("MEMBERSHIP_EXPIRED", "The membership is not valid on the event date")
     rules = EVENT_RULES[member.membership_type]
     if event.audience not in rules.audiences:
-        raise _error("EVENT_NOT_FOR_TYPE", "The event is not open to this membership type", audience=event.audience)
+        raise error("EVENT_NOT_FOR_TYPE", "The event is not open to this membership type", audience=event.audience)
     bans = queries.bans_in_force(db, member.id, now.date(), event.date)
     if bans:
-        raise _error(
+        raise error(
             "MEMBER_BANNED_FROM_EVENTS",
             "The member is banned from events",
             ends_on=max(b.ends_on for b in bans).isoformat(),
         )
     debt = fines.outstanding_fees(db, member.id) + fines.accrued_late_fees(db, member.id, now, holidays)
     if debt >= DEBT_BLOCK:
-        raise _error("MEMBER_BLOCKED_BY_DEBT", "The member's debt blocks registrations", total_debt=format_amount(debt))
+        raise error("MEMBER_BLOCKED_BY_DEBT", "The member's debt blocks registrations", total_debt=format_amount(debt))
+
+
+def _require_not_registered(db: Session, event: Event, member: Member) -> None:
+    if queries.has_active_registration(db, event.id, member.id):
+        raise error("ALREADY_REGISTERED", "The member is already registered for this event")
+
+
+def _require_no_time_conflict(event: Event, upcoming: list[tuple[EventRegistration, Event]]) -> None:
+    clashing = sorted(
+        e.id
+        for r, e in upcoming
+        if r.status == "registered"
+        and e.id != event.id
+        and e.date == event.date
+        and queries.overlaps(event.start_time, event.end_time, e.start_time, e.end_time)
+    )
+    if clashing:
+        raise error("EVENT_TIME_CONFLICT", "The member has an overlapping registration", event_id=clashing[0])
+
+
+def _require_limits(
+    db: Session, event: Event, member: Member, upcoming: list[tuple[EventRegistration, Event]]
+) -> bool:
+    """The registration limit and the waiting list; returns whether the event is full."""
+    limit = EVENT_RULES[member.membership_type].limit
+    if len(upcoming) >= limit:
+        raise error("EVENT_REGISTRATION_LIMIT_REACHED", "The registration limit is reached", limit=limit)
+    registered = queries.count_with_status(db, event.id, "registered")
+    waitlisted = queries.count_with_status(db, event.id, "waitlisted")
+    full = registered >= event.capacity
+    if full and waitlisted >= event.capacity:
+        raise error("WAITLIST_FULL", "The waiting list is full")
+    return full
 
 
 def register(
@@ -91,38 +119,14 @@ def register(
 ) -> EventRegistration:
     """LIB-EVT-19 to LIB-EVT-21."""
     if event.status != "published":
-        raise _error("EVENT_NOT_OPEN", "The event is not open for registration", status=event.status)
+        raise error("EVENT_NOT_OPEN", "The event is not open for registration", status=event.status)
     if now >= event.start_at - REGISTRATION_CLOSES_BEFORE:
-        raise _error("REGISTRATION_CLOSED", "Registration closes 1 hour before the start")
+        raise error("REGISTRATION_CLOSED", "Registration closes 1 hour before the start")
     _check_member(db, now, holidays, event, member)
-
-    if db.scalar(
-        sa.select(EventRegistration.id).where(
-            EventRegistration.event_id == event.id,
-            EventRegistration.member_id == member.id,
-            EventRegistration.status.in_(("registered", "waitlisted")),
-        )
-    ):
-        raise _error("ALREADY_REGISTERED", "The member is already registered for this event")
+    _require_not_registered(db, event, member)
     upcoming = queries.active_upcoming_registrations(db, member.id, now)
-    clashing = sorted(
-        e.id
-        for r, e in upcoming
-        if r.status == "registered"
-        and e.id != event.id
-        and e.date == event.date
-        and queries.overlaps(event.start_time, event.end_time, e.start_time, e.end_time)
-    )
-    if clashing:
-        raise _error("EVENT_TIME_CONFLICT", "The member has an overlapping registration", event_id=clashing[0])
-    limit = EVENT_RULES[member.membership_type].limit
-    if len(upcoming) >= limit:
-        raise _error("EVENT_REGISTRATION_LIMIT_REACHED", "The registration limit is reached", limit=limit)
-    registered = queries.count_with_status(db, event.id, "registered")
-    waitlisted = queries.count_with_status(db, event.id, "waitlisted")
-    full = registered >= event.capacity
-    if full and waitlisted >= event.capacity:
-        raise _error("WAITLIST_FULL", "The waiting list is full")
+    _require_no_time_conflict(event, upcoming)
+    full = _require_limits(db, event, member, upcoming)
 
     reg = EventRegistration(
         event_id=event.id,
@@ -133,14 +137,14 @@ def register(
     )
     db.add(reg)
     db.flush()
-    record(
+    audit(
         db,
-        at=now,
-        event="event_registration_created",
-        actor_user_id=actor.id,
-        entity_type="event_registration",
-        entity_id=reg.id,
-        details={"event_id": event.id, "member_id": member.id, "status": reg.status},
+        now,
+        actor.id,
+        "event_registration_created",
+        "event_registration",
+        reg.id,
+        {"event_id": event.id, "member_id": member.id, "status": reg.status},
     )
     if reg.status == "registered":
         issue_fee(db, now, actor, event, reg)
@@ -155,11 +159,10 @@ def cancel(
 ) -> EventRegistration:
     """LIB-EVT-27 to LIB-EVT-29, LIB-EVT-31."""
     if not reg.is_active:
-        raise _error("REGISTRATION_NOT_ACTIVE", "The registration is not active", status=reg.status)
-    event = db.get(Event, reg.event_id)
-    assert event is not None
+        raise error("REGISTRATION_NOT_ACTIVE", "The registration is not active", status=reg.status)
+    event = _event_of(db, reg)
     if now >= event.start_at:
-        raise _error("EVENT_STARTED", "The event has already started")
+        raise error("EVENT_STARTED", "The event has already started")
     was_registered = reg.status == "registered"
     timely = now <= event.start_at - TIMELY_CANCELLATION
     late = was_registered and not timely
@@ -178,23 +181,22 @@ def cancel(
 def check_in(db: Session, now: datetime.datetime, actor: User, reg: EventRegistration) -> EventRegistration:
     """LIB-EVT-32."""
     if reg.status != "registered":
-        raise _error("REGISTRATION_NOT_ACTIVE", "The registration is not registered", status=reg.status)
-    event = db.get(Event, reg.event_id)
-    assert event is not None
+        raise error("REGISTRATION_NOT_ACTIVE", "The registration is not registered", status=reg.status)
+    event = _event_of(db, reg)
     if now < event.start_at - CHECK_IN_EARLY:
-        raise _error("CHECK_IN_NOT_OPEN", "Check-in is not open yet")
+        raise error("CHECK_IN_NOT_OPEN", "Check-in is not open yet")
     if now >= event.end_at:
-        raise _error("EVENT_OVER", "The event is over")
+        raise error("EVENT_OVER", "The event is over")
     reg.status = "attended"
     reg.attended_at = now
-    record(
+    audit(
         db,
-        at=now,
-        event="event_attended",
-        actor_user_id=actor.id,
-        entity_type="event_registration",
-        entity_id=reg.id,
-        details={"event_id": event.id, "member_id": reg.member_id},
+        now,
+        actor.id,
+        "event_attended",
+        "event_registration",
+        reg.id,
+        {"event_id": event.id, "member_id": reg.member_id},
     )
     program_entries.on_event_attended(db, now, actor, reg.member_id, event.id, event.branch_id)  # LIB-RDP-21
     return reg
@@ -210,29 +212,29 @@ _STATUS_RANK = sa.case(
 
 def event_registrations_stmt(event_id: int, status: str | None) -> sa.Select[tuple[EventRegistration]]:
     """LIB-EVT-22."""
-    stmt = (
+    conditions: list[sa.ColumnElement[bool]] = [EventRegistration.event_id == event_id]
+    if status is not None:
+        conditions.append(EventRegistration.status == status)
+    return (
         sa.select(EventRegistration)
-        .where(EventRegistration.event_id == event_id)
+        .where(*conditions)
         .order_by(_STATUS_RANK, EventRegistration.created_at, EventRegistration.id)
     )
-    if status is not None:
-        stmt = stmt.where(EventRegistration.status == status)
-    return stmt
 
 
 def member_registrations_stmt(
     member_id: int, status: str | None, first: datetime.date | None, last: datetime.date | None
 ) -> sa.Select[tuple[EventRegistration]]:
-    stmt = (
+    conditions: list[sa.ColumnElement[bool]] = [EventRegistration.member_id == member_id]
+    if status is not None:
+        conditions.append(EventRegistration.status == status)
+    if first is not None:
+        conditions.append(Event.date >= first)
+    if last is not None:
+        conditions.append(Event.date <= last)
+    return (
         sa.select(EventRegistration)
         .join(Event, Event.id == EventRegistration.event_id)
-        .where(EventRegistration.member_id == member_id)
+        .where(*conditions)
         .order_by(Event.date, Event.start_time, EventRegistration.id)
     )
-    if status is not None:
-        stmt = stmt.where(EventRegistration.status == status)
-    if first is not None:
-        stmt = stmt.where(Event.date >= first)
-    if last is not None:
-        stmt = stmt.where(Event.date <= last)
-    return stmt

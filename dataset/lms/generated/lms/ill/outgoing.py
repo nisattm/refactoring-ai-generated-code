@@ -10,44 +10,41 @@ from sqlalchemy.orm import Session
 
 from lms.audit.service import record
 from lms.auth.models import User
-from lms.branches.models import Branch
 from lms.branches.service import require_active_branch
 from lms.catalog.models import Book, Copy
 from lms.catalog.release import release_copy
 from lms.catalog.status import invalid_status, set_status
-from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_found
+from lms.core.errors import Conflict, ValidationFailed, reference_not_found
 from lms.core.money import format_amount
-from lms.ill import partners
+from lms.ill import checks, partners
+from lms.ill.accrual import outgoing_overdue_clause
 from lms.ill.models import IllOutgoing
 from lms.ill.rules import OUTGOING_DAYS
 from lms.ill.schemas import OutgoingOut, outgoing_out
 
 
 def get_outgoing_or_404(db: Session, outgoing_id: int) -> IllOutgoing:
-    outgoing = db.get(IllOutgoing, outgoing_id)
-    if outgoing is None:
-        raise NotFound(
-            f"Outgoing request {outgoing_id} does not exist", details={"resource": "ill_outgoing", "id": outgoing_id}
-        )
-    return outgoing
+    return checks.get_or_404(db, IllOutgoing, outgoing_id, label="Outgoing request", resource="ill_outgoing")
 
 
-def _invalid_status(outgoing: IllOutgoing) -> Conflict:
-    return Conflict(
-        f"The request has status {outgoing.status}", code="INVALID_ILL_STATUS", details={"status": outgoing.status}
-    )
-
-
-def _event(db: Session, now: datetime.datetime, actor: User, event: str, outgoing: IllOutgoing, **details: object) -> None:
+def _event(
+    db: Session, now: datetime.datetime, actor_id: int | None, event: str, outgoing: IllOutgoing, **details: object
+) -> None:
     record(
         db,
         at=now,
         event=event,
-        actor_user_id=actor.id,
+        actor_user_id=actor_id,
         entity_type="ill_outgoing",
         entity_id=outgoing.id,
         details={"partner_id": outgoing.partner_id, "book_id": outgoing.book_id, **details},
     )
+
+
+def _shipped_copy(db: Session, outgoing: IllOutgoing) -> Copy:
+    copy = db.get(Copy, outgoing.copy_id)
+    assert copy is not None
+    return copy
 
 
 def create_outgoing(db: Session, now: datetime.datetime, actor: User, *, partner_id: int, book_id: int) -> IllOutgoing:
@@ -56,12 +53,7 @@ def create_outgoing(db: Session, now: datetime.datetime, actor: User, *, partner
     if db.get(Book, book_id) is None:
         raise reference_not_found("book_id", book_id)
     partners.require_active(partner)
-    open_count = db.scalar(
-        sa.select(sa.func.count()).select_from(IllOutgoing).where(
-            IllOutgoing.partner_id == partner.id, IllOutgoing.status.in_(("requested", "shipped"))
-        )
-    )
-    if (open_count or 0) >= partner.max_outgoing:
+    if partners.open_outgoing_count(db, partner.id) >= partner.max_outgoing:
         raise Conflict(
             "The partner has reached the limit of open outgoing requests",
             code="PARTNER_LIMIT_REACHED",
@@ -70,8 +62,20 @@ def create_outgoing(db: Session, now: datetime.datetime, actor: User, *, partner
     outgoing = IllOutgoing(partner_id=partner.id, book_id=book_id, status="requested", created_at=now)
     db.add(outgoing)
     db.flush()
-    _event(db, now, actor, "ill_outgoing_created", outgoing)
+    _event(db, now, actor.id, "ill_outgoing_created", outgoing)
     return outgoing
+
+
+def _require_no_overdue_shipment(db: Session, partner_id: int, today: datetime.date) -> None:
+    overdue = db.scalar(
+        sa.select(IllOutgoing.id)
+        .where(IllOutgoing.partner_id == partner_id, outgoing_overdue_clause(today))
+        .limit(1)
+    )
+    if overdue is not None:
+        raise Conflict(
+            "The partner has an overdue outgoing request", code="PARTNER_HAS_OVERDUE", details={"id": overdue}
+        )
 
 
 def ship(db: Session, now: datetime.datetime, actor: User, outgoing: IllOutgoing, copy_id: int) -> IllOutgoing:
@@ -80,19 +84,11 @@ def ship(db: Session, now: datetime.datetime, actor: User, outgoing: IllOutgoing
     if copy is None:
         raise reference_not_found("copy_id", copy_id)
     if outgoing.status != "requested":
-        raise _invalid_status(outgoing)
+        raise checks.invalid_status(outgoing)
     partner = partners.get_partner_or_404(db, outgoing.partner_id)
     partners.require_active(partner)
     today = now.date()
-    overdue = db.scalar(
-        sa.select(IllOutgoing.id)
-        .where(IllOutgoing.partner_id == partner.id, IllOutgoing.status == "shipped", IllOutgoing.due_on < today)
-        .limit(1)
-    )
-    if overdue is not None:
-        raise Conflict(
-            "The partner has an overdue outgoing request", code="PARTNER_HAS_OVERDUE", details={"id": overdue}
-        )
+    _require_no_overdue_shipment(db, partner.id, today)
     if copy.book_id != outgoing.book_id:
         raise ValidationFailed.single("copy_id", "the copy is not a copy of the requested book")
     if copy.status != "available":
@@ -103,7 +99,7 @@ def ship(db: Session, now: datetime.datetime, actor: User, outgoing: IllOutgoing
     outgoing.shipped_on = today
     outgoing.due_on = today + datetime.timedelta(days=OUTGOING_DAYS)
     _event(
-        db, now, actor, "ill_outgoing_shipped", outgoing,
+        db, now, actor.id, "ill_outgoing_shipped", outgoing,
         copy_id=copy.id, shipped_on=today.isoformat(), due_on=outgoing.due_on.isoformat(),
     )
     return outgoing
@@ -112,9 +108,9 @@ def ship(db: Session, now: datetime.datetime, actor: User, outgoing: IllOutgoing
 def decline(db: Session, now: datetime.datetime, actor: User, outgoing: IllOutgoing) -> IllOutgoing:
     """LIB-ILL-26."""
     if outgoing.status != "requested":
-        raise _invalid_status(outgoing)
+        raise checks.invalid_status(outgoing)
     outgoing.status = "declined"
-    _event(db, now, actor, "ill_outgoing_declined", outgoing)
+    _event(db, now, actor.id, "ill_outgoing_declined", outgoing)
     return outgoing
 
 
@@ -127,18 +123,16 @@ def returned(
     branch_id: int,
 ) -> IllOutgoing:
     """LIB-ILL-28."""
-    if db.get(Branch, branch_id) is None:
-        raise reference_not_found("branch_id", branch_id)
+    checks.require_branch_exists(db, "branch_id", branch_id)
     if outgoing.status != "shipped":
-        raise _invalid_status(outgoing)
+        raise checks.invalid_status(outgoing)
     require_active_branch(db, "branch_id", branch_id)
-    copy = db.get(Copy, outgoing.copy_id)
-    assert copy is not None
+    copy = _shipped_copy(db, outgoing)
     outgoing.status = "returned"
     outgoing.returned_on = now.date()
     set_status(copy, "available")
     copy.current_branch_id = branch_id
-    _event(db, now, actor, "ill_outgoing_returned", outgoing, copy_id=copy.id, branch_id=branch_id)
+    _event(db, now, actor.id, "ill_outgoing_returned", outgoing, copy_id=copy.id, branch_id=branch_id)
     release_copy(db, copy, now, holidays, actor.id)
     return outgoing
 
@@ -146,17 +140,14 @@ def returned(
 def report_lost(db: Session, now: datetime.datetime, actor: User, outgoing: IllOutgoing) -> IllOutgoing:
     """LIB-ILL-29."""
     if outgoing.status != "shipped":
-        raise _invalid_status(outgoing)
-    copy = db.get(Copy, outgoing.copy_id)
-    assert copy is not None
+        raise checks.invalid_status(outgoing)
+    copy = _shipped_copy(db, outgoing)
     outgoing.status = "lost"
     outgoing.amount_due = copy.price
     outgoing.lost_on = now.date()
     set_status(copy, "lost")
     copy.current_branch_id = None
-    _event(
-        db, now, actor, "ill_outgoing_lost", outgoing, copy_id=copy.id, amount_due=format_amount(copy.price)
-    )
+    _event(db, now, actor.id, "ill_outgoing_lost", outgoing, copy_id=copy.id, amount_due=format_amount(copy.price))
     return outgoing
 
 
@@ -173,12 +164,12 @@ def outgoing_list_stmt(
     today: datetime.date, *, status: str | None = None, partner_id: int | None = None, overdue: bool | None = None
 ) -> sa.Select[tuple[IllOutgoing]]:
     """LIB-ILL-30."""
-    stmt = sa.select(IllOutgoing).order_by(IllOutgoing.created_at, IllOutgoing.id)
+    conditions: list[sa.ColumnElement[bool]] = []
     if status is not None:
-        stmt = stmt.where(IllOutgoing.status == status)
+        conditions.append(IllOutgoing.status == status)
     if partner_id is not None:
-        stmt = stmt.where(IllOutgoing.partner_id == partner_id)
+        conditions.append(IllOutgoing.partner_id == partner_id)
     if overdue is not None:
-        is_over = sa.and_(IllOutgoing.status == "shipped", IllOutgoing.due_on < today)
-        stmt = stmt.where(is_over if overdue else sa.not_(is_over))
-    return stmt
+        is_over = outgoing_overdue_clause(today)
+        conditions.append(is_over if overdue else sa.not_(is_over))
+    return sa.select(IllOutgoing).where(*conditions).order_by(IllOutgoing.created_at, IllOutgoing.id)

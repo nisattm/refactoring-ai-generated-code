@@ -17,6 +17,10 @@ MAX_TRIED_PARTNERS = 3  # LIB-ILL-07
 LOCAL_BUFFER_WORKING_DAYS = 3  # LIB-ILL-12
 
 
+def iso_or_none(day: datetime.date | None) -> str | None:
+    return day.isoformat() if day is not None else None
+
+
 def member_due_on(partner_due_on: datetime.date, holidays: Container[datetime.date]) -> datetime.date:
     """LIB-ILL-12: the 3rd working day before ``partner_due_on``, counting back from the day before it."""
     day = partner_due_on

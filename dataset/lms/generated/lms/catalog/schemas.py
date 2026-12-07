@@ -28,6 +28,7 @@ MAX_PRICE = Decimal("100000.00")
 Name = Annotated[str, Field(min_length=1, max_length=200)]
 Subtitle = Annotated[str, Field(max_length=200)]
 ShelfLocation = Annotated[str, Field(max_length=50)]
+PublicationYear = Annotated[StrictInt, Field(ge=MIN_PUBLICATION_YEAR)]
 
 
 def _date(value: object) -> object:
@@ -37,10 +38,6 @@ def _date(value: object) -> object:
 
 
 DateField = Annotated[datetime.date, BeforeValidator(_date)]
-
-
-def _isbn(value: str) -> str:
-    return normalize_isbn(value)
 
 
 def _unique_authors(value: list[int]) -> list[int]:
@@ -65,6 +62,18 @@ def _price(value: Decimal) -> Decimal:
     if not MIN_PRICE <= value <= MAX_PRICE:
         raise ValueError("price must be between 0.01 and 100000.00")
     return value
+
+
+def check_barcode(value: str) -> str:
+    value = value.upper()
+    if not _BARCODE_RE.match(value):
+        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
+    return value
+
+
+def optional_isoformat(value: datetime.date | None) -> str | None:
+    """ISO form of a date or datetime, or ``None`` if there is none."""
+    return value.isoformat() if value is not None else None
 
 
 AuthorIds = Annotated[list[StrictInt], Field(min_length=1, max_length=10)]
@@ -97,22 +106,22 @@ class PublisherOut(BaseModel):
 class _BookChecks:
     @field_validator("isbn", check_fields=False)
     @classmethod
-    def _isbn(cls, value: str) -> str:
-        return _isbn(value)
+    def _check_isbn(cls, value: str) -> str:
+        return normalize_isbn(value)
 
     @field_validator("author_ids", check_fields=False)
     @classmethod
-    def _authors(cls, value: list[int]) -> list[int]:
+    def _check_authors(cls, value: list[int]) -> list[int]:
         return _unique_authors(value)
 
     @field_validator("language", check_fields=False)
     @classmethod
-    def _language(cls, value: str) -> str:
+    def _check_language(cls, value: str) -> str:
         return _language(value)
 
     @field_validator("classification", check_fields=False)
     @classmethod
-    def _classification(cls, value: str) -> str:
+    def _check_classification(cls, value: str) -> str:
         return _classification(value)
 
 
@@ -122,7 +131,7 @@ class BookCreateIn(_BookChecks, RequestModel):
     subtitle: Subtitle | None = None
     author_ids: AuthorIds
     publisher_id: StrictInt
-    publication_year: Annotated[StrictInt, Field(ge=MIN_PUBLICATION_YEAR)]
+    publication_year: PublicationYear
     language: str
     classification: str
 
@@ -135,7 +144,7 @@ class BookPatchIn(_BookChecks, RequestModel):
     subtitle: Subtitle | None = None
     author_ids: AuthorIds = None  # type: ignore[assignment]
     publisher_id: StrictInt = None  # type: ignore[assignment]
-    publication_year: Annotated[StrictInt, Field(ge=MIN_PUBLICATION_YEAR)] = None  # type: ignore[assignment]
+    publication_year: PublicationYear = None  # type: ignore[assignment]
     language: str = None  # type: ignore[assignment]
     classification: str = None  # type: ignore[assignment]
 
@@ -174,12 +183,12 @@ class CopyCreateIn(RequestModel):
 
     @field_validator("barcode")
     @classmethod
-    def _barcode(cls, value: str) -> str:
+    def _check_barcode(cls, value: str) -> str:
         return check_barcode(value)
 
     @field_validator("price")
     @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
+    def _check_price(cls, value: Decimal) -> Decimal:
         return _price(value)
 
 
@@ -192,19 +201,12 @@ class CopyPatchIn(RequestModel):
 
     @field_validator("price")
     @classmethod
-    def _price(cls, value: Decimal) -> Decimal:
+    def _check_price(cls, value: Decimal) -> Decimal:
         return _price(value)
 
 
 class WithdrawIn(RequestModel):
     reason: Annotated[str, Field(min_length=5, max_length=500)]
-
-
-def check_barcode(value: str) -> str:
-    value = value.upper()
-    if not _BARCODE_RE.match(value):
-        raise ValueError("barcode must be 6-20 characters from A-Z, 0-9 and -")
-    return value
 
 
 class CopyOut(BaseModel):
@@ -227,6 +229,7 @@ class CopyOut(BaseModel):
 
 
 def copy_out(copy: Copy) -> CopyOut:
+    # Not pure: ``open_job_id`` is read from the copy's own DB session.
     session = object_session(copy)
     return CopyOut(
         id=copy.id,
@@ -243,8 +246,6 @@ def copy_out(copy: Copy) -> CopyOut:
         reserve_course_id=copy.reserve_course_id,
         donation_id=copy.donation_id,
         condition=copy.condition,
-        open_job_id=open_job_id(session, copy.id) if session is not None else None,
-        missing_since=copy.missing_since.isoformat() if copy.missing_since is not None else None,
+        open_job_id=open_job_id(session, copy.id) if session is not None else None,  # the DB lookup
+        missing_since=optional_isoformat(copy.missing_since),
     )
-
-

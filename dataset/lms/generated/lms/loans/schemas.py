@@ -13,10 +13,14 @@ from lms.core.errors import ValidationFailed
 from lms.core.money import ZERO, Money, format_amount
 from lms.core.schemas import RequestModel
 from lms.fines.service import accrued_late_fee, late_fee_amount
-from lms.loans.models import Loan
+from lms.loans.models import LOAN_OPEN, Loan, is_overdue
 
 LoanStatus = Literal["open", "returned", "lost"]
 ReturnCondition = Literal["good", "damaged"]
+
+
+def _exactly_one(first: object | None, second: object | None) -> bool:
+    return (first is None) != (second is None)
 
 
 class LoanCreateIn(RequestModel):
@@ -28,9 +32,9 @@ class LoanCreateIn(RequestModel):
     def check(self) -> None:
         """LIB-LOAN-01: exactly one of ``copy_id`` and ``barcode``; LIB-ACC-35: exactly one of ``member_id`` and
         ``card_no``."""
-        if (self.member_id is None) == (self.card_no is None):
+        if not _exactly_one(self.member_id, self.card_no):
             raise ValidationFailed.single("member_id", "exactly one of member_id and card_no is required")
-        if (self.copy_id is None) == (self.barcode is None):
+        if not _exactly_one(self.copy_id, self.barcode):
             raise ValidationFailed.single("copy_id", "exactly one of copy_id and barcode is required")
         if self.barcode is not None and not self.barcode:
             raise ValidationFailed.single("barcode", "barcode must not be empty")
@@ -73,16 +77,19 @@ class LoanOut(BaseModel):
     accrued_late_fee: str
 
 
-def is_overdue(loan: Loan, today: datetime.date) -> bool:
-    """LIB-LOAN-02."""
-    return loan.status == "open" and today > loan.due_date
+def _current_late_fee(loan: Loan, today: datetime.date, holidays: Container[datetime.date]) -> Decimal:
+    """The late fee shown for a loan: accrued while open, fixed by the late days afterwards."""
+    if loan.status == LOAN_OPEN:
+        return accrued_late_fee(loan, today, holidays)
+    return late_fee_amount(loan.late_days or 0, loan.daily_fee)
+
+
+def _iso_or_none(value: datetime.date | None) -> str | None:
+    return value.isoformat() if value is not None else None
 
 
 def loan_out(loan: Loan, today: datetime.date, holidays: Container[datetime.date]) -> LoanOut:
-    if loan.status == "open":
-        fee: Decimal = accrued_late_fee(loan, today, holidays)
-    else:
-        fee = late_fee_amount(loan.late_days or 0, loan.daily_fee)
+    fee = _current_late_fee(loan, today, holidays)
     return LoanOut(
         id=loan.id,
         copy_id=loan.copy_id,
@@ -95,7 +102,7 @@ def loan_out(loan: Loan, today: datetime.date, holidays: Container[datetime.date
         daily_fee=format_amount(loan.daily_fee),
         renewal_count=loan.renewal_count,
         status=loan.status,
-        returned_on=loan.returned_on.isoformat() if loan.returned_on is not None else None,
+        returned_on=_iso_or_none(loan.returned_on),
         return_branch_id=loan.return_branch_id,
         condition_on_return=loan.condition_on_return,
         late_days=loan.late_days,
