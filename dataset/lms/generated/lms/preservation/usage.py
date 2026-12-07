@@ -53,6 +53,11 @@ def budget_totals(db: Session, branch_id: int, year: int) -> tuple[Decimal, Deci
     return committed_and_spent(jobs_of_budget_year(db, branch_id, year))
 
 
+def available_amount(budget: Budget, committed: Decimal, spent: Decimal) -> Decimal:
+    """What is left of the budget after ``committed`` and ``spent`` (LIB-PRE-02)."""
+    return budget.amount - committed - spent
+
+
 # --- effects on other modules ---------------------------------------------------------------
 
 
