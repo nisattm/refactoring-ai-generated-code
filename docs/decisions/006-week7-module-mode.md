@@ -123,8 +123,8 @@ The three no_improvement runs failed the success rule only on the smell count; i
 
 Decided by Nisa on 7 December 2026, before any mutation result of a main run; recorded in [`docs/testing.md`](../testing.md) ("Mutation score").
 
-- **Search and Reports** (simple and medium level) are measured on the final tag of every valid run (about 45 minutes each).
-- **Reservations** (complex level) is measured only on the starting code and on the last valid run of each approach. "Last valid run" is the **5th successful run** of the approach, fixed by this rule before any result is seen.
+- **Search and Reports** (simple and medium level) are measured on the final tag of every valid main run (about 45 minutes each). Valid runs that are not main runs (sm01b, threat 5) are not measured for the analysis.
+- **Reservations** (complex level) is measured only on the starting code and on the last valid main run of each approach: the **5th valid main run** (repetition 5) whatever its outcome, or the last valid main run if an approach ends with fewer than five. The run is fixed by this order before any result is seen; choosing only successful runs would select by result.
 - The starting-code measurement of Reservations is **repeated** without the computer going to sleep: the first one ran through about 4 hours of sleep, and some of its 61 timeouts may come from it. The repeated value is the reference of the comparison.
 - Statistics: the complex level has one value per approach, so it is reported descriptively; no statistical test is run on it.
 - Measurements run at night on a computer that runs no experiment, with sleep turned off and the computer on power.
