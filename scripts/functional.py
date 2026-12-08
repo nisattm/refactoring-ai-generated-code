@@ -5,7 +5,8 @@
         [--out results/analysis/week7/functional]
 
 The runs are chosen exactly as in ``stats.py`` (same functions): the last row of a run ID, valid runs only
-(``valid=true``), started from ``--start-ref``, in ``--mode``. For each run the final comparison
+(``valid=true``), started from ``--start-ref``, in ``--mode``, without the runs of ``stats.NOT_MAIN_RUNS`` (sm01b)
+unless ``--include`` names them. For each run the final comparison
 ``<approach>/<run>/final/compare/compare.json`` is read (written by ``compare.py`` at the end of the run, after the full
 feedback set, the full held-out set and the two repetitions of the failing cases, D18):
 

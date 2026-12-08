@@ -8,7 +8,7 @@ Selection: start `v0-ai-baseline`, mode `modules`, valid runs only.
 
 | Approach | Runs | Without confirmed regression | Confirmed regressions (total) | Per run: median (min–max) | Of these in held-out | Successful runs |
 | --- | ---: | ---: | ---: | --- | ---: | ---: |
-| single | 5 | 4 of 5 | 1 | 0 (0–1) | 1 | 4 of 5 |
+| single | 4 | 3 of 4 | 1 | 0 (0–1) | 1 | 3 of 4 |
 | iterative | 0 | – | – | – | – | – |
 | multiagent | 0 | – | – | – | – | – |
 
@@ -16,7 +16,6 @@ Selection: start `v0-ai-baseline`, mode `modules`, valid runs only.
 
 | Run | Approach | Outcome | Modules passed / unchanged / skipped | Feedback before → after | Held-out before → after | Confirmed | Unconfirmed | Flaky excluded |
 | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: |
-| sm01b | single | success | 29 / 0 / 0 | 905 → 905 | 794 → 794 | 0 | 0 | 0 |
 | sm02 | single | success | 29 / 0 / 0 | 905 → 905 | 794 → 794 | 0 | 0 | 0 |
 | sm03 | single | success | 29 / 0 / 0 | 905 → 905 | 794 → 794 | 0 | 0 | 0 |
 | sm04 | single | success | 29 / 0 / 0 | 905 → 905 | 794 → 794 | 0 | 0 | 0 |
@@ -38,3 +37,4 @@ Cases that already failed at the start (`baseline_failing`, e.g. T-INV-20-a) are
 | m01b | not valid |
 | m01c | not a modules run |
 | sm01 | not valid |
+| sm01b | not a main run (prompts before M-e/M-f, ADR 006 threat 5) |

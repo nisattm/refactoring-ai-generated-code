@@ -87,3 +87,15 @@ def test_exclude_leaves_a_run_out(tmp_path):
     text = (out / "report.md").read_text(encoding="utf-8")
     assert "| s2 | excluded by --exclude |" in text and "excluded: s2" in text
     assert (out / "regressions.csv").read_text(encoding="utf-8").strip().count("\n") == 0
+
+
+def test_not_main_runs_are_left_out_unless_included(tmp_path):
+    import stats
+
+    rows = [{"run_id": rid, "approach": "single", "valid": "true", "start_ref": "v0-ai-baseline", "modules": "29",
+             "_csv": str(tmp_path / "runs.csv")} for rid in ("sm01b", "sm02")]
+    used, left_out = stats.select(rows, tmp_path, "v0-ai-baseline", "modules", set(), set())
+    assert [r["run_id"] for r in used] == ["sm02"]
+    assert left_out == [("sm01b", stats.NOT_MAIN_RUNS["sm01b"])]
+    used, _ = stats.select(rows, tmp_path, "v0-ai-baseline", "modules", {"sm01b", "sm02"}, set())
+    assert [r["run_id"] for r in used] == ["sm01b", "sm02"]
