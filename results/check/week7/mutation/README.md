@@ -56,7 +56,7 @@ Final tag of each run (`exp/<approach>/<run>/final`), measured with `scripts/mut
 
 Numbers in brackets: mutants. No timeouts, "no tests", "suspicious" or "segfault" in any of these runs. A run's code has a different number of mutants than the starting code, because the refactoring changes the functions.
 
-Still to measure (Search and Reports): sm03, sm04 and sm05 (their final tags are now on GitHub), Multi-Agent mm03 (records in #210; its final tag is not on GitHub yet) and the Iterative runs as they finish. sm01b is not used in the analysis (ADR 006 threat 5; left out by `stats.NOT_MAIN_RUNS`).
+Still to measure (Search and Reports): sm03, sm04 and sm05 (their final tags are now on GitHub), Multi-Agent mm03 (records in #210; its tags are on GitHub) and the Iterative runs as they finish. sm01b is not used in the analysis (ADR 006 threat 5; left out by `stats.NOT_MAIN_RUNS`).
 
 ## Method
 
