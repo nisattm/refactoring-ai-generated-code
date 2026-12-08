@@ -39,7 +39,7 @@ The engine is `experiments/run_modules.py` and `experiments/modules.py` (PR #165
 | M-b | **Changes only inside the module.** In module mode the model may change only the files of the current module. Changes outside it are undone before the stopper and recorded (`outside_module_changes`). Refactoring across modules (for example moving a shared helper into another module) is therefore not possible. | Keeps every attempt and every retry limited to one module, so a failed module can be reset to its clean state and a passed module is not changed again later. | `Workspace.discard_outside_paths` (#165); Iterative undoes them before every round (#166); Multi-Agent counts reads outside the module only (#168) |
 | M-c | **Multi-Agent per module.** (1) The **Reviewer reads the current files of the module** and the test output, not a diff (change of K11 point 3). (2) A module whose findings say `NONE` ("no problem") gets **no call** (`analyzer_none`). (3) A module without a usable findings section (missing, incomplete or empty) also gets no call and is **counted apart** (`analyzer_missing`). Both are recorded as `no_change`; `run.json` has `analyzer_skips` and `analyzer_skip_counts`. | (1) The prompts of module mode give the Reviewer the module's files (`prompts/multiagent-module/reviewer.md`). (2) Decision of 29 November: no call where the Analyzer found nothing. (3) A missing section is a failure of the Analyzer, not a finding of "no problem", and must not be mixed with it. | `prompts/multiagent-module/` and `MODULE_HOOKS` (#168); skip rule (#170). Since #187 a module with a missing, incomplete or empty section is asked for once more, alone (`analyzer-retry-mNN`, listed in `findings.retries`), and only then skipped; the Reviewer verdict is read behind the "[Subagent hand-back]" frame that Claude Code puts in front of a subagent's answer |
 | M-e | **A retry is told why (decided 4 December, Nisa, after pilot-mm01).** A failed attempt writes `retry.txt`: the failing tests with their messages (W2 format), the API differences per operation, code that does not load, a timeout. It goes before the first prompt of the next attempt through `prompts/module-retry.md`, in all three approaches (Single; Iterative's first call; the Multi-Agent orchestrator, which passes it unchanged to the Refactoring subagent). No metric reaches the model: the stopper does not fail on metrics. `run.json` records `retry_prompt_sha256`. | In pilot-mm01 all 16 failed attempts were "API changed"; the model did not know why and repeated the same change, and 5 modules were skipped. | #193; the orchestrator sentence is in the change of M-f |
-| M-f | **OpenAPI rule in the module prompts (decided 4 December, option (b)).** The module prompts of all three approaches carry the same paragraph: the REST API includes its OpenAPI schema and what has to stay the same in it. It names no smell, metric, threshold or test. Details, the fairness options and the consequences: addendum of 2026-12-04 to [`005`](005-week6-multiagent.md). | The stopper required the schema to stay exactly the same, but no prompt said so: in `mm01` 25 of 31 measured attempts failed on "API changed". | Single and Iterative: #196; Multi-Agent: branch `fix/multiagent-module-openapi-rule` *(not merged on 4 December)* |
+| M-f | **OpenAPI rule in the module prompts (decided 4 December, option (b)).** The module prompts of all three approaches carry the same paragraph: the REST API includes its OpenAPI schema and what has to stay the same in it. It names no smell, metric, threshold or test. Details, the fairness options and the consequences: addendum of 2026-12-04 to [`005`](005-week6-multiagent.md). | The stopper required the schema to stay exactly the same, but no prompt said so: in `mm01` 25 of 31 measured attempts failed on "API changed". | Single and Iterative: #196; Multi-Agent: branch `fix/multiagent-module-openapi-rule`, merged as #195 on 4 December |
 
 ### Other engine changes of Week 7
 
@@ -130,3 +130,38 @@ Decided by Nisa on 7 December 2026, before any mutation result of a main run; re
 - Measurements run at night on a computer that runs no experiment, with sleep turned off and the computer on power.
 
 Reason: a complex module is too slow to measure after every run. On the starting code Loans took 9 hours and its backup Reservations about 4–5 hours, because most tests reach these modules and mutmut runs every such test for each mutant; Search and Reports took 41–48 minutes ([`results/check/week7/mutation/`](../../results/check/week7/mutation/README.md)). The other options in #200 were feedback tests only for the complex module and leaving the complex level out as a deviation.
+
+## Addendum (2026-12-08): one run per approach
+
+**Decision (Nisa, with the team, 8 December 2026).** K5 (five main runs per approach) is given up. Getting one valid run took about a week for Multi-Agent and for Iterative (Multi-Agent: four module-mode runs from 29 November to 7 December, 99.93 USD at list price; [`results/analysis/week7/multiagent-week7.md`](../../results/analysis/week7/multiagent-week7.md)), and the analysis has to fit into Week 8. The study becomes a comparison of **one run per approach**, with the repeated Single runs as a measure of run-to-run spread. No further main runs are made.
+
+### Runs of the analysis
+
+Each approach is represented by its **first valid main run**, chosen by this order before the comparison was made. Single's other valid main runs give the range of a repeated run (minimum to maximum).
+
+| Run | Approach | Role in the analysis | Account | Outcome | Modules passed / skipped | Smells start → end | Note |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| sm02 | Single | run of the analysis (repetition 1) | exp-1 | success | 29 / 0 | 360 → 340 | |
+| sm03 | Single | Single range | exp-1 | success | 29 / 0 | 360 → 325 | |
+| sm04 | Single | Single range | exp-1 | success | 29 / 0 | 360 → 352 | |
+| sm05 | Single | Single range | exp-1 | failed | 29 / 0 | 360 → 344 | 1 confirmed held-out regression (T-ILL-25-b, module 18) |
+| im01 | Iterative | run of the analysis | exp-2 | success | 29 / 0 | 360 → 341 | Records in #213 (its commit title is wrong: it names a prompt change) |
+| mm03 | Multi-Agent | run of the analysis | nisa-max | success | 29 / 0 | 360 → 354 | Two usage-limit cuts (modules 14 and 25), restarted from the clean state (K4) |
+| pilot-mm02 | Multi-Agent | pilot, not in the analysis | exp-4 | no_improvement | 6 / 0 | 83 → 96 | Pilot code `ce03f54`; checks M-e and M-f before mm03; records in #214 |
+
+`sm01b` stays out of the analysis (threat 5); `stats.py` and `functional.py` leave it out through `stats.NOT_MAIN_RUNS` (#212). None of the three runs of the analysis had a failed stopper attempt.
+
+### Consequences
+
+- **Statistics.** The run-level tests of [`docs/metrics.md`](../metrics.md), section 5 (Kruskal-Wallis, Mann-Whitney with Holm, bootstrap intervals, Cliff's delta between approaches) need several runs per approach and are not reported. The comparison is descriptive: each approach's run against Single's range. Module-level tests over the 29 modules (before and after within a run; the three approaches paired by module) are reported as exploratory, because the modules are not independent. Section 5 of `docs/metrics.md` and `scripts/stats.py` are changed accordingly.
+- **Mutation score.** Replaces the "5th valid main run" of the addendum of 7 December: Reservations is measured on the starting code and on **sm02, im01 and mm03**; Search and Reports on the same three runs. Search and Reports of sm03–sm05 are optional, for Single's range. `docs/testing.md` is changed accordingly.
+- **K5, account and day plan.** No longer needed; the accounts used are in the table above.
+- **K11 point 4 (Reviewer only every N modules).** Closed without applying N: in mm03 the Reviewer read about 12 % of the context of the module calls and sent 4 of 29 modules back to Refactoring ([`multiagent-week7.md`](../../results/analysis/week7/multiagent-week7.md)). The Reviewer ran on every module.
+- **Engine changes during the main runs.** #205 and #206 (Multi-Agent only: the Analyzer call and the shell check) and #207 (all approaches: a `cd` inside `/work` is allowed between read-only shell commands) were merged on 6 December, after sm02–sm04 and before sm05, mm03 and im01. According to #207, none of the earlier `run.json` files had a command with `cd`, so the rule did not decide anything in sm02–sm04.
+- **Rubric.** The sampling recorded in `docs/metrics.md` (3 requirements from each module) gives 29 × 3 × 4 = 348 units of 460–1,255 lines each, too many to score by hand. The scope is an open team decision and is added here when it is taken.
+
+### Additional threats to validity
+
+7. **One run per approach.** A difference between approaches cannot be tested; it is only compared with Single's range over four runs. The run-to-run spread of Iterative and Multi-Agent is unknown.
+8. **Different accounts and computers.** Single ran on exp-1, Iterative on exp-2 and Multi-Agent on nisa-max, each on its own computer with its own build of the Docker image. Model (claude-sonnet-5-5), effort (high) and Claude Code version (2.1.308) are the same in all three. The number of usage-limit cuts depends on the account.
+9. **The shell rule changed between runs** (#207, see above).
