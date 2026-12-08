@@ -1,0 +1,5 @@
+These feedback tests passed before your changes and fail now:
+- T-ACC-44-a, T-ACC-45-a
+  TypeError: 'ChunkedIteratorResult' object is not subscriptable
+  at lms/access/reports.py:63
+

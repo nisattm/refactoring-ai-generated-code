@@ -1,0 +1,5 @@
+These feedback tests passed before your changes and fail now:
+- T-EVT-11-a, T-ROOM-03-a, T-ROOM-09-a, T-ROOM-44-a
+  sqlalchemy.exc.ArgumentError: Only '=', '!=', 'is_()', 'is_not()', 'is_distinct_from()', 'is_not_distinct_from()' operators can be used with None/True/False
+  at lms/rooms/rooms.py:270
+

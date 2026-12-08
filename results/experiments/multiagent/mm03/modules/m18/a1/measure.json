@@ -1,0 +1,26 @@
+{
+  "label": "mm03-modules-m18-a1",
+  "code_sha": "f9d9f82aa662a68d71a26628ae2a5aa1e203c2b0",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 79.1
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 348.4
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 38.9
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}

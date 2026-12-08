@@ -1,0 +1,8 @@
+These feedback tests passed before your changes and fail now:
+- T-PRT-13-a, T-PRT-15-a, T-PRT-17-a, T-PRT-19-a, T-PRT-21-a, T-PRT-23-a, T-PRT-25-a, T-PRT-29-a, T-PRT-31-a, T-PRT-33-a, T-PRT-43-a, T-PRT-45-a, T-PRT-47-a
+  AttributeError: module 'lms.api._common' has no attribute 'settings_and_common'. Did you mean: 'settings_and_now'?
+  at lms/api/printing.py:193
+- T-PRT-41-a
+  AttributeError: module 'lms.api._common' has no attribute 'settings_and_common'. Did you mean: 'settings_and_now'?
+  at lms/api/printing.py:184
+
