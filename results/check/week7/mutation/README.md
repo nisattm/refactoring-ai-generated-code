@@ -1,4 +1,4 @@
-# Mutation score of the starting code (Week 7)
+# Mutation score (Week 7)
 
 Mutation testing on one module per complexity level ([`docs/testing.md`](../../../../docs/testing.md), "Mutation score"; modules recorded in #190), on the starting code `v0-ai-baseline-ct` (code `dataset/lms/generated`, tests of `main` with the characterization tests).
 
@@ -8,11 +8,13 @@ Mutation testing on one module per complexity level ([`docs/testing.md`](../../.
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | simple | 9 Search | 272 | 228 | 44 | 0 | **83.8 %** | 83.8 % | 48 min |
 | medium | 10 Reports | 511 | 377 | 134 | 0 | **73.8 %** | 73.8 % | 41 min |
-| complex | 6 Reservations | 864 | 621 | 182 | 61 | **71.9 %** | 78.9 % | not measured (about 4–5 h, see below) |
+| complex | 6 Reservations (reference, repeated) | 864 | 649 | 215 | 0 | **75.1 %** | 75.1 % | 3 h 35 min |
+| *(complex, first measurement)* | *6 Reservations* | *864* | *621* | *182* | *61* | *71.9 %* | *78.9 %* | *not measured (sleep)* |
 | *(complex, not used)* | *5 Loans* | *955* | *685* | *225* | *45* | *71.7 %* | *76.4 %* | *9 h 0 min* |
 
-- **Both complex modules are too slow.** Loans took 9 hours (0.03 mutants per second), so its backup 6 Reservations was tried (#190: "if Loans takes too long"); Reservations was hardly faster (0.015–0.03 mutants per second). For every mutant mutmut runs each test that reaches the changed function, and the complex modules are reached by most tests. Measuring a complex module after every main run is not possible; **a decision is needed** (below).
-- **Reservations: time not measured.** The computer went to sleep for about 4 hours during the run; mutmut went on after waking up, so `seconds` includes the sleep. Before and after the sleep it ran at 0.015–0.03 mutants per second (the run took 8 h 10 min with the sleep, so roughly 4–5 hours without it). Some of its 61 timeouts may come from the sleep (mutants that were running when it started), so its score is given both without and with timeouts.
+- **Both complex modules are too slow.** Loans took 9 hours (0.03 mutants per second), so its backup 6 Reservations was tried (#190: "if Loans takes too long"); Reservations was hardly faster (0.015–0.03 mutants per second). For every mutant mutmut runs each test that reaches the changed function, and the complex modules are reached by most tests. Measuring a complex module after every main run is not possible; decision of 7 December: see "Schedule" below.
+- **Reservations, repeated (reference).** Repeated without sleep on 7 December (decision of 7 December): 75.1 %, **no timeouts**, 3 h 35 min. So the 61 timeouts of the first measurement all came from the sleep; 33 of those mutants survive in the repetition, which is why its score is lower than the first one counted with timeouts. All other 803 mutants have the same status in both measurements. The repeated value is the reference (`reservations-ref/`); the first measurement stays in `reservations/` for information.
+- **Reservations, first measurement: time not measured.** The computer went to sleep for about 4 hours during the run; mutmut went on after waking up, so `seconds` includes the sleep. Before and after the sleep it ran at 0.015–0.03 mutants per second (the run took 8 h 10 min with the sleep, so roughly 4–5 hours without it). Some of its 61 timeouts may come from the sleep (mutants that were running when it started), so its score is given both without and with timeouts.
 - No mutant ended as "no tests", "suspicious" or "segfault" in any module, so every mutant was checked.
 - Most of the time of Search and Reports is preparation, not mutants: mutmut runs the whole suite twice first (once to record which test reaches which function, once without mutants). The mutants themselves took about 5 min (Search) and 2 min (Reports). This preparation does not depend on the module, so each module costs at least about 40 minutes.
 
@@ -29,22 +31,32 @@ Mutation testing on one module per complexity level ([`docs/testing.md`](../../.
 | Reports | `overdue_items` | 11 |
 | Reports | `overdue_total`, `inventory` | 6 each |
 | Reports | `_csv_value`, `_bounds`, `month_range` | 3, 2, 1 |
-| Reservations | `create_reservation` | 73 |
-| Reservations | `fulfil_for_loan` | 21 |
+| Reservations | `create_reservation` | 101 |
+| Reservations | `fulfil_for_loan` | 23 |
 | Reservations | `cancel_reservation`, `_emit` | 15 each |
 | Reservations | `cancel_for_deactivation` | 13 |
 | Reservations | `get_reservation_or_404` | 10 |
 | Reservations | `release_copy`, `queue_position`, `process_expired`, `make_ready` | 5 each |
 
-The monthly summary report is the weakest place: 90 of its mutants survive, so the tests check little of its numbers. In Reservations most survivors are in `create_reservation` (73). In Search most survivors change the ranking of the results (`_token_score`, the order in `search_books`), which the tests check only in part.
+The monthly summary report is the weakest place: 90 of its mutants survive, so the tests check little of its numbers. In Reservations (reference measurement) most survivors are in `create_reservation` (101). In Search most survivors change the ranking of the results (`_token_score`, the order in `search_books`), which the tests check only in part.
 
-## Decision needed: the complex level
+## Schedule (decision of 7 December)
 
-Options (team decision, docs/testing.md is updated afterwards):
+Recorded in [`docs/testing.md`](../../../../docs/testing.md) and ADR 006 (#208): Search and Reports on every valid main run; Reservations only on the starting code (the reference above) and on the 5th valid main run of each approach (whatever its outcome; the last valid main run if an approach ends with fewer than five); the complex level is reported descriptively, without statistical tests.
 
-1. **Fewer measurements:** the complex module (Reservations) only on the starting code and on the last valid run of each approach (about 4–9 hours each, on a computer without experiments, overnight).
-2. **Fewer tests:** for the complex module only the feedback tests (about half the suite), so about half the time; the score is then not comparable with Search and Reports.
-3. **Leave the complex level out** of the mutation score and record it as a deviation; Search and Reports are measured on every valid run (about 45 minutes each).
+## Runs
+
+Final tag of each run (`exp/<approach>/<run>/final`), measured with `scripts/mutation/run_mutation.sh` and the tests of `main`. Files: `runs/<run>/<module>/` (`code` in `info.txt` is the folder the final tag was extracted to).
+
+| Run | Approach | Search | Reports | Note |
+| --- | --- | ---: | ---: | --- |
+| *starting code* | — | *83.8 % (272)* | *73.8 % (511)* | reference |
+| sm01b | Single | 85.4 % (281) | 76.2 % (554) | Not one of the five main runs (prompts before M-e/M-f, ADR 006); measured for information. Search time includes a sleep of the computer. |
+| sm02 | Single | 81.9 % (320) | 74.7 % (530) | Main run, repetition 1 |
+
+Numbers in brackets: mutants. No timeouts, "no tests", "suspicious" or "segfault" in any of these runs. A run's code has a different number of mutants than the starting code, because the refactoring changes the functions.
+
+Still to measure (Search and Reports): sm03, sm04 and sm05 (their final tags are now on GitHub), Multi-Agent mm03 (records in #210; its tags are on GitHub) and the Iterative runs as they finish. sm01b is not used in the analysis (ADR 006 threat 5; left out by `stats.NOT_MAIN_RUNS`).
 
 ## Method
 

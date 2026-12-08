@@ -1,0 +1,5 @@
+These feedback tests passed before your changes and fail now:
+- T-LOAN-14-a, T-LOAN-14-c, T-LOAN-14-e
+  sqlalchemy.exc.ArgumentError: Only '=', '!=', 'is_()', 'is_not()', 'is_distinct_from()', 'is_not_distinct_from()' operators can be used with None/True/False
+  at lms/loans/service.py:428
+

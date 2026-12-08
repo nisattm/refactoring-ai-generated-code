@@ -1,0 +1,32 @@
+run_label,schema_version,module_no,module_name,level,status,valid,files,sloc,units,mean_cc,max_cc,share_cc_high,mean_cognitive,max_cognitive,share_cognitive_high,mi_weighted,mi_mean,smells,smells_per_ksloc,duplication_pct,duplicated_lines
+mm03-final,1.0,1,Core,simple,generated,1,14,530,58,2.0172,5,0.0000,1.0517,5,0.0000,59.7304,67.5985,11,20.7547,0.0000,0
+mm03-final,1.0,2,Identity and access,complex,generated,1,11,554,50,2.1600,11,0.0200,1.1837,10,0.0000,56.2254,72.9405,6,10.8303,0.0000,0
+mm03-final,1.0,3,Members,complex,generated,1,6,724,48,2.3333,10,0.0000,1.3750,8,0.0000,41.0679,58.5840,8,11.0497,0.0000,0
+mm03-final,1.0,4,Catalog,complex,generated,1,8,906,94,1.9362,11,0.0106,0.9787,17,0.0106,42.2075,64.2524,13,14.3488,0.0000,0
+mm03-final,1.0,5,Loans and returns,complex,generated,1,5,602,35,2.6286,9,0.0000,1.6286,9,0.0000,48.1564,65.3185,9,14.9502,7.8484,58
+mm03-final,1.0,6,Reservations,complex,generated,1,5,598,42,2.1905,9,0.0000,1.2143,8,0.0000,39.9375,58.4648,12,20.0669,1.5584,12
+mm03-final,1.0,7,Fines and payments,complex,generated,1,5,471,25,1.6800,4,0.0000,0.6800,5,0.0000,47.7068,58.5706,7,14.8620,3.7479,22
+mm03-final,1.0,8,Notifications,medium,generated,1,5,565,51,1.3333,5,0.0000,0.3529,5,0.0000,54.3501,70.1388,14,24.7788,0.0000,0
+mm03-final,1.0,9,Search,simple,generated,1,4,220,14,3.5000,11,0.0714,2.0714,7,0.0000,49.1584,75.0715,2,9.0909,0.0000,0
+mm03-final,1.0,10,Reports,medium,generated,1,3,308,21,1.8095,4,0.0000,0.9000,4,0.0000,40.9661,62.9864,1,3.2468,0.0000,0
+mm03-final,1.0,11,Branches and transfers,medium,generated,1,7,492,42,1.6429,7,0.0000,0.5952,5,0.0000,56.6642,72.3489,5,10.1626,0.8982,6
+mm03-final,1.0,12,Purchasing,medium,generated,1,5,645,54,2.3704,7,0.0000,1.5185,8,0.0000,44.8710,67.7226,7,10.8527,2.6807,23
+mm03-final,1.0,13,"Audit log, import, export",complex,generated,1,10,881,68,2.7794,17,0.0147,2.2353,31,0.0147,41.3447,64.1450,15,17.0261,0.0000,0
+mm03-final,1.0,14,API layer,medium,generated,1,5,587,59,2.1525,9,0.0000,1.1207,8,0.0000,51.2315,62.2228,5,8.5179,2.4631,20
+mm03-final,1.0,15,Study rooms,complex,generated,1,11,1905,138,2.8986,16,0.0217,2.0725,15,0.0000,31.2737,43.6500,30,15.7480,1.3350,32
+mm03-final,1.0,16,Equipment loans,complex,generated,1,12,2155,140,2.4429,12,0.0071,1.6000,18,0.0071,34.5260,48.5656,34,15.7773,3.0798,83
+mm03-final,1.0,17,Digital resources,complex,generated,1,13,1791,141,2.3901,11,0.0071,1.5035,16,0.0071,39.1703,49.9670,13,7.2585,2.0017,46
+mm03-final,1.0,18,Interlibrary loans,complex,generated,1,11,1427,115,2.0609,7,0.0000,1.0609,8,0.0000,48.6258,59.5823,15,10.5116,3.0933,58
+mm03-final,1.0,19,Staff and shifts,complex,generated,1,12,1939,153,2.3595,8,0.0000,1.3464,8,0.0000,34.9899,44.7382,22,11.3461,2.0048,50
+mm03-final,1.0,20,Events,complex,generated,1,13,1625,110,2.6636,12,0.0091,1.6818,11,0.0000,41.9098,55.9815,19,11.6923,1.7627,37
+mm03-final,1.0,21,Course reserves,complex,generated,1,16,1957,148,2.2500,9,0.0000,1.2381,10,0.0000,43.9785,52.4481,14,7.1538,2.5420,65
+mm03-final,1.0,22,Donations,complex,generated,1,13,1738,115,2.9478,13,0.0087,2.0087,16,0.0087,37.8267,51.2699,11,6.3291,1.8756,41
+mm03-final,1.0,23,Preservation,complex,generated,1,11,1214,90,2.4444,17,0.0111,1.3333,8,0.0000,38.3485,52.6159,11,9.0610,2.9841,47
+mm03-final,1.0,24,Inventory counts,complex,generated,1,11,1056,70,2.4286,11,0.0143,1.4143,8,0.0000,42.9691,55.4585,7,6.6288,1.9076,26
+mm03-final,1.0,25,Purchase suggestions,complex,generated,1,12,1425,88,2.6136,9,0.0000,1.6364,9,0.0000,41.8508,59.1958,16,11.2281,0.8324,15
+mm03-final,1.0,26,Reading programs,complex,generated,1,12,1710,115,2.5217,12,0.0087,1.5263,11,0.0000,40.5753,55.4993,10,5.8480,1.6401,36
+mm03-final,1.0,27,Announcements and messages,complex,generated,1,11,1419,102,2.7255,14,0.0196,1.7157,11,0.0000,37.5484,55.2196,13,9.1614,2.5599,47
+mm03-final,1.0,28,Member cards and building access,complex,generated,1,13,1361,94,2.1915,9,0.0000,1.0638,7,0.0000,42.2829,51.4225,11,8.0823,1.6468,29
+mm03-final,1.0,29,Printing and copying,complex,generated,1,11,1047,66,2.5606,14,0.0152,1.4697,7,0.0000,42.8204,55.8964,11,10.5062,1.9090,26
+mm03-final,1.0,api/reports.py,API router reports (module 10 and 15-28 reports),medium,generated,1,1,251,18,1.3889,2,0.0000,0.3889,1,0.0000,38.6569,38.6569,2,7.9681,18.5185,55
+mm03-final,1.0,unassigned,unassigned,,unassigned,1,0,0,0,,,,,,,,,0,,,0
