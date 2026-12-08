@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-07T21:49:16+00:00",
+  "code": "/exp/measure/modules-m20-a1-r1",
+  "tests": "/exp/modules/m20/tests",
+  "valid": true,
+  "invalid_reasons": [],
+  "timeout_s": 7200,
+  "test_file_changes": {
+    "changed": [],
+    "added": [],
+    "removed": []
+  },
+  "sets": {
+    "feedback": {
+      "tests": 246,
+      "passed": 246,
+      "failed": 0,
+      "errors": 0,
+      "skipped": 0,
+      "missing": 0
+    }
+  }
+}

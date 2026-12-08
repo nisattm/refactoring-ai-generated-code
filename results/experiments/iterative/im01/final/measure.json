@@ -1,0 +1,26 @@
+{
+  "label": "im01-final",
+  "code_sha": "054f2dde42ae954b7d8dba92dea661aac6899a4a",
+  "set": "both",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 56.9
+    },
+    {
+      "name": "tests",
+      "exit": 1,
+      "seconds": 3492.2
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 25.4
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}
