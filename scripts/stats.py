@@ -2,17 +2,24 @@
 
     python scripts/stats.py [--runs-csv results/experiments/runs.csv ...] [--start-ref v0-ai-baseline]
         [--mode modules|single-piece|any] [--include ID,...] [--exclude ID,...] [--seed 20261204]
-        [--bootstrap 10000] [--out results/analysis/week7/stats]
+        [--bootstrap 10000] [--min-runs 5] [--out results/analysis/week7/stats]
 
 One run is one observation (unit of analysis, docs/metrics.md 5). Of several rows of one run ID the last one counts
 (``--rejudge-run`` adds a row). Only valid runs (``valid=true``) that started from ``--start-ref`` are used. Runs in
 ``NOT_MAIN_RUNS`` are valid but are not one of the five main runs of their approach; they are left out unless
 ``--include`` names them.
 
+**Run of the analysis.** Each approach is represented by its first valid main run (lowest ``repetition``, then
+``started_at``); the other runs of an approach give its range (minimum to maximum). This is the design of the decision
+of 8 December 2026 (ADR 006, addendum: one run per approach). The run-level tests below need several runs per
+approach: they are computed and reported only when every approach has at least ``--min-runs`` runs (default 5, the
+number of K5); otherwise the report says so and gives the descriptive comparison only.
+
 Per primary metric (the change from the start to the kept code, ``<metric>_best_delta``; in module mode the kept code
 is the final code, ADR 006 M-d) and per cost measure:
 
-- descriptive values per approach: n, median, quartiles, minimum, maximum, 95 % bootstrap interval of the median;
+- descriptive values per approach: the value of the run of the analysis, n, median, quartiles, minimum, maximum,
+  95 % bootstrap interval of the median (only with ``--min-runs`` runs);
 - Kruskal-Wallis test over the approaches (exact permutation p up to ``EXACT_LIMIT`` arrangements, otherwise a
   Monte Carlo permutation p with the fixed seed; the chi-square approximation is given next to it);
 - pairwise Mann-Whitney U tests (exact or Monte Carlo permutation p, two-sided) with the Holm correction over the three
@@ -25,7 +32,11 @@ From the analyzer files of each run (``final/analysis``) and of its starting mea
   complex; ``levels.csv``, rows "module mean"; item 2 of the Week 7 comparison list);
 - a Wilcoxon signed-rank test per run on the module values before and after (``modules.csv``; exact for up to
   ``WILCOXON_EXACT`` modules, otherwise the normal approximation). Module values are not independent (docs/metrics.md
-  5); the test is descriptive.
+  5); the test is descriptive;
+- the approaches compared on the same modules: the change of each module (final minus start) in the run of the
+  analysis of each approach, a Friedman test over the modules (chi-square approximation with ties) and pairwise
+  Wilcoxon signed-rank tests on the module changes with the Holm correction over the pairs. Exploratory, for the same
+  reason (``module_comparison.csv``).
 
 Quality against cost (item 6): the percent improvement of every primary metric next to the cost in USD and the Claude
 time of each run.
@@ -64,6 +75,7 @@ MONTE_CARLO = 20_000          # permutations drawn when there are more
 WILCOXON_EXACT = 20           # modules up to which the signed-rank p is exact
 ALPHA = 0.05
 CLIFF_THRESHOLDS = ((0.147, "negligible"), (0.33, "small"), (0.474, "medium"))
+MIN_RUNS = 5                  # runs per approach before the run-level tests are reported (ADR 006, K5)
 DEFAULT_RUNS = ["results/experiments/runs.csv"]
 DEFAULT_OUT = "results/analysis/week7/stats"
 
@@ -316,6 +328,30 @@ def wilcoxon(before: list[float], after: list[float]) -> dict:
     return result
 
 
+def friedman(blocks: list[list[float]]) -> dict:
+    """Friedman test: one block per module, one column per approach; ranks within a block, ties get mid-ranks.
+
+    Q = (k - 1) * (sum R_j^2 - n^2 k (k+1)^2 / 4) / (sum r_ij^2 - n k (k+1)^2 / 4), chi-square with k - 1 degrees of
+    freedom (the form that corrects for ties; without ties it equals 12 / (n k (k+1)) sum R_j^2 - 3 n (k+1)).
+    """
+    n = len(blocks)
+    k = len(blocks[0]) if blocks else 0
+    result = {"modules": n, "k": k, "q": None, "p": None, "p_method": ""}
+    if n < 2 or k < 2:
+        result["p_method"] = "not enough modules"
+        return result
+    rank_rows = [ranks(b) for b in blocks]
+    sums = [sum(r[j] for r in rank_rows) for j in range(k)]
+    centre = n * k * (k + 1) ** 2 / 4
+    denominator = sum(x * x for r in rank_rows for x in r) - centre
+    if denominator <= 0:
+        result["p_method"] = "all values equal"
+        return result
+    q = (k - 1) * (sum(x * x for x in sums) - n * centre) / denominator
+    result["q"], result["p"], result["p_method"] = q, chi2_sf(q, k - 1), "chi-square approximation"
+    return result
+
+
 # --- reading the records -------------------------------------------------------------------------------------------
 
 def number(text: str | None) -> float | None:
@@ -437,6 +473,25 @@ def module_pairs(row: dict, repo: Path, metric: str) -> tuple[list[float], list[
     return [b[k] for k in keys], [a[k] for k in keys]
 
 
+def analysis_run(rows: list[dict]) -> dict | None:
+    """The run of the analysis of an approach: its first valid main run (lowest repetition, then start time, then ID)."""
+    def key(row: dict):
+        rep = number(row.get("repetition"))
+        return (rep if rep is not None else math.inf, row.get("started_at") or "", row["run_id"])
+    return min(rows, key=key) if rows else None
+
+
+def module_changes(row: dict, repo: Path, metric: str) -> dict[str, float] | None:
+    """module number -> change of the metric (final minus start), from modules.csv of the run and of its start."""
+    after_dir = analysis_folder(row, repo)
+    before = repo / (row.get("baseline") or "") / "modules.csv"
+    if after_dir is None or not (after_dir / "modules.csv").is_file() or not before.is_file():
+        return None
+    b = {r["module_no"]: number(r.get(metric)) for r in read_csv(before)}
+    a = {r["module_no"]: number(r.get(metric)) for r in read_csv(after_dir / "modules.csv")}
+    return {k: a[k] - b[k] for k in b if k.isdigit() and k in a and b[k] is not None and a[k] is not None}
+
+
 # --- output --------------------------------------------------------------------------------------------------------
 
 def fmt(value, digits: int = 4) -> str:
@@ -546,12 +601,14 @@ def svg_scatter(title: str, x_label: str, y_label: str, points: list[tuple[float
 # --- the analysis --------------------------------------------------------------------------------------------------
 
 def analyse(used: list[dict], left_out: list[tuple[str, str]], repo: Path, out: Path, seed: int,
-            boot: int, settings: dict) -> dict:
+            boot: int, settings: dict, min_runs: int = MIN_RUNS) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     (out / "charts").mkdir(exist_ok=True)
     by_approach = {a: [r for r in used if r["approach"] == a] for a in APPROACHES}
     present = [a for a in APPROACHES if by_approach[a]]
     pairs = list(itertools.combinations(present, 2))
+    primary = {a: analysis_run(by_approach[a]) for a in present}
+    run_tests = len(present) >= 2 and all(len(by_approach[a]) >= min_runs for a in present)
     measures = [(f"{m}_best_delta", METRIC_LABELS[m] + " (change)", m) for m in PRIMARY] + \
                [(c, label, None) for c, label in COST.items()]
 
@@ -561,13 +618,22 @@ def analyse(used: list[dict], left_out: list[tuple[str, str]], repo: Path, out: 
               f"seed {seed}, {boot} bootstrap resamples. Sources: " +
               ", ".join(f"`{p}`" for p in settings["runs_csv"]) + ".", "",
               "Changes are final (kept) code minus start: lower is better for every metric except weighted MI. "
-              "With few runs per approach the tests have little power; effect sizes and descriptive values come "
-              "first (docs/metrics.md, section 5). Pairwise tests are reported for every metric; they are "
-              "confirmatory only where the Kruskal-Wallis test of that metric is below 0.05.", ""]
+              "Each approach is represented by its run of the analysis (its first valid main run); its other runs "
+              "give a range.", ""]
+    if run_tests:
+        report += ["With few runs per approach the tests have little power; effect sizes and descriptive values "
+                   "come first (docs/metrics.md, section 5). Pairwise tests are reported for every metric; they are "
+                   "confirmatory only where the Kruskal-Wallis test of that metric is below 0.05.", ""]
+    else:
+        report += [f"**No run-level test.** At least one approach has fewer than {min_runs} runs, so the "
+                   "Kruskal-Wallis and Mann-Whitney tests, the bootstrap intervals and Cliff's delta between "
+                   "approaches are not computed (ADR 006, addendum of 8 December: one run per approach). The "
+                   "comparison is descriptive; the module-level tests below are exploratory.", ""]
 
     report += ["## Runs", ""]
-    report += md_table(["Approach", "Runs", "Successful"],
-                       [[LABELS[a], ", ".join(r["run_id"] for r in by_approach[a]) or "–",
+    report += md_table(["Approach", "Run of the analysis", "Runs", "Successful"],
+                       [[LABELS[a], primary[a]["run_id"] if primary.get(a) else "–",
+                         ", ".join(r["run_id"] for r in by_approach[a]) or "–",
                          f"{sum(1 for r in by_approach[a] if r.get('run_successful') == 'true')} of "
                          f"{len(by_approach[a])}"] for a in APPROACHES])
     if left_out:
@@ -578,56 +644,70 @@ def analyse(used: list[dict], left_out: list[tuple[str, str]], repo: Path, out: 
         groups = {a: [v for v in (number(r.get(column)) for r in by_approach[a]) if v is not None] for a in present}
         for a in present:
             vals = groups[a]
-            ci = bootstrap_median_ci(vals, boot, rng)
-            descriptive.append([column, LABELS[a], len(vals),
+            ci = bootstrap_median_ci(vals, boot, rng) if run_tests else None
+            descriptive.append([column, LABELS[a], primary[a]["run_id"], number(primary[a].get(column)), len(vals),
                                 statistics.median(vals) if vals else None,
                                 quantile(vals, 0.25) if vals else None, quantile(vals, 0.75) if vals else None,
                                 min(vals) if vals else None, max(vals) if vals else None,
                                 ci[0] if ci else None, ci[1] if ci else None])
-        kw = kruskal_wallis([groups[a] for a in present], rng)
-        tests.append([column, kw["n"], kw["h"], kw["p"], kw["p_method"], kw["p_chi2"]])
-        mw = [mann_whitney(groups[a], groups[b], rng) for a, b in pairs]
-        adjusted = holm([m["p"] for m in mw])
-        for (a, b), m, adj in zip(pairs, mw, adjusted):
-            d = cliffs_delta(groups[a], groups[b])
-            pairwise.append([column, LABELS[a], LABELS[b], len(groups[a]), len(groups[b]), m["u"], m["p"],
-                             m["p_method"], adj, d, cliff_magnitude(d)])
+        if run_tests:
+            kw = kruskal_wallis([groups[a] for a in present], rng)
+            tests.append([column, kw["n"], kw["h"], kw["p"], kw["p_method"], kw["p_chi2"]])
+            mw = [mann_whitney(groups[a], groups[b], rng) for a, b in pairs]
+            adjusted = holm([m["p"] for m in mw])
+            for (a, b), m, adj in zip(pairs, mw, adjusted):
+                d = cliffs_delta(groups[a], groups[b])
+                pairwise.append([column, LABELS[a], LABELS[b], len(groups[a]), len(groups[b]), m["u"], m["p"],
+                                 m["p_method"], adj, d, cliff_magnitude(d)])
         if any(groups.values()):
             unit = "change" if metric else label
             (out / "charts" / f"{column}.svg").write_text(
                 svg_dot_plot(label, unit, {LABELS[a]: groups[a] for a in present}), encoding="utf-8", newline="\n")
 
-    d_header = ["measure", "approach", "n", "median", "q1", "q3", "min", "max", "ci95_low", "ci95_high"]
+    d_header = ["measure", "approach", "analysis_run", "analysis_value", "n", "median", "q1", "q3", "min", "max",
+                "ci95_low", "ci95_high"]
     t_header = ["measure", "n", "kruskal_h", "p", "p_method", "p_chi2"]
     p_header = ["measure", "a", "b", "n_a", "n_b", "u_a", "p", "p_method", "p_holm", "cliffs_delta", "magnitude"]
     write_csv(out / "descriptive.csv", d_header, descriptive)
-    write_csv(out / "kruskal_wallis.csv", t_header, tests)
-    write_csv(out / "pairwise.csv", p_header, pairwise)
+    for name, header, rows_ in (("kruskal_wallis.csv", t_header, tests), ("pairwise.csv", p_header, pairwise)):
+        if run_tests:
+            write_csv(out / name, header, rows_)
+        elif (out / name).exists():
+            (out / name).unlink()          # an older output with tests must not stay next to this one
 
-    report += ["", "## Primary metrics and cost per approach", "",
-               "Median [95 % bootstrap interval of the median] and the range of the runs.", ""]
+    if run_tests:
+        report += ["", "## Primary metrics and cost per approach", "",
+                   "Median [95 % bootstrap interval of the median] and the range of the runs.", ""]
+    else:
+        report += ["", "## Primary metrics and cost per approach", "",
+                   "The value of the run of the analysis; for an approach with more runs, the range of its runs "
+                   "(minimum … maximum, n).", ""]
     rows = []
     for column, label, _ in measures:
         row = [label]
         for a in present:
             d = next(x for x in descriptive if x[0] == column and x[1] == LABELS[a])
-            if d[2] == 0:
+            if d[4] == 0:
                 row.append("–")
+            elif run_tests:
+                ci = f" [{fmt(d[10])}, {fmt(d[11])}]" if d[10] is not None else ""
+                row.append(f"{fmt(d[5])}{ci}, {fmt(d[8])} … {fmt(d[9])}")
             else:
-                ci = f" [{fmt(d[8])}, {fmt(d[9])}]" if d[8] is not None else ""
-                row.append(f"{fmt(d[3])}{ci}, {fmt(d[6])} … {fmt(d[7])}")
+                spread = f" ({fmt(d[8])} … {fmt(d[9])}, n={d[4]})" if d[4] > 1 else ""
+                row.append(f"{fmt(d[3])}{spread}")
         rows.append(row)
-    report += md_table(["Measure"] + [LABELS[a] for a in present], rows)
+    report += md_table(["Measure"] + [f"{LABELS[a]} ({primary[a]['run_id']})" for a in present], rows)
 
-    report += ["", "## Kruskal-Wallis", ""]
-    report += md_table(["Measure", "n", "H", "p", "p method", "p (chi-square)"],
-                       [[next(l for c, l, _ in measures if c == t[0])] + t[1:] for t in tests])
-    report += ["", "## Pairwise Mann-Whitney U (Holm over the pairs of a measure) and Cliff's delta", "",
-               "Cliff's delta > 0: the first approach has the larger values (for a change of a lower-is-better "
-               "metric that means less improvement).", ""]
-    report += md_table(["Measure", "Pair", "n", "U", "p", "p Holm", "Cliff's delta", "Magnitude"],
-                       [[next(l for c, l, _ in measures if c == p[0]), f"{p[1]} – {p[2]}", f"{p[3]} / {p[4]}",
-                         p[5], p[6], p[8], p[9], p[10]] for p in pairwise])
+    if run_tests:
+        report += ["", "## Kruskal-Wallis", ""]
+        report += md_table(["Measure", "n", "H", "p", "p method", "p (chi-square)"],
+                           [[next(l for c, l, _ in measures if c == t[0])] + t[1:] for t in tests])
+        report += ["", "## Pairwise Mann-Whitney U (Holm over the pairs of a measure) and Cliff's delta", "",
+                   "Cliff's delta > 0: the first approach has the larger values (for a change of a lower-is-better "
+                   "metric that means less improvement).", ""]
+        report += md_table(["Measure", "Pair", "n", "U", "p", "p Holm", "Cliff's delta", "Magnitude"],
+                           [[next(l for c, l, _ in measures if c == p[0]), f"{p[1]} – {p[2]}", f"{p[3]} / {p[4]}",
+                             p[5], p[6], p[8], p[9], p[10]] for p in pairwise])
 
     # item 2: complexity levels
     level_rows = []
@@ -639,12 +719,18 @@ def analyse(used: list[dict], left_out: list[tuple[str, str]], repo: Path, out: 
             level_rows.append([row["run_id"], LABELS[row["approach"]], level] + [values.get(m) for m in LEVEL_METRICS])
     write_csv(out / "levels.csv", ["run_id", "approach", "level"] + [f"{m}_change" for m in LEVEL_METRICS],
               level_rows)
-    report += ["", "## Change per complexity level (median over the runs, rows \"module mean\" of levels.csv)", ""]
+    if run_tests:
+        report += ["", "## Change per complexity level (median over the runs, rows \"module mean\" of levels.csv)",
+                   ""]
+    else:
+        report += ["", "## Change per complexity level (run of the analysis, rows \"module mean\" of levels.csv)",
+                   ""]
     if level_rows:
         rows = []
         for level in LEVELS:
             for a in present:
-                vals = [r for r in level_rows if r[2] == level and r[1] == LABELS[a]]
+                vals = [r for r in level_rows if r[2] == level and r[1] == LABELS[a]
+                        and (run_tests or r[0] == primary[a]["run_id"])]
                 if vals:
                     rows.append([level, LABELS[a], len(vals)] +
                                 [statistics.median([v[3 + i] for v in vals if v[3 + i] is not None])
@@ -671,6 +757,56 @@ def analyse(used: list[dict], left_out: list[tuple[str, str]], repo: Path, out: 
     report += ["", "## Before and after per run (Wilcoxon signed-rank on module values, descriptive)", ""]
     report += (md_table(["Run", "Approach", "Metric", "Modules", "Changed", "W+", "p", "Method"], wil_rows)
                if wil_rows else ["No run has its module files in the repository."])
+
+    # the approaches on the same modules (runs of the analysis)
+    comp_rows, comp_pairs = [], []
+    for m in PRIMARY:
+        column = "smells" if m == "smell_count" else m
+        changes = {a: module_changes(primary[a], repo, column) for a in present}
+        have = [a for a in present if changes[a]]
+        if len(have) < 2:
+            continue
+        common = sorted(set.intersection(*(set(changes[a]) for a in have)), key=int)
+        blocks = [[changes[a][k] for a in have] for k in common]
+        fr = friedman(blocks)
+        comp_rows.append([m, " / ".join(primary[a]["run_id"] for a in have), len(common)] +
+                         [statistics.median([changes[a][k] for k in common]) if common else None for a in have] +
+                         [None] * (len(APPROACHES) - len(have)) + [fr["q"], fr["p"], fr["p_method"]])
+        tests_ = [(a, b, wilcoxon([changes[a][k] for k in common], [changes[b][k] for k in common]))
+                  for a, b in itertools.combinations(have, 2)]
+        adjusted = holm([w["p"] for _, _, w in tests_])
+        sign = 1 if m in HIGHER_IS_BETTER else -1          # a better change: larger MI, smaller everything else
+        for (a, b, w), adj in zip(tests_, adjusted):
+            a_better = sum(1 for k in common if sign * (changes[a][k] - changes[b][k]) > 0)
+            b_better = sum(1 for k in common if sign * (changes[b][k] - changes[a][k]) > 0)
+            comp_pairs.append([m, LABELS[a], LABELS[b], w["pairs"], w["nonzero"], a_better, b_better, w["w_plus"],
+                               w["p"], w["p_method"], adj])
+    write_csv(out / "module_comparison.csv",
+              ["metric", "runs", "modules"] + [f"median_change_{i + 1}" for i in range(len(APPROACHES))] +
+              ["friedman_q", "p", "p_method"], comp_rows)
+    write_csv(out / "module_comparison_pairs.csv",
+              ["metric", "a", "b", "modules", "differ", "a_better", "b_better", "w_plus", "p", "p_method", "p_holm"],
+              comp_pairs)
+    report += ["", "## The approaches on the same modules (runs of the analysis, exploratory)", "",
+               "Change of each module (final minus start) in the run of the analysis of each approach. Friedman test "
+               "over the modules and pairwise Wilcoxon signed-rank tests on the module changes, Holm over the pairs "
+               "of a metric. \"A better\" and \"B better\" count the modules where that approach improved the metric "
+               "more (a larger MI, a smaller value of every other metric); W+ is the signed-rank sum of the modules "
+               "where the second approach's change is larger. Modules depend on "
+               "each other and are refactored in one run, so they are not independent observations "
+               "(docs/metrics.md, section 5): the tests describe the pattern over the modules, they do not "
+               "generalise to new runs.", ""]
+    if comp_rows:
+        names = [LABELS[a] for a in present]
+        report += md_table(["Metric", "Runs", "Modules"] + [f"Median change, {n}" for n in names] +
+                           ["Friedman Q", "p", "Method"],
+                           [r[:3 + len(names)] + r[3 + len(APPROACHES):] for r in comp_rows])
+        report += [""] + md_table(["Metric", "Pair (A – B)", "Modules", "Differ", "A better", "B better", "W+", "p",
+                                   "p Holm"],
+                                  [[p[0], f"{p[1]} – {p[2]}", p[3], p[4], p[5], p[6], p[7], p[8], p[10]]
+                                   for p in comp_pairs])
+    else:
+        report += ["Fewer than two approaches have module files for their run of the analysis."]
 
     # item 6: quality against cost
     qc_rows = []
@@ -709,6 +845,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--exclude", default="", help="comma-separated run IDs to leave out")
     parser.add_argument("--seed", type=int, default=20261204)
     parser.add_argument("--bootstrap", type=int, default=10_000)
+    parser.add_argument("--min-runs", type=int, default=MIN_RUNS,
+                        help="runs per approach needed for the run-level tests (default: %(default)s, ADR 006 K5)")
     parser.add_argument("--repo", default=str(REPO))
     parser.add_argument("--out", default=DEFAULT_OUT)
     args = parser.parse_args(argv)
@@ -730,7 +868,7 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out) if Path(args.out).is_absolute() else repo / args.out
     settings = {"start_ref": args.start_ref, "mode": args.mode,
                 "runs_csv": [p.relative_to(repo).as_posix() if p.is_relative_to(repo) else str(p) for p in paths]}
-    summary = analyse(used, left_out, repo, out, args.seed, args.bootstrap, settings)
+    summary = analyse(used, left_out, repo, out, args.seed, args.bootstrap, settings, args.min_runs)
     print(f"{summary['runs']} runs used, {summary['left_out']} left out, {summary['charts']} charts -> {out}")
     return 0
 
