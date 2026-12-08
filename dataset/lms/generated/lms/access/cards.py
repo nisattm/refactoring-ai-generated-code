@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import datetime
+from decimal import Decimal
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.access.models import Card
 from lms.access.rules import (
+    CARD_ACTIVE,
+    CARD_EXPIRED,
     CARD_FEES,
     REPEAT_FEE,
     REPEAT_REPLACEMENTS,
@@ -31,6 +34,24 @@ def get_card_or_404(db: Session, card_no: str) -> Card:
     return card
 
 
+def _replacement_fee_amount(db: Session, today: datetime.date, new_card: Card, replaced: Card) -> Decimal:
+    """LIB-ACC-03, LIB-ACC-04: the fee of a replacement; the third one within a year costs more."""
+    first = today - datetime.timedelta(days=REPEAT_WINDOW_DAYS - 1)
+    earlier = db.scalar(
+        sa.select(sa.func.count())
+        .select_from(Card)
+        .where(
+            Card.member_id == new_card.member_id,
+            Card.replaces_id.is_not(None),
+            Card.issued_on >= first,
+            Card.id != new_card.id,
+        )
+    )
+    if (earlier or 0) + 1 >= REPEAT_REPLACEMENTS:
+        return REPEAT_FEE
+    return CARD_FEES[replaced.status]
+
+
 def issue_card(db: Session, now: datetime.datetime, actor: User, member: Member) -> Card:
     """LIB-ACC-01 to LIB-ACC-04."""
     today = now.date()
@@ -47,26 +68,22 @@ def issue_card(db: Session, now: datetime.datetime, actor: User, member: Member)
         )
 
     previous = latest_card(db, member.id)
-    replaces = previous if previous is not None and previous.status in CARD_FEES else None
+    replaced = previous if previous is not None and previous.status in CARD_FEES else None
     card = Card(
         member_id=member.id,
-        status="active",
+        status=CARD_ACTIVE,
         issued_on=today,
         expires_on=member.valid_until,
-        replaces_id=replaces.id if replaces is not None else None,
+        replaces_id=replaced.id if replaced is not None else None,
     )
     db.add(card)
     db.flush()
-    if replaces is not None:
-        first = today - datetime.timedelta(days=REPEAT_WINDOW_DAYS - 1)
-        earlier = db.scalar(
-            sa.select(sa.func.count())
-            .select_from(Card)
-            .where(Card.member_id == member.id, Card.replaces_id.is_not(None), Card.issued_on >= first, Card.id != card.id)
-        )
-        amount = REPEAT_FEE if (earlier or 0) + 1 >= REPEAT_REPLACEMENTS else CARD_FEES[replaces.status]
+
+    fee_amount: Decimal | None = None
+    if replaced is not None:
+        fee_amount = _replacement_fee_amount(db, today, card, replaced)
         fee = create_fee(
-            db, now, actor, member_id=member.id, loan_id=None, kind="card_replacement", amount=amount, card_id=card.id
+            db, now, actor, member_id=member.id, loan_id=None, kind="card_replacement", amount=fee_amount, card_id=card.id
         )
         card.fee_id = fee.id
     record(
@@ -82,7 +99,7 @@ def issue_card(db: Session, now: datetime.datetime, actor: User, member: Member)
             "expires_on": card.expires_on.isoformat(),
             "replaces_id": card.replaces_id,
             "fee_id": card.fee_id,
-            "fee_amount": format_amount(amount) if replaces is not None else None,
+            "fee_amount": format_amount(fee_amount) if fee_amount is not None else None,
         },
     )
     notify_access(
@@ -93,7 +110,7 @@ def issue_card(db: Session, now: datetime.datetime, actor: User, member: Member)
 
 def report_card(db: Session, now: datetime.datetime, actor: User, card: Card, reason: str) -> Card:
     """LIB-ACC-05."""
-    if card.status != "active":
+    if card.status != CARD_ACTIVE:
         raise Conflict("The card is not active", code="CARD_NOT_ACTIVE", details={"status": card.status})
     card.status = reason
     card.ended_on = now.date()
@@ -111,9 +128,9 @@ def report_card(db: Session, now: datetime.datetime, actor: User, card: Card, re
 
 def expire_cards(db: Session, today: datetime.date) -> int:
     """LIB-ACC-08: ``active`` cards with ``expires_on`` before today become ``expired``."""
-    cards = db.scalars(sa.select(Card).where(Card.status == "active", Card.expires_on < today)).all()
+    cards = db.scalars(sa.select(Card).where(Card.status == CARD_ACTIVE, Card.expires_on < today)).all()
     for card in cards:
-        card.status = "expired"
+        card.status = CARD_EXPIRED
         card.ended_on = today
     db.flush()
     return len(cards)

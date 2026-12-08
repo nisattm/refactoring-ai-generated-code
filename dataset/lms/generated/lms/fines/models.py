@@ -13,6 +13,11 @@ from lms.core.money import MoneyType
 from lms.core.timeutil import TZDateTime
 
 
+FEE_OPEN = "open"
+FEE_PAID = "paid"
+FEE_WAIVED = "waived"
+
+
 class Fee(Base):
     __tablename__ = "fees"
     __table_args__ = {"sqlite_autoincrement": True}
@@ -38,7 +43,7 @@ class Fee(Base):
     )
     amount: Mapped[Decimal] = mapped_column(MoneyType)
     paid_amount: Mapped[Decimal] = mapped_column(MoneyType, default=Decimal("0.00"))
-    status: Mapped[str] = mapped_column(sa.String(10), default="open", index=True)
+    status: Mapped[str] = mapped_column(sa.String(10), default=FEE_OPEN, index=True)
     created_on: Mapped[datetime.date] = mapped_column(sa.Date)
     waived_by: Mapped[int | None] = mapped_column(sa.ForeignKey("users.id"), default=None)
     waived_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
@@ -47,7 +52,7 @@ class Fee(Base):
     @property
     def outstanding(self) -> Decimal:
         """``amount`` − ``paid_amount`` for open fees, zero otherwise (``FeeOut``)."""
-        return self.amount - self.paid_amount if self.status == "open" else Decimal("0.00")
+        return self.amount - self.paid_amount if self.status == FEE_OPEN else Decimal("0.00")
 
 
 class Payment(Base):
