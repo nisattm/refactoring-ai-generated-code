@@ -102,6 +102,23 @@ def fits(
     return max_demand(intervals + [new], start, new[1]) <= cap
 
 
+def has_room(
+    db: Session,
+    type_id: int,
+    branch_id: int,
+    now: datetime.datetime,
+    new: Interval,
+    *,
+    exclude_loan_id: int | None = None,
+    exclude_reservation_id: int | None = None,
+) -> bool:
+    """LIB-EQ-27 for ``new`` against the stored loans and reservations of the type at the branch."""
+    intervals = existing_intervals(
+        db, type_id, branch_id, now, exclude_loan_id=exclude_loan_id, exclude_reservation_id=exclude_reservation_id
+    )
+    return fits(intervals, new, capacity(db, type_id, branch_id), now)
+
+
 def survives_removal_of_item(db: Session, item: EquipmentItem, now: datetime.datetime) -> bool:
     """The check of LIB-EQ-08 and LIB-EQ-10: without the item, demand never exceeds capacity from now on."""
     if item.status not in LENDABLE_STATUSES:
