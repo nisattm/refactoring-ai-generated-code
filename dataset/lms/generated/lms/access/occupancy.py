@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 from decimal import Decimal
 from typing import Any
@@ -18,46 +19,58 @@ from lms.core.money import format_amount
 from lms.core.timeutil import format_datetime
 from lms.members.models import Member
 
-DEFAULTS: dict[str, Any] = {"capacity": None, "guest_entry": True, "day_passes": True, "day_pass_price": DEFAULT_DAY_PASS_PRICE}
+
+@dataclasses.dataclass(frozen=True)
+class BranchSettings:
+    """The access settings of one branch; a branch without a record has the defaults (LIB-ACC-10)."""
+
+    capacity: int | None = None
+    guest_entry: bool = True
+    day_passes: bool = True
+    day_pass_price: Decimal = DEFAULT_DAY_PASS_PRICE
+
+    def as_audit_values(self) -> dict[str, Any]:
+        return {
+            name: format_amount(value) if isinstance(value, Decimal) else value
+            for name, value in dataclasses.asdict(self).items()
+        }
 
 
-def settings_of(db: Session, branch_id: int) -> dict[str, Any]:
-    """The settings of a branch; a branch without a record has the defaults (LIB-ACC-10)."""
+def settings_of(db: Session, branch_id: int) -> BranchSettings:
     row = db.get(AccessSettings, branch_id)
     if row is None:
-        return dict(DEFAULTS)
-    return {
-        "capacity": row.capacity,
-        "guest_entry": row.guest_entry,
-        "day_passes": row.day_passes,
-        "day_pass_price": row.day_pass_price,
-    }
+        return BranchSettings()
+    return BranchSettings(
+        capacity=row.capacity,
+        guest_entry=row.guest_entry,
+        day_passes=row.day_passes,
+        day_pass_price=row.day_pass_price,
+    )
 
 
 def settings_out(db: Session, branch_id: int) -> SettingsOut:
     values = settings_of(db, branch_id)
     return SettingsOut(
         branch_id=branch_id,
-        capacity=values["capacity"],
-        guest_entry=values["guest_entry"],
-        day_passes=values["day_passes"],
-        day_pass_price=format_amount(values["day_pass_price"]),
+        capacity=values.capacity,
+        guest_entry=values.guest_entry,
+        day_passes=values.day_passes,
+        day_pass_price=format_amount(values.day_pass_price),
     )
 
 
 def count_inside(db: Session, branch_id: int) -> tuple[int, int]:
     """(members, visitors) with an open visit at the branch."""
-    members = db.scalar(
-        sa.select(sa.func.count())
-        .select_from(Visit)
-        .where(Visit.branch_id == branch_id, Visit.left_at.is_(None), Visit.member_id.is_not(None))
-    )
-    visitors = db.scalar(
-        sa.select(sa.func.count())
-        .select_from(Visit)
-        .where(Visit.branch_id == branch_id, Visit.left_at.is_(None), Visit.day_pass_id.is_not(None))
-    )
-    return members or 0, visitors or 0
+
+    def count_open(*conditions: sa.ColumnElement[bool]) -> int:
+        stmt = (
+            sa.select(sa.func.count())
+            .select_from(Visit)
+            .where(Visit.branch_id == branch_id, Visit.left_at.is_(None), *conditions)
+        )
+        return db.scalar(stmt) or 0
+
+    return count_open(Visit.member_id.is_not(None)), count_open(Visit.day_pass_id.is_not(None))
 
 
 def occupancy(db: Session, branch_id: int) -> int:
@@ -79,20 +92,16 @@ def update_settings(
                 details={"occupancy": inside},
             )
     old = settings_of(db, branch_id)
-    new = {**old, **fields}
+    new = dataclasses.replace(old, **fields)
     row = db.get(AccessSettings, branch_id)
     if row is None:
         row = AccessSettings(branch_id=branch_id)
         db.add(row)
-    row.capacity = new["capacity"]
-    row.guest_entry = new["guest_entry"]
-    row.day_passes = new["day_passes"]
-    row.day_pass_price = new["day_pass_price"]
+    row.capacity = new.capacity
+    row.guest_entry = new.guest_entry
+    row.day_passes = new.day_passes
+    row.day_pass_price = new.day_pass_price
     db.flush()
-
-    def plain(values: dict[str, Any]) -> dict[str, Any]:
-        return {k: format_amount(v) if isinstance(v, Decimal) else v for k, v in values.items()}
-
     record(
         db,
         at=now,
@@ -100,7 +109,7 @@ def update_settings(
         actor_user_id=actor.id,
         entity_type="access_settings",
         entity_id=branch_id,
-        details=changes(plain(old), plain(new)),
+        details=changes(old.as_audit_values(), new.as_audit_values()),
     )
     return settings_out(db, branch_id)
 
@@ -109,7 +118,7 @@ def occupancy_out(db: Session, branch_id: int) -> OccupancyOut:
     """LIB-ACC-12."""
     members, visitors = count_inside(db, branch_id)
     inside = members + visitors
-    capacity = settings_of(db, branch_id)["capacity"]
+    capacity = settings_of(db, branch_id).capacity
     return OccupancyOut(
         branch_id=branch_id,
         inside=inside,

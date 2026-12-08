@@ -9,9 +9,9 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.access.models import DayPass, DeniedScan, Visit
+from lms.access.rules import PASS_UNUSED, PASS_USED, day_start
 from lms.access.schemas import VisitsReportOut
 from lms.branches.models import Branch
-from lms.core.clock import LOCAL_TZ
 from lms.core.money import ZERO, format_amount
 
 
@@ -41,8 +41,8 @@ def _mean_minutes(visits: list[Visit]) -> str | None:
 def visits_report(
     db: Session, first: datetime.date, last: datetime.date, branch_id: int | None
 ) -> list[VisitsReportOut]:
-    start = datetime.datetime.combine(first, datetime.time.min, LOCAL_TZ)
-    end = datetime.datetime.combine(last + datetime.timedelta(days=1), datetime.time.min, LOCAL_TZ)
+    start = day_start(first)
+    end = day_start(last + datetime.timedelta(days=1))
     stmt = sa.select(Visit).where(Visit.entered_at >= start, Visit.entered_at < end).order_by(Visit.id)
     if branch_id is not None:
         stmt = stmt.where(Visit.branch_id == branch_id)
@@ -61,7 +61,7 @@ def visits_report(
                 for p in db.scalars(
                     sa.select(DayPass).where(
                         DayPass.branch_id == bid,
-                        DayPass.status.in_(("used", "unused")),
+                        DayPass.status.in_((PASS_USED, PASS_UNUSED)),
                         DayPass.sold_at >= start,
                         DayPass.sold_at < end,
                     )
