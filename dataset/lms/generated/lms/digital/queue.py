@@ -46,6 +46,21 @@ def cancel_hold(
     return hold
 
 
+def cancel_open_holds(
+    db: Session, now: datetime.datetime, actor_id: int | None, reason: str, *conditions: sa.ColumnElement[bool]
+) -> list[DigitalHold]:
+    """Cancel every ``waiting`` or ``ready`` hold that matches ``conditions``, oldest first."""
+    stmt = (
+        sa.select(DigitalHold)
+        .where(DigitalHold.status.in_(("waiting", "ready")), *conditions)
+        .order_by(DigitalHold.created_at, DigitalHold.id)
+    )
+    holds = list(db.scalars(stmt))
+    for hold in holds:
+        cancel_hold(db, now, actor_id, hold, reason)
+    return holds
+
+
 def move_queue(db: Session, now: datetime.datetime, actor_id: int | None, resource: DigitalResource) -> int:
     """LIB-DIG-26: returns the number of holds that became ``ready``."""
     if not resource.is_active or resource.kind != "ebook":
