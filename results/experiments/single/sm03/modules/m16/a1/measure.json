@@ -1,0 +1,26 @@
+{
+  "label": "sm03-modules-m16-a1",
+  "code_sha": "6b29667f78d1a6f599606dc462380709591a772a",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 33.7
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 256.4
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 20.2
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}

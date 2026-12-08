@@ -1,0 +1,26 @@
+{
+  "label": "sm04-modules-m09-a1",
+  "code_sha": "114f48c07966a9e5d75bc9fdaf72d5df41d1f3af",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 59.4
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 43.6
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 57.1
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}

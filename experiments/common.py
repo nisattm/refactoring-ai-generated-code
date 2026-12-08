@@ -36,6 +36,7 @@ import json
 import os
 import platform
 import re
+import posixpath
 import shlex
 import shutil
 import socket
@@ -675,7 +676,15 @@ SHELL_RULE_DECISIONS = (
     {"at": "2026-11-24T20:35:00+03:00", "decision": "The list was incomplete: xargs counts as read-only when the command "
      "it runs is on the list and has no option that writes (xargs wc -l is valid; xargs rm and xargs sed -i are not); "
      "the options of xargs itself (-0, -n, -I, ...) are free. No other command is added."},
+    {"at": "2026-12-06T16:30:00+03:00", "decision": "Before the Multi-Agent run mm03, with no metric of it seen (mm02 "
+     "was invalid in the Analyzer call before any module ran): `cd` with exactly one path is allowed between the "
+     "commands of the list, because it changes no file. An absolute path must stay inside /work after it is "
+     "normalized; a relative path has no limit, because Claude Code keeps the folder of a cd for the next Bash call, so "
+     "the engine cannot know where it starts (the read-only commands can read any folder anyway). `cd` without a path, "
+     "`cd ~`, `cd -`, options, variables and wildcards are not allowed. No other command is added. Checked first: none "
+     "of the 298 run.json files of the repository has a command with cd, so no run is judged again."},
 )
+SHELL_WORK = "/work"                         # the model's folder in the container: a cd may not leave it
 _XARGS_VALUE_SHORT = set("nLIsPdEa")        # -n 1, -L 1, -I {}, -s N, -P N, -d C, -E END, -a FILE: the value is the next word
 _XARGS_VALUE_LONG = {"--max-args", "--max-chars", "--max-procs", "--delimiter", "--arg-file", "--process-slot-var"}
 _FIND_ACTIONS = {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
@@ -686,7 +695,7 @@ def classify_shell(command: str) -> tuple[bool, str]:
     """``(True, "")`` if ``command`` only chains commands of ``READ_ONLY_COMMANDS`` (pipes, ``&&``, ``||``, ``;``)
     without anything that writes, deletes or runs another program; otherwise ``(False, why)``. Redirections are not
     allowed, except ``2>/dev/null``; substitutions, background jobs and unknown commands (``python``, ``echo``, ...)
-    are not either. ``xargs`` is read-only if the command it runs is (``xargs wc -l``; ``xargs rm`` is not). Options that make an allowed command write (``find -delete``/``-exec``/``-fprint*``,
+    are not either. A ``cd`` is allowed between them (``cd /work && ls``; see ``_cd_problem``). ``xargs`` is read-only if the command it runs is (``xargs wc -l``; ``xargs rm`` is not). Options that make an allowed command write (``find -delete``/``-exec``/``-fprint*``,
     ``sort -o``) are not allowed, and ``uniq`` takes at most one file (the second would be its output)."""
     if not command.strip():
         return False, "empty command"
@@ -714,6 +723,11 @@ def classify_shell(command: str) -> tuple[bool, str]:
         i += 1
     for stage in (s for s in stages if s):
         name, args, via = stage[0], stage[1:], ""
+        if name == "cd":
+            problem = _cd_problem(args)
+            if problem:
+                return False, problem
+            continue
         if name == "xargs":
             name, args = _xargs_command(args)
             via = "xargs runs "
@@ -723,6 +737,21 @@ def classify_shell(command: str) -> tuple[bool, str]:
         if problem:
             return False, via + problem
     return True, ""
+
+
+def _cd_problem(args: list[str]) -> str:
+    """Why a ``cd`` is not allowed ("" if it is; decision of 6 December 2026). Claude Code keeps the folder of a cd for
+    the next Bash call, so a relative path cannot be resolved and is not limited; an absolute one must stay in /work."""
+    if len(args) != 1:
+        return "cd needs exactly one path" if not args else "cd with more than one argument"
+    path = args[0]
+    if path.startswith("-") or path.startswith("~") or any(c in path for c in "$*?[{"):
+        return f"cd {path}: an option, ~, -, a variable or a wildcard is not allowed"
+    if path.startswith("/"):
+        target = posixpath.normpath(path)
+        if not (target == SHELL_WORK or target.startswith(SHELL_WORK + "/")):
+            return f"cd {path} leaves {SHELL_WORK}"
+    return ""
 
 
 def _xargs_command(args: list[str]) -> tuple[str | None, list[str]]:

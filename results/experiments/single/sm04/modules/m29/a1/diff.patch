@@ -1,0 +1,245 @@
+diff --git a/lms/printing/eligibility.py b/lms/printing/eligibility.py
+new file mode 100644
+index 0000000..bc7178f
+--- /dev/null
++++ b/lms/printing/eligibility.py
+@@ -0,0 +1,31 @@
++"""Checks shared by the operations of module 29 (LIB-PRT-07, LIB-PRT-13, LIB-PRT-27)."""
++
++from __future__ import annotations
++
++import datetime
++
++from lms.core.errors import Conflict
++from lms.members.models import Member
++from lms.printing.models import Printer, PrintJob
++
++
++def require_not_passive(member: Member) -> None:
++    if member.status == "passive":
++        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
++
++
++def require_valid_membership(member: Member, today: datetime.date) -> None:
++    """The member is not passive and the membership has not expired."""
++    require_not_passive(member)
++    if today > member.valid_until:
++        raise Conflict("The membership has expired", code="MEMBERSHIP_EXPIRED")
++
++
++def require_printer_active(printer: Printer) -> None:
++    if printer.status != "active":
++        raise Conflict("The printer is not available", code="PRINTER_UNAVAILABLE", details={"status": printer.status})
++
++
++def require_queued(job: PrintJob) -> None:
++    if job.status != "queued":
++        raise Conflict("The print job is not queued", code="PRINT_JOB_NOT_QUEUED", details={"status": job.status})
+diff --git a/lms/printing/jobs.py b/lms/printing/jobs.py
+index cc4a671..5124e50 100644
+--- a/lms/printing/jobs.py
++++ b/lms/printing/jobs.py
+@@ -21,6 +21,12 @@ from lms.fines.service import accrued_late_fees, create_fee, outstanding_fees
+ from lms.members.models import Member
+ from lms.notifications.service import notify_printing
+ from lms.printing import quota
++from lms.printing.eligibility import (
++    require_not_passive,
++    require_printer_active,
++    require_queued,
++    require_valid_membership,
++)
+ from lms.printing.models import Printer, PrintJob, PrintJobPackUse, PrintPack
+ from lms.printing.rules import (
+     DAILY_PAGE_LIMIT,
+@@ -32,6 +38,7 @@ from lms.printing.rules import (
+     sheets_of,
+ )
+ from lms.printing.schemas import ProcessOut, RefusedOut, ReleaseByCardOut
++from lms.printing.quota import Payment
+ from lms.printing.usage import cancel_job
+ 
+ 
+@@ -94,12 +101,8 @@ def send_job(
+ ) -> PrintJob:
+     """LIB-PRT-07 to LIB-PRT-10."""
+     today = now.date()
+-    if member.status == "passive":
+-        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
+-    if today > member.valid_until:
+-        raise Conflict("The membership has expired", code="MEMBERSHIP_EXPIRED")
+-    if printer.status != "active":
+-        raise Conflict("The printer is not available", code="PRINTER_UNAVAILABLE", details={"status": printer.status})
++    require_valid_membership(member, today)
++    require_printer_active(printer)
+     if color and not printer.color:
+         raise Conflict("The printer cannot print in color", code="PRINTER_NO_COLOR")
+     if duplex and not printer.duplex:
+@@ -151,8 +154,7 @@ def send_job(
+ 
+ def cancel(db: Session, now: datetime.datetime, actor: User, job: PrintJob) -> PrintJob:
+     """LIB-PRT-12."""
+-    if job.status != "queued":
+-        raise Conflict("The print job is not queued", code="PRINT_JOB_NOT_QUEUED", details={"status": job.status})
++    require_queued(job)
+     cancel_job(db, now, actor.id, job, None)
+     return job
+ 
+@@ -170,15 +172,28 @@ def release_job(
+     check_inside: bool,
+ ) -> PrintJob:
+     """LIB-PRT-13 to LIB-PRT-18. Every check runs before the first change, so a refused job is left untouched."""
+-    if job.status != "queued":
+-        raise Conflict("The print job is not queued", code="PRINT_JOB_NOT_QUEUED", details={"status": job.status})
++    require_queued(job)
+     member = db.get(Member, job.member_id)
+     printer = db.get(Printer, job.printer_id)
+     assert member is not None and printer is not None
+-    if member.status == "passive":
+-        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
+-    if printer.status != "active":
+-        raise Conflict("The printer is not available", code="PRINTER_UNAVAILABLE", details={"status": printer.status})
++    payment = _check_release(db, now, holidays, job, member, printer, check_inside=check_inside)
++    _apply_release(db, now, actor, job, member, printer, payment)
++    return job
++
++
++def _check_release(
++    db: Session,
++    now: datetime.datetime,
++    holidays: Container[datetime.date],
++    job: PrintJob,
++    member: Member,
++    printer: Printer,
++    *,
++    check_inside: bool,
++) -> Payment:
++    """The checks of LIB-PRT-13 to LIB-PRT-17 after the job is known to be queued; returns the payment plan."""
++    require_not_passive(member)
++    require_printer_active(printer)
+     if not branch_open_now(db, now, holidays, printer.branch_id):
+         raise Conflict("The branch is not open now", code="BRANCH_NOT_OPEN", details={"branch_id": printer.branch_id})
+     if check_inside:
+@@ -201,7 +216,12 @@ def release_job(
+                 code="MEMBER_BLOCKED_BY_DEBT",
+                 details={"amount": format_amount(payment.amount)},
+             )
++    return payment
++
+ 
++def _apply_release(
++    db: Session, now: datetime.datetime, actor: User, job: PrintJob, member: Member, printer: Printer, payment: Payment
++) -> None:
+     printer.paper_left -= job.sheets
+     job.status = "printed"
+     job.released_at = now
+@@ -243,7 +263,6 @@ def release_job(
+             "amount": format_amount(payment.amount),
+         },
+     )
+-    return job
+ 
+ 
+ def release_by_card(
+diff --git a/lms/printing/packs.py b/lms/printing/packs.py
+index 5a65d83..9546cd7 100644
+--- a/lms/printing/packs.py
++++ b/lms/printing/packs.py
+@@ -13,6 +13,7 @@ from lms.core.errors import Conflict
+ from lms.core.money import format_amount
+ from lms.fines.service import create_fee
+ from lms.members.models import Member
++from lms.printing.eligibility import require_valid_membership
+ from lms.printing.models import PrintPack
+ from lms.printing.rules import PACK_LIMIT, PACK_PAGES, PACK_PRICE
+ 
+@@ -27,10 +28,7 @@ def pack_list_stmt(member_id: int, with_pages_left: bool | None) -> sa.Select[tu
+ def buy_pack(db: Session, now: datetime.datetime, actor: User, member: Member) -> PrintPack:
+     """LIB-PRT-27."""
+     today = now.date()
+-    if member.status == "passive":
+-        raise Conflict("The member is passive", code="MEMBER_PASSIVE")
+-    if today > member.valid_until:
+-        raise Conflict("The membership has expired", code="MEMBERSHIP_EXPIRED")
++    require_valid_membership(member, today)
+     with_pages = db.scalar(
+         sa.select(sa.func.count()).select_from(PrintPack).where(PrintPack.member_id == member.id, PrintPack.pages_left > 0)
+     )
+@@ -41,9 +39,7 @@ def buy_pack(db: Session, now: datetime.datetime, actor: User, member: Member) -
+     pack = PrintPack(member_id=member.id, pages=PACK_PAGES, pages_left=PACK_PAGES, bought_on=today)
+     db.add(pack)
+     db.flush()
+-    fee = create_fee(
+-        db, now, actor, member_id=member.id, loan_id=None, kind="print_pack", amount=PACK_PRICE
+-    )
++    fee = create_fee(db, now, actor, member_id=member.id, loan_id=None, kind="print_pack", amount=PACK_PRICE)
+     pack.fee_id = fee.id
+     record(
+         db,
+diff --git a/lms/printing/quota.py b/lms/printing/quota.py
+index dae1a97..43f405c 100644
+--- a/lms/printing/quota.py
++++ b/lms/printing/quota.py
+@@ -33,8 +33,9 @@ def day_bounds(day: datetime.date) -> tuple[datetime.datetime, datetime.datetime
+ 
+ 
+ def _released_between(
+-    db: Session, member_id: int, start: datetime.datetime, end: datetime.datetime, *columns: sa.ColumnElement[int]
++    member_id: int, start: datetime.datetime, end: datetime.datetime, *columns: sa.ColumnElement
+ ) -> sa.Select:
++    """The ``columns`` of the member's printed jobs released in ``[start, end)``."""
+     return sa.select(*columns).where(
+         PrintJob.member_id == member_id,
+         PrintJob.status == "printed",
+@@ -46,7 +47,7 @@ def _released_between(
+ def free_pages_used(db: Session, member_id: int, first: datetime.date) -> int:
+     """Free pages taken by the printed jobs released in the month starting on ``first``."""
+     start, end = month_bounds(first)
+-    stmt = _released_between(db, member_id, start, end, sa.func.coalesce(sa.func.sum(PrintJob.free_pages), 0))
++    stmt = _released_between(member_id, start, end, sa.func.coalesce(sa.func.sum(PrintJob.free_pages), 0))
+     return int(db.scalar(stmt) or 0)
+ 
+ 
+@@ -56,19 +57,21 @@ def free_pages_left(db: Session, member_id: int, membership_type: str, first: da
+ 
+ 
+ def pages_printed(db: Session, member_id: int, start: datetime.datetime, end: datetime.datetime) -> int:
+-    stmt = _released_between(db, member_id, start, end, sa.func.coalesce(sa.func.sum(PrintJob.pages * PrintJob.copies), 0))
++    stmt = _released_between(member_id, start, end, sa.func.coalesce(sa.func.sum(PrintJob.pages * PrintJob.copies), 0))
+     return int(db.scalar(stmt) or 0)
+ 
+ 
++def _queued_of(member_id: int, *columns: sa.ColumnElement) -> sa.Select:
++    return sa.select(*columns).where(PrintJob.member_id == member_id, PrintJob.status == "queued")
++
++
+ def queued_pages(db: Session, member_id: int) -> int:
+-    stmt = sa.select(sa.func.coalesce(sa.func.sum(PrintJob.pages * PrintJob.copies), 0)).where(
+-        PrintJob.member_id == member_id, PrintJob.status == "queued"
+-    )
++    stmt = _queued_of(member_id, sa.func.coalesce(sa.func.sum(PrintJob.pages * PrintJob.copies), 0))
+     return int(db.scalar(stmt) or 0)
+ 
+ 
+ def queued_count(db: Session, member_id: int) -> int:
+-    stmt = sa.select(sa.func.count()).select_from(PrintJob).where(PrintJob.member_id == member_id, PrintJob.status == "queued")
++    stmt = _queued_of(member_id, sa.func.count()).select_from(PrintJob)
+     return int(db.scalar(stmt) or 0)
+ 
+ 
+@@ -90,16 +93,7 @@ def pack_pages_left(db: Session, member_id: int) -> int:
+ def amount_charged(db: Session, member_id: int, first: datetime.date) -> Decimal:
+     """Printing fees of the printed jobs released in the month."""
+     start, end = month_bounds(first)
+-    stmt = (
+-        sa.select(Fee.amount)
+-        .join(PrintJob, PrintJob.fee_id == Fee.id)
+-        .where(
+-            PrintJob.member_id == member_id,
+-            PrintJob.status == "printed",
+-            PrintJob.released_at >= start,
+-            PrintJob.released_at < end,
+-        )
+-    )
++    stmt = _released_between(member_id, start, end, Fee.amount).select_from(PrintJob).join(Fee, PrintJob.fee_id == Fee.id)
+     return sum(db.scalars(stmt), ZERO)

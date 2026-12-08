@@ -1,0 +1,32 @@
+run_label,schema_version,module_no,module_name,level,status,valid,files,sloc,units,mean_cc,max_cc,share_cc_high,mean_cognitive,max_cognitive,share_cognitive_high,mi_weighted,mi_mean,smells,smells_per_ksloc,duplication_pct,duplicated_lines
+im01-modules-m14-a1-r1,1.0,1,Core,simple,generated,1,14,513,55,2.0727,5,0.0000,1.1132,5,0.0000,59.5708,67.6987,10,19.4932,0.0000,0
+im01-modules-m14-a1-r1,1.0,2,Identity and access,complex,generated,1,9,525,37,2.7568,22,0.0270,1.7778,23,0.0278,52.7354,65.0857,7,13.3333,0.0000,0
+im01-modules-m14-a1-r1,1.0,3,Members,complex,generated,1,6,660,31,3.4516,21,0.0645,2.5806,25,0.0323,41.9101,58.3908,7,10.6061,0.0000,0
+im01-modules-m14-a1-r1,1.0,4,Catalog,complex,generated,1,8,837,72,2.3611,16,0.0417,1.5000,18,0.0139,41.4274,65.2127,10,11.9474,2.1448,24
+im01-modules-m14-a1-r1,1.0,5,Loans and returns,complex,generated,1,5,512,19,4.1053,14,0.1053,3.1053,14,0.0000,48.8618,66.1300,7,13.6719,10.7084,65
+im01-modules-m14-a1-r1,1.0,6,Reservations,complex,generated,1,5,521,30,3.0000,14,0.0333,2.2333,14,0.0000,40.2208,57.2335,9,17.2745,5.9361,39
+im01-modules-m14-a1-r1,1.0,7,Fines and payments,complex,generated,1,5,448,22,2.0909,6,0.0000,1.0455,6,0.0000,43.6179,54.9448,6,13.3929,2.1622,12
+im01-modules-m14-a1-r1,1.0,8,Notifications,medium,generated,1,5,588,42,1.5000,7,0.0000,0.5952,8,0.0000,53.7928,70.3717,15,25.5102,0.0000,0
+im01-modules-m14-a1-r1,1.0,9,Search,simple,generated,1,4,208,15,3.4000,11,0.0667,2.0667,7,0.0000,49.0515,74.9641,3,14.4231,0.0000,0
+im01-modules-m14-a1-r1,1.0,10,Reports,medium,generated,1,3,245,14,2.6429,6,0.0000,2.0833,5,0.0000,43.9804,64.0664,2,8.1633,0.0000,0
+im01-modules-m14-a1-r1,1.0,11,Branches and transfers,medium,generated,1,7,450,21,3.1429,17,0.0476,2.1905,16,0.0476,55.8376,67.1840,5,11.1111,1.0733,6
+im01-modules-m14-a1-r1,1.0,12,Purchasing,medium,generated,1,5,609,43,2.7209,19,0.0465,2.0233,27,0.0465,45.6970,67.5969,5,8.2102,4.9872,39
+im01-modules-m14-a1-r1,1.0,13,"Audit log, import, export",complex,generated,1,10,805,42,3.9762,36,0.0714,4.0488,63,0.0732,42.4721,62.6166,12,14.9068,0.9921,10
+im01-modules-m14-a1-r1,1.0,14,API layer,medium,generated,1,5,492,44,2.1591,9,0.0000,1.1628,6,0.0000,50.2589,61.2074,5,10.1626,4.6296,30
+im01-modules-m14-a1-r1,1.0,15,Study rooms,complex,generated,1,11,1796,110,3.5455,18,0.0727,2.8807,19,0.0092,30.9087,43.7525,30,16.7038,2.6782,59
+im01-modules-m14-a1-r1,1.0,16,Equipment loans,complex,generated,1,11,2018,110,3.0545,20,0.0545,2.2385,29,0.0275,33.3859,46.7331,30,14.8662,3.4539,85
+im01-modules-m14-a1-r1,1.0,17,Digital resources,complex,generated,1,13,1689,115,2.8522,23,0.0348,1.9825,24,0.0263,36.4612,47.9775,16,9.4731,2.6950,57
+im01-modules-m14-a1-r1,1.0,18,Interlibrary loans,complex,generated,1,10,1370,92,2.6848,17,0.0109,1.7556,20,0.0111,36.7353,53.1793,14,10.2190,3.2872,57
+im01-modules-m14-a1-r1,1.0,19,Staff and shifts,complex,generated,1,10,1886,115,2.9739,19,0.0522,1.9565,20,0.0087,30.7186,41.0183,29,15.3765,3.3862,79
+im01-modules-m14-a1-r1,1.0,20,Events,complex,generated,1,12,1597,87,3.2414,18,0.0690,2.3218,23,0.0345,40.5004,53.1745,18,11.2711,3.4414,69
+im01-modules-m14-a1-r1,1.0,21,Course reserves,complex,generated,1,13,1825,123,2.6504,16,0.0244,1.6475,15,0.0000,40.0819,50.1376,14,7.6712,3.5360,82
+im01-modules-m14-a1-r1,1.0,22,Donations,complex,generated,1,12,1565,80,3.9375,28,0.1000,3.1125,36,0.0500,35.6290,49.9715,10,6.3898,3.7716,72
+im01-modules-m14-a1-r1,1.0,23,Preservation,complex,generated,1,10,1137,72,2.8472,17,0.0417,1.6528,11,0.0000,37.1712,52.4274,11,9.6746,2.6334,38
+im01-modules-m14-a1-r1,1.0,24,Inventory counts,complex,generated,1,10,873,48,3.1042,19,0.0417,2.2500,22,0.0417,44.4098,58.0999,7,8.0183,1.9022,21
+im01-modules-m14-a1-r1,1.0,25,Purchase suggestions,complex,generated,1,11,1370,72,3.1806,21,0.0278,2.2394,23,0.0141,39.2003,55.1523,17,12.4088,2.1919,37
+im01-modules-m14-a1-r1,1.0,26,Reading programs,complex,generated,1,11,1587,99,2.8687,19,0.0303,1.9082,23,0.0204,38.5975,52.7313,11,6.9313,1.0962,22
+im01-modules-m14-a1-r1,1.0,27,Announcements and messages,complex,generated,1,10,1306,81,3.2716,21,0.0494,2.3086,18,0.0123,35.6599,52.9979,10,7.6570,2.6140,43
+im01-modules-m14-a1-r1,1.0,28,Member cards and building access,complex,generated,1,12,1314,75,2.6000,11,0.0267,1.4865,9,0.0000,41.0672,52.0313,13,9.8935,0.8490,14
+im01-modules-m14-a1-r1,1.0,29,Printing and copying,complex,generated,1,10,931,45,3.4000,18,0.0444,2.4000,16,0.0222,40.6685,52.9865,11,11.8153,2.3156,27
+im01-modules-m14-a1-r1,1.0,api/reports.py,API router reports (module 10 and 15-28 reports),medium,generated,1,1,241,17,1.4118,2,0.0000,0.4118,1,0.0000,39.9523,39.9523,2,8.2988,19.3662,55
+im01-modules-m14-a1-r1,1.0,unassigned,unassigned,,unassigned,1,0,0,0,,,,,,,,,0,,,0

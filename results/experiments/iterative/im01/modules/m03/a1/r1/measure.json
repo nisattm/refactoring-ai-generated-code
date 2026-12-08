@@ -1,0 +1,26 @@
+{
+  "label": "im01-modules-m03-a1-r1",
+  "code_sha": "d79c949dc0334e1d517f42d1c92e74efa4ce1d44",
+  "set": "feedback",
+  "steps": [
+    {
+      "name": "analyze",
+      "exit": 0,
+      "seconds": 57.0
+    },
+    {
+      "name": "tests",
+      "exit": 0,
+      "seconds": 1093.1
+    },
+    {
+      "name": "compare",
+      "exit": 0,
+      "seconds": 30.0
+    }
+  ],
+  "problems": [],
+  "status": "ok",
+  "new_failures": [],
+  "api_change_kind": null
+}
