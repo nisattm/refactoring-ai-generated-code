@@ -38,21 +38,30 @@ def _not_found(resource: str, resource_id: int) -> NotFound:
     return NotFound(f"{resource.capitalize()} {resource_id} does not exist", details={"resource": resource, "id": resource_id})
 
 
+def _in_use(message: str, entity_id: int) -> Conflict:
+    return Conflict(message, code="IN_USE", details={"id": entity_id})
+
+
+def _exists(db: Session, stmt: sa.Select) -> bool:
+    return db.scalar(stmt.limit(1)) is not None
+
+
+def _get_or_404[T](db: Session, model: type[T], resource: str, resource_id: int) -> T:
+    entity = db.get(model, resource_id)
+    if entity is None:
+        raise _not_found(resource, resource_id)
+    return entity
+
+
 # --- authors and publishers ---------------------------------------------------
 
 
 def get_author_or_404(db: Session, author_id: int) -> Author:
-    author = db.get(Author, author_id)
-    if author is None:
-        raise _not_found("author", author_id)
-    return author
+    return _get_or_404(db, Author, "author", author_id)
 
 
 def get_publisher_or_404(db: Session, publisher_id: int) -> Publisher:
-    publisher = db.get(Publisher, publisher_id)
-    if publisher is None:
-        raise _not_found("publisher", publisher_id)
-    return publisher
+    return _get_or_404(db, Publisher, "publisher", publisher_id)
 
 
 def create_author(db: Session, name: str) -> Author:
@@ -70,8 +79,8 @@ def update_author(author: Author, name: str | None) -> Author:
 
 
 def delete_author(db: Session, author: Author) -> None:
-    if db.scalar(sa.select(BookAuthor.book_id).where(BookAuthor.author_id == author.id).limit(1)) is not None:
-        raise Conflict("The author is used by a book", code="IN_USE", details={"id": author.id})
+    if _exists(db, sa.select(BookAuthor.book_id).where(BookAuthor.author_id == author.id)):
+        raise _in_use("The author is used by a book", author.id)
     db.delete(author)
 
 
@@ -79,7 +88,7 @@ def _check_unique_publisher(db: Session, name: str, *, own_id: int | None = None
     stmt = sa.select(Publisher.id).where(Publisher.name_key == normalize(name))
     if own_id is not None:
         stmt = stmt.where(Publisher.id != own_id)
-    if db.scalar(stmt) is not None:
+    if _exists(db, stmt):
         raise Conflict("A publisher with this name already exists", details={"field": "name"})
 
 
@@ -100,8 +109,8 @@ def update_publisher(db: Session, publisher: Publisher, name: str | None) -> Pub
 
 
 def delete_publisher(db: Session, publisher: Publisher) -> None:
-    if db.scalar(sa.select(Book.id).where(Book.publisher_id == publisher.id).limit(1)) is not None:
-        raise Conflict("The publisher is used by a book", code="IN_USE", details={"id": publisher.id})
+    if _exists(db, sa.select(Book.id).where(Book.publisher_id == publisher.id)):
+        raise _in_use("The publisher is used by a book", publisher.id)
     db.delete(publisher)
 
 
@@ -109,10 +118,7 @@ def delete_publisher(db: Session, publisher: Publisher) -> None:
 
 
 def get_book_or_404(db: Session, book_id: int) -> Book:
-    book = db.get(Book, book_id)
-    if book is None:
-        raise _not_found("book", book_id)
-    return book
+    return _get_or_404(db, Book, "book", book_id)
 
 
 def check_publication_year(year: int, today: datetime.date) -> None:
@@ -144,7 +150,7 @@ def _check_unique_isbn(db: Session, isbn: str, *, own_id: int | None = None) -> 
     stmt = sa.select(Book.id).where(Book.isbn == isbn)
     if own_id is not None:
         stmt = stmt.where(Book.id != own_id)
-    if db.scalar(stmt) is not None:
+    if _exists(db, stmt):
         raise Conflict("A book with this ISBN already exists", details={"field": "isbn"})
 
 
@@ -235,16 +241,16 @@ def update_book(db: Session, now: datetime.datetime, actor: User, book: Book, fi
 
 def delete_book(db: Session, now: datetime.datetime, actor: User, book: Book) -> None:
     """LIB-CAT-06."""
-    if db.scalar(sa.select(Copy.id).where(Copy.book_id == book.id).limit(1)) is not None:
+    if _exists(db, sa.select(Copy.id).where(Copy.book_id == book.id)):
         raise Conflict("The book has copies", code="BOOK_HAS_COPIES", details={"id": book.id})
-    if db.scalar(sa.select(IllOutgoing.id).where(IllOutgoing.book_id == book.id).limit(1)) is not None:  # LIB-ILL-40
-        raise Conflict("The book has interlibrary requests", code="IN_USE", details={"id": book.id})
+    if _exists(db, sa.select(IllOutgoing.id).where(IllOutgoing.book_id == book.id)):  # LIB-ILL-40
+        raise _in_use("The book has interlibrary requests", book.id)
     if book_has_items(db, book.id):  # a book on a reading list (module 21)
-        raise Conflict("The book is on a reading list", code="IN_USE", details={"id": book.id})
+        raise _in_use("The book is on a reading list", book.id)
     if book_has_donation_items(db, book.id):  # LIB-DON-39
-        raise Conflict("The book is part of a donation", code="IN_USE", details={"id": book.id})
+        raise _in_use("The book is part of a donation", book.id)
     if suggestion_usage.book_in_use(db, book.id):  # LIB-SUG-39
-        raise Conflict("The book is used by a purchase suggestion", code="IN_USE", details={"id": book.id})
+        raise _in_use("The book is used by a purchase suggestion", book.id)
     details = {"isbn": book.isbn, "title": book.title}
     db.execute(sa.delete(BookAuthor).where(BookAuthor.book_id == book.id))
     db.delete(book)
@@ -254,8 +260,7 @@ def delete_book(db: Session, now: datetime.datetime, actor: User, book: Book) ->
 
 def is_lendable(db: Session, book_id: int) -> bool:
     """LIB-CAT-12."""
-    stmt = sa.select(Copy.id).where(Copy.book_id == book_id, Copy.status.not_in(GONE_STATUSES)).limit(1)
-    return db.scalar(stmt) is not None
+    return _exists(db, sa.select(Copy.id).where(Copy.book_id == book_id, Copy.status.not_in(GONE_STATUSES)))
 
 
 def availability(db: Session, book_id: int) -> list[AvailabilityOut]:
@@ -313,10 +318,7 @@ def book_out(db: Session, book: Book) -> BookOut:
 
 
 def get_copy_or_404(db: Session, copy_id: int) -> Copy:
-    copy = db.get(Copy, copy_id)
-    if copy is None:
-        raise _not_found("copy", copy_id)
-    return copy
+    return _get_or_404(db, Copy, "copy", copy_id)
 
 
 def get_copy_by_barcode_or_404(db: Session, barcode: str) -> Copy:
@@ -350,7 +352,7 @@ def add_copy(
     """LIB-CAT-07. Also used for received purchase-order lines (LIB-PUR-06) and donations (LIB-DON-19).
     ``release=False``: the caller releases the copy itself (LIB-SUG-30)."""
     require_active_branch(db, "home_branch_id", home_branch_id)
-    if db.scalar(sa.select(Copy.id).where(Copy.barcode == barcode)) is not None:
+    if _exists(db, sa.select(Copy.id).where(Copy.barcode == barcode)):
         raise Conflict("A copy with this barcode already exists", details={"field": "barcode"})
     copy = Copy(
         book_id=book.id,

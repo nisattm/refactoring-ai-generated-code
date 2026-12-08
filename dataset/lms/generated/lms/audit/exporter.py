@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session
 
 from lms.audit.exchange_schemas import FORMAT_VERSION
 from lms.audit.service import record
-from lms.catalog.models import Author, Book, BookAuthor, Copy, Publisher
 from lms.branches.models import Branch
+from lms.catalog.models import Author, Book, BookAuthor, Copy, Publisher
 from lms.core.money import format_amount
 from lms.loans.models import Loan
 from lms.members.models import Member

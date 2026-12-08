@@ -108,7 +108,10 @@ def report_out(db: Session, program: Program) -> ProgramReportOut:
         .group_by(Entry.book_id)
     ).all()
     top = sorted(per_book, key=lambda row: (-row[1], row[0]))[:TOP_BOOKS]
-    titles = {book_id: title for book_id, title in db.execute(sa.select(Book.id, Book.title).where(Book.id.in_([b for b, _ in top]))).all()} if top else {}
+    titles: dict[int, str] = {}
+    if top:
+        rows = db.execute(sa.select(Book.id, Book.title).where(Book.id.in_([b for b, _ in top]))).all()
+        titles = {book_id: title for book_id, title in rows}
     waived = sum((p.reward_waived for p in participations), ZERO)
     return ProgramReportOut(
         program_id=program.id,
