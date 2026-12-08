@@ -137,7 +137,7 @@ Reason: a complex module is too slow to measure after every run. On the starting
 
 ### Runs of the analysis
 
-Each approach is represented by its **first valid main run**, chosen by this order before the comparison was made. Single's other valid main runs give the range of a repeated run (minimum to maximum).
+Each approach is represented by its **first valid main run** (rule: the lowest repetition number among the valid main runs started from `v0-ai-baseline` with the prompts of M-e and M-f), chosen by this order before the comparison was made. For Iterative and Multi-Agent it is their only valid main run. Single's other valid main runs give the range of a repeated run (minimum to maximum).
 
 | Run | Approach | Role in the analysis | Account | Outcome | Modules passed / skipped | Smells start → end | Note |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -158,10 +158,14 @@ Each approach is represented by its **first valid main run**, chosen by this ord
 - **K5, account and day plan.** No longer needed; the accounts used are in the table above.
 - **K11 point 4 (Reviewer only every N modules).** Closed without applying N: in mm03 the Reviewer read about 12 % of the context of the module calls and sent 4 of 29 modules back to Refactoring ([`multiagent-week7.md`](../../results/analysis/week7/multiagent-week7.md)). The Reviewer ran on every module.
 - **Engine changes during the main runs.** #205 and #206 (Multi-Agent only: the Analyzer call and the shell check) and #207 (all approaches: a `cd` inside `/work` is allowed between read-only shell commands) were merged on 6 December, after sm02–sm04 and before sm05, mm03 and im01. According to #207, none of the earlier `run.json` files had a command with `cd`, so the rule did not decide anything in sm02–sm04.
-- **Rubric.** The sampling recorded in `docs/metrics.md` (3 requirements from each module) gives 29 × 3 × 4 = 348 units of 460–1,255 lines each, too many to score by hand. The scope is an open team decision and is added here when it is taken.
+- **Rubric (decided by the team on 8 December).** The sampling recorded in `docs/metrics.md` (3 requirements from each module) gives 29 × 3 × 4 = 348 units of 460–1,255 lines each, too many to score by hand. Two layers:
+  - **Human raters:** Fatima and Işıl, blind and independent of each other; they read the code themselves and ask no AI tool during scoring. Sample by level: both simple modules, 4 medium and 4 complex modules drawn at random, 1 requirement each, the module's own code only (`--own-module`); 10 requirements × 4 versions (starting code, sm02, im01, mm03) = 40 units. Agreement: Cohen's kappa. The 10 requirements are drawn from inside the LLM sample, so the 40 units are scored in both layers.
+  - **LLM judge:** the full sample of `docs/metrics.md`, 348 units, the same rubric, **Claude Opus 5.5** in Claude Code (the code was written by `claude-sonnet-5-5`). The judge sees only the coded package, not the version names. Its agreement with the human raters is measured on the 40 shared units. The judge only adds scores; it changes no measurement and no record of the runs.
+  - Recorded with the sample: the seed, the `--own-module` choice, the judge's model and prompt, and the total lines per rater (from `units.csv`) before scoring starts. İlay prepares the package and holds the key, so she is not a rater.
 
 ### Additional threats to validity
 
 7. **One run per approach.** A difference between approaches cannot be tested; it is only compared with Single's range over four runs. The run-to-run spread of Iterative and Multi-Agent is unknown.
 8. **Different accounts and computers.** Single ran on exp-1, Iterative on exp-2 and Multi-Agent on nisa-max, each on its own computer with its own build of the Docker image. Model (claude-sonnet-5-5), effort (high) and Claude Code version (2.1.308) are the same in all three. The number of usage-limit cuts depends on the account.
 9. **The shell rule changed between runs** (#207, see above).
+10. **The LLM judge is from the family of the model that wrote the code** (Claude Opus 5.5 judging code of Claude Sonnet 5.5); a judge of another vendor needs an account the team does not have. Its scores are reported next to the human scores and are not used without them.
