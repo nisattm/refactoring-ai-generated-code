@@ -31,6 +31,7 @@ HOLD_WORKING_DAYS = 3
 
 
 def get_reservation_or_404(db: Session, reservation_id: int) -> Reservation:
+    """The reservation with the id; ``NotFound`` (404) if it does not exist."""
     reservation = db.get(Reservation, reservation_id)
     if reservation is None:
         raise NotFound(
@@ -41,6 +42,21 @@ def get_reservation_or_404(db: Session, reservation_id: int) -> Reservation:
 
 
 _NOTIFIED_EVENTS = frozenset({"reservation_ready", "reservation_in_transit", "reservation_expired"})
+
+
+def _is_active() -> sa.ColumnElement[bool]:
+    """SQL condition: the reservation is ``waiting``, ``in_transit`` or ``ready``."""
+    return Reservation.status.in_(ACTIVE_STATUSES)
+
+
+def _queue_order() -> tuple[Any, Any]:
+    """Queue order of the reservations of a book: oldest first."""
+    return Reservation.created_at, Reservation.id
+
+
+def _is_notified(event: str, extra: dict[str, Any]) -> bool:
+    """LIB-NOT-01: whether the event also notifies the member (a cancellation on the member's request does not)."""
+    return event in _NOTIFIED_EVENTS or (event == "reservation_cancelled" and extra.get("reason") != "member_request")
 
 
 def _emit(
@@ -68,7 +84,7 @@ def _emit(
         entity_id=reservation.id,
         details=details,
     )
-    if event in _NOTIFIED_EVENTS or (event == "reservation_cancelled" and extra.get("reason") != "member_request"):
+    if _is_notified(event, extra):
         notify_reservation(db, now, event, reservation)
 
 
@@ -77,15 +93,13 @@ def _emit(
 
 def count_active(db: Session, member_id: int) -> int:
     """Active reservations (``waiting``, ``in_transit``, ``ready``) of a member."""
-    stmt = sa.select(sa.func.count()).select_from(Reservation).where(
-        Reservation.member_id == member_id, Reservation.status.in_(ACTIVE_STATUSES)
-    )
+    stmt = sa.select(sa.func.count()).select_from(Reservation).where(Reservation.member_id == member_id, _is_active())
     return db.scalar(stmt) or 0
 
 
 def book_has_active_reservation(db: Session, book_id: int) -> bool:
     """LIB-LOAN-07: any member has an active reservation for the book."""
-    stmt = sa.select(Reservation.id).where(Reservation.book_id == book_id, Reservation.status.in_(ACTIVE_STATUSES))
+    stmt = sa.select(Reservation.id).where(Reservation.book_id == book_id, _is_active())
     return db.scalar(stmt.limit(1)) is not None
 
 
@@ -101,10 +115,6 @@ def queue_position(db: Session, reservation: Reservation) -> int | None:
         Reservation.book_id == reservation.book_id, Reservation.status == "waiting", earlier
     )
     return 1 + (db.scalar(stmt) or 0)
-
-
-def _queue_order() -> tuple[Any, Any]:
-    return Reservation.created_at, Reservation.id
 
 
 def _first_waiting(db: Session, book_id: int) -> Reservation | None:
@@ -192,20 +202,34 @@ def create_reservation(
     branch = db.get(Branch, pickup_branch_id)
     if branch is None:
         raise reference_not_found("pickup_branch_id", pickup_branch_id)
-    book = db.get(Book, book_id)
-    if book is None:
+    if db.get(Book, book_id) is None:
         raise reference_not_found("book_id", book_id)
     member = db.get(Member, member_id)
     if member is None:
         raise reference_not_found("member_id", member_id)
 
+    _check_creation_rules(db, now.date(), branch, member, book_id, ignore_copy_ids)
+
+    reservation = Reservation(
+        book_id=book_id, member_id=member_id, pickup_branch_id=pickup_branch_id, status="waiting", created_at=now
+    )
+    db.add(reservation)
+    db.flush()
+    _emit(db, now, "reservation_created", reservation, actor.id)
+    _assign_available_copies(db, now, actor, holidays, book_id, ignore_copy_ids)
+    return reservation
+
+
+def _check_creation_rules(
+    db: Session, today: datetime.date, branch: Branch, member: Member, book_id: int, ignore_copy_ids: Collection[int]
+) -> None:
+    """The 409 checks of LIB-RES-01 and LIB-RES-02, in their specified order."""
     if not branch.is_active:  # LIB-BR-04: before all other 409 checks
         raise Conflict(
             f"Branch {branch.code} is inactive",
             code="BRANCH_INACTIVE",
-            details={"field": "pickup_branch_id", "id": pickup_branch_id},
+            details={"field": "pickup_branch_id", "id": branch.id},
         )
-    today = now.date()
     if member.status == "passive":
         raise Conflict("The member is passive", code="MEMBER_PASSIVE")
     if today > member.valid_until:
@@ -214,7 +238,7 @@ def create_reservation(
     if db.scalar(lendable) is None:
         raise Conflict("The book has no copy that can be lent", code="BOOK_NOT_LENDABLE", details={"book_id": book_id})
     duplicate = sa.select(Reservation.id).where(
-        Reservation.member_id == member_id, Reservation.book_id == book_id, Reservation.status.in_(ACTIVE_STATUSES)
+        Reservation.member_id == member.id, Reservation.book_id == book_id, _is_active()
     )
     if db.scalar(duplicate.limit(1)) is not None:
         raise Conflict(
@@ -225,7 +249,7 @@ def create_reservation(
     borrowed = (
         sa.select(Loan.id)
         .join(Copy, Copy.id == Loan.copy_id)
-        .where(Loan.member_id == member_id, Loan.status == "open", Copy.book_id == book_id)
+        .where(Loan.member_id == member.id, Loan.status == "open", Copy.book_id == book_id)
     )
     if db.scalar(borrowed.limit(1)) is not None:
         raise Conflict(
@@ -233,49 +257,44 @@ def create_reservation(
             code="ALREADY_BORROWED",
             details={"book_id": book_id},
         )
-    if count_active(db, member_id) >= RESERVATION_LIMIT:
+    if count_active(db, member.id) >= RESERVATION_LIMIT:
         raise Conflict(
             "The member has reached the reservation limit",
             code="RESERVATION_LIMIT_REACHED",
             details={"limit": RESERVATION_LIMIT},
         )
-    at_pickup = sa.select(Copy.id).where(
-        Copy.book_id == book_id,
-        Copy.status == "available",
-        Copy.condition != "fragile",  # LIB-PRE-30
-        Copy.current_branch_id == pickup_branch_id,
-        Copy.id.not_in(ignore_copy_ids),
-    )
+    at_pickup = _available_copies_stmt(book_id, ignore_copy_ids).where(Copy.current_branch_id == branch.id)  # LIB-PRE-30
     if db.scalar(at_pickup.limit(1)) is not None:
         raise Conflict(
             "A copy is available at the pickup branch",
             code="COPY_AVAILABLE_AT_BRANCH",
-            details={"pickup_branch_id": pickup_branch_id},
+            details={"pickup_branch_id": branch.id},
         )
 
-    reservation = Reservation(
-        book_id=book_id, member_id=member_id, pickup_branch_id=pickup_branch_id, status="waiting", created_at=now
+
+def _available_copies_stmt(book_id: int, ignore_copy_ids: Collection[int]) -> sa.Select[tuple[Copy]]:
+    """Copies of the book that are ``available`` and may be given to a reservation (not ``fragile``, LIB-PRE-07)."""
+    return sa.select(Copy).where(
+        Copy.book_id == book_id,
+        Copy.status == "available",
+        Copy.condition != "fragile",
+        Copy.id.not_in(ignore_copy_ids),
     )
-    db.add(reservation)
-    db.flush()
-    _emit(db, now, "reservation_created", reservation, actor.id)
 
-    # LIB-RES-05: a copy that is available at another branch is assigned at once.
-    available = db.scalars(
-        sa.select(Copy)
-        .where(
-            Copy.book_id == book_id,
-            Copy.status == "available",
-            Copy.condition != "fragile",  # LIB-PRE-07
-            Copy.id.not_in(ignore_copy_ids),
-        )
-        .order_by(Copy.id)
-    ).all()
-    for copy in available:
+
+def _assign_available_copies(
+    db: Session,
+    now: datetime.datetime,
+    actor: User,
+    holidays: Container[datetime.date],
+    book_id: int,
+    ignore_copy_ids: Collection[int],
+) -> None:
+    """LIB-RES-05: a copy that is available at another branch is assigned at once."""
+    for copy in db.scalars(_available_copies_stmt(book_id, ignore_copy_ids).order_by(Copy.id)).all():
         if _first_waiting(db, book_id) is None:
             break
         release_copy(db, copy, now, holidays, actor.id)
-    return reservation
 
 
 # --- closing -------------------------------------------------------------------------
@@ -322,7 +341,7 @@ def cancel_for_deactivation(
     """LIB-MEM-10: all active reservations of the member are cancelled (``member_deactivated``)."""
     active = db.scalars(
         sa.select(Reservation)
-        .where(Reservation.member_id == member.id, Reservation.status.in_(ACTIVE_STATUSES))
+        .where(Reservation.member_id == member.id, _is_active())
         .order_by(Reservation.id)
     ).all()
     held = [copy for r in active if (copy := _cancel(db, now, actor.id, r, "member_deactivated")) is not None]
@@ -408,7 +427,7 @@ def fulfil_for_loan(
         sa.select(Reservation).where(
             Reservation.member_id == member.id,
             Reservation.book_id == copy.book_id,
-            Reservation.status.in_(ACTIVE_STATUSES),
+            _is_active(),
         )
     )
     if reservation is None:
