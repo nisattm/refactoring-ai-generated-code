@@ -49,7 +49,11 @@ def suggestions(db: Session, branch_id: int) -> list[SuggestionOut]:
 
 
 def _average_days(jobs: list[RepairJob]) -> str | None:
-    days = [(j.returned_at.date() - j.sent_at.date()).days for j in jobs if j.returned_at is not None and j.sent_at is not None]
+    days = [
+        (j.returned_at.date() - j.sent_at.date()).days
+        for j in jobs
+        if j.returned_at is not None and j.sent_at is not None
+    ]
     if not days:
         return None
     mean = (Decimal(sum(days)) / Decimal(len(days))).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
