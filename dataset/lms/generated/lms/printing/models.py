@@ -77,5 +77,3 @@ class PrintJobPackUse(Base):
     job_id: Mapped[int] = mapped_column(sa.ForeignKey("print_jobs.id"), primary_key=True)
     pack_id: Mapped[int] = mapped_column(sa.ForeignKey("print_packs.id"), primary_key=True)
     pages: Mapped[int]
-
-

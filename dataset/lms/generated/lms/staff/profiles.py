@@ -14,39 +14,34 @@ from lms.branches.models import Branch
 from lms.core.errors import (
     Conflict,
     Forbidden,
-    NotFound,
     ValidationFailed,
     reference_not_found,
 )
 from lms.events.queries import open_event_ids_of_staff
 from lms.staff import leave as leave_service
 from lms.staff import shifts
+from lms.staff.errors import branch_inactive
+from lms.staff.lookup import get_profile_or_404, own_profile, profile_of_user
 from lms.staff.models import LeaveRequest, Shift, StaffProfile
 from lms.staff.schemas import StaffOut, staff_out
 
+__all__ = [
+    "create_profile",
+    "get_profile_or_404",
+    "list_stmt",
+    "on_user_deactivated",
+    "own_profile",
+    "profile_of_user",
+    "require_own_or_admin",
+    "to_out",
+    "update_profile",
+]
+
 FULL_TIME_HOURS = 40
 PART_TIME_HOURS = (10, 30)
+MAX_ANNUAL_LEAVE_DAYS = 30
 LEAVE_DEFAULTS = {"full_time": 14, "part_time": 7}
 _FIELDS = ("home_branch_id", "employment", "weekly_hours", "annual_leave_days", "is_active")
-
-
-def get_profile_or_404(db: Session, staff_id: int) -> StaffProfile:
-    profile = db.get(StaffProfile, staff_id)
-    if profile is None:
-        raise NotFound(f"Staff profile {staff_id} does not exist", details={"resource": "staff", "id": staff_id})
-    return profile
-
-
-def profile_of_user(db: Session, user_id: int) -> StaffProfile | None:
-    return db.scalar(sa.select(StaffProfile).where(StaffProfile.user_id == user_id))
-
-
-def own_profile(db: Session, user: User) -> StaffProfile:
-    """The staff profile of the authenticated user; ``409 NOT_STAFF`` without one (27.2)."""
-    profile = profile_of_user(db, user.id)
-    if profile is None:
-        raise Conflict("The user has no staff profile", code="NOT_STAFF")
-    return profile
 
 
 def require_own_or_admin(db: Session, user: User, staff_id: int) -> None:
@@ -71,7 +66,7 @@ def weekly_hours_problems(employment: str, weekly_hours: int | None, annual_leav
             problems.append({"field": "weekly_hours", "problem": "weekly_hours must be 40 for full_time"})
     elif weekly_hours is None or not PART_TIME_HOURS[0] <= weekly_hours <= PART_TIME_HOURS[1]:
         problems.append({"field": "weekly_hours", "problem": "weekly_hours must be 10-30 for part_time"})
-    if annual_leave_days is None or not 0 <= annual_leave_days <= 30:
+    if annual_leave_days is None or not 0 <= annual_leave_days <= MAX_ANNUAL_LEAVE_DAYS:
         problems.append({"field": "annual_leave_days", "problem": "annual_leave_days must be 0-30"})
     return problems
 
@@ -117,11 +112,7 @@ def create_profile(
     if profile_of_user(db, user_id) is not None:
         raise Conflict("The user already has a staff profile", details={"field": "user_id"})
     if not branch.is_active:
-        raise Conflict(
-            f"Branch {branch.code} is inactive",
-            code="BRANCH_INACTIVE",
-            details={"field": "home_branch_id", "id": branch.id},
-        )
+        raise branch_inactive(branch, "home_branch_id")
     profile = StaffProfile(
         user_id=user_id,
         home_branch_id=home_branch_id,
@@ -181,11 +172,7 @@ def update_profile(
         if branch is None:
             raise reference_not_found("home_branch_id", fields["home_branch_id"])
         if not branch.is_active:
-            raise Conflict(
-                f"Branch {branch.code} is inactive",
-                code="BRANCH_INACTIVE",
-                details={"field": "home_branch_id", "id": branch.id},
-            )
+            raise branch_inactive(branch, "home_branch_id")
     old = _snapshot(profile)
     deactivating = profile.is_active and new["is_active"] is False
     if deactivating:
