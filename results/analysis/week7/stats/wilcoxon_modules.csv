@@ -1,0 +1,31 @@
+run_id,approach,metric,modules,changed,w_plus,p,p_method
+sm02,Single,mean_cc,29,29,0,2.7023691404779862e-06,normal approximation
+sm02,Single,mean_cognitive,29,29,0,2.7023691404779862e-06,normal approximation
+sm02,Single,mi_weighted,29,29,318.0,0.030593510173087896,normal approximation
+sm02,Single,duplication_pct,29,20,16.0,0.0003223419189453125,exact
+sm02,Single,smell_count,29,21,80.0,0.2071594245882905,normal approximation
+sm03,Single,mean_cc,29,28,0,4.003256204905309e-06,normal approximation
+sm03,Single,mean_cognitive,29,29,0,2.7023691404779862e-06,normal approximation
+sm03,Single,mi_weighted,29,29,283.0,0.15987024954000395,normal approximation
+sm03,Single,duplication_pct,29,21,25.0,0.0017588734082407088,normal approximation
+sm03,Single,smell_count,29,24,65.5,0.01433692144374396,normal approximation
+sm04,Single,mean_cc,29,29,0,2.7023691404779862e-06,normal approximation
+sm04,Single,mean_cognitive,29,29,0,2.7023691404779862e-06,normal approximation
+sm04,Single,mi_weighted,29,29,372.0,0.0008685441204227072,normal approximation
+sm04,Single,duplication_pct,29,20,20.0,0.0007076263427734375,exact
+sm04,Single,smell_count,29,27,197.0,0.8549726940126241,normal approximation
+mm03,Multi-Agent,mean_cc,29,29,0,2.7023691404779862e-06,normal approximation
+mm03,Multi-Agent,mean_cognitive,29,29,0,2.7023691404779862e-06,normal approximation
+mm03,Multi-Agent,mi_weighted,29,29,289.0,0.12472309793474921,normal approximation
+mm03,Multi-Agent,duplication_pct,29,21,21.0,0.001086095900542139,normal approximation
+mm03,Multi-Agent,smell_count,29,23,148.5,0.7557832822707392,normal approximation
+im01,Iterative,mean_cc,29,29,1.0,3.0030449393951794e-06,normal approximation
+im01,Iterative,mean_cognitive,29,29,0,2.7023691404779862e-06,normal approximation
+im01,Iterative,mi_weighted,29,29,301.0,0.07269741426124555,normal approximation
+im01,Iterative,duplication_pct,29,21,28.0,0.0024952608354735853,normal approximation
+im01,Iterative,smell_count,29,20,78.5,0.32990455627441406,exact
+sm05,Single,mean_cc,29,29,0,2.7023691404779862e-06,normal approximation
+sm05,Single,mean_cognitive,29,29,0,2.7023691404779862e-06,normal approximation
+sm05,Single,mi_weighted,29,29,290.0,0.11950123844494417,normal approximation
+sm05,Single,duplication_pct,29,19,41.0,0.0289306640625,exact
+sm05,Single,smell_count,29,21,95.0,0.4738495493992837,normal approximation

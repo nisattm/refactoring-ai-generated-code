@@ -212,11 +212,71 @@ def test_no_run_selected_exits_with_2(records: Path, capsys):
 
 
 def test_pilot_records_of_the_repository(tmp_path: Path):
-    """The committed module-mode pilots on ce03f54: one valid run per approach."""
+    """The committed module-mode pilots on ce03f54: one valid run each for Single and Iterative, two for Multi-Agent
+    (pilot-mm01, and pilot-mm02 since #214); the first one is the run of the analysis."""
     code = stats.main(["--runs-csv", "results/experiments/pilot/runs.csv", "--start-ref", "ce03f54",
                        "--bootstrap", "200", "--out", str(tmp_path)])
     assert code == 0
     with (tmp_path / "descriptive.csv").open(encoding="utf-8") as handle:
-        smells = {r["approach"]: float(r["median"]) for r in csv.DictReader(handle)
-                  if r["measure"] == "smell_count_best_delta"}
-    assert smells == {"Single": 12, "Iterative": -5, "Multi-Agent": 21}
+        smells = {r["approach"]: r for r in csv.DictReader(handle) if r["measure"] == "smell_count_best_delta"}
+    assert {a: float(r["analysis_value"]) for a, r in smells.items()} == {"Single": 12, "Iterative": -5,
+                                                                          "Multi-Agent": 21}
+    assert smells["Multi-Agent"]["analysis_run"] == "pilot-mm01" and smells["Multi-Agent"]["n"] == "2"
+    assert not (tmp_path / "kruskal_wallis.csv").exists()       # fewer than 5 runs per approach
+
+
+# --- one run per approach (ADR 006, addendum of 8 December) --------------------------------------------------------
+
+def test_friedman_by_hand():
+    blocks = [[1, 2, 3]] * 4                       # every module ranks the three approaches the same way
+    result = stats.friedman(blocks)
+    assert result["q"] == pytest.approx(8.0)      # 12 / (n k (k+1)) * sum R^2 - 3 n (k+1) = 56 - 48
+    assert result["p"] == pytest.approx(math.exp(-8.0 / 2))
+    assert stats.friedman([[1, 1, 1], [2, 2, 2]])["p_method"] == "all values equal"
+    assert stats.friedman([[1, 2]])["p_method"] == "not enough modules"
+
+
+def test_analysis_run_is_the_lowest_repetition():
+    rows = [{"run_id": "sm03", "repetition": "2", "started_at": "2026-12-05T17"},
+            {"run_id": "sm02", "repetition": "1", "started_at": "2026-12-05T04"},
+            {"run_id": "x", "repetition": "", "started_at": "2026-12-01"}]
+    assert stats.analysis_run(rows)["run_id"] == "sm02"
+    assert stats.analysis_run([]) is None
+
+
+def test_one_run_per_approach_reports_no_run_level_test(records: Path):
+    """Single keeps its five runs (a range); Iterative and Multi-Agent have one run each."""
+    out = records / "out"
+    code = stats.main(["--repo", str(records), "--runs-csv", "results/runs.csv", "--start-ref", "v0",
+                       "--exclude", "i1,i2,i3,i4,m1,m2,m3,m4", "--bootstrap", "200", "--out", str(out)])
+    assert code == 0
+    report = (out / "report.md").read_text(encoding="utf-8")
+    assert "**No run-level test.**" in report and "## Kruskal-Wallis" not in report
+    assert not (out / "kruskal_wallis.csv").exists() and not (out / "pairwise.csv").exists()
+    with (out / "descriptive.csv").open(encoding="utf-8") as handle:
+        desc = {(r["measure"], r["approach"]): r for r in csv.DictReader(handle)}
+    single = desc[("mean_cc_best_delta", "Single")]
+    assert single["analysis_run"] == "s0" and float(single["analysis_value"]) == pytest.approx(-0.9)
+    assert single["n"] == "5" and single["ci95_low"] == ""
+    row = next(line for line in report.splitlines() if line.startswith("| Mean CC (change)"))
+    assert row.split(" | ")[1].startswith("-0.9 (-0.9 … ") and "n=5" in row     # Single: run s0, then its range
+    with (out / "module_comparison.csv").open(encoding="utf-8") as handle:
+        comp = list(csv.DictReader(handle))
+    assert comp == []                              # only i0 has module files in these records
+    assert "Fewer than two approaches have module files" in report
+
+
+def test_module_comparison_on_three_runs(records: Path):
+    analyzer_files(records / "results" / "single" / "s0" / "final" / "analysis", 2.8)
+    analyzer_files(records / "results" / "multiagent" / "m0" / "final" / "analysis", 2.0)
+    out = records / "out"
+    stats.main(["--repo", str(records), "--runs-csv", "results/runs.csv", "--start-ref", "v0",
+                "--include", "s0,i0,m0", "--bootstrap", "200", "--out", str(out)])
+    with (out / "module_comparison.csv").open(encoding="utf-8") as handle:
+        cc = next(r for r in csv.DictReader(handle) if r["metric"] == "mean_cc")
+    assert cc["runs"] == "s0 / i0 / m0" and cc["modules"] == "3"
+    assert [float(cc[f"median_change_{i}"]) for i in (1, 2, 3)] == pytest.approx([-0.2, -0.5, -1.0])
+    assert float(cc["friedman_q"]) == pytest.approx(6.0)     # the same order in every module: n=3, k=3
+    with (out / "module_comparison_pairs.csv").open(encoding="utf-8") as handle:
+        pairs = [r for r in csv.DictReader(handle) if r["metric"] == "mean_cc"]
+    assert len(pairs) == 3 and all(float(r["p_holm"]) >= float(r["p"]) for r in pairs)
