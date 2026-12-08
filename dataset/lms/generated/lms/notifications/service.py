@@ -41,58 +41,26 @@ def _create(
     type_: str,
     message: str,
     *,
-    loan_id: int | None = None,
-    reservation_id: int | None = None,
-    fee_id: int | None = None,
-    room_booking_id: int | None = None,
-    equipment_loan_id: int | None = None,
-    equipment_reservation_id: int | None = None,
-    digital_loan_id: int | None = None,
-    digital_hold_id: int | None = None,
-    ill_request_id: int | None = None,
-    event_id: int | None = None,
-    event_registration_id: int | None = None,
-    course_id: int | None = None,
-    reserve_loan_id: int | None = None,
-    donation_id: int | None = None,
-    suggestion_id: int | None = None,
-    program_id: int | None = None,
-    announcement_id: int | None = None,
-    thread_id: int | None = None,
-    card_id: int | None = None,
-    print_job_id: int | None = None,
     reminder_date: datetime.date | None = None,
+    **links: int | None,
 ) -> Notification:
+    """Store a notification; ``links`` are the ``*_id`` columns of the entities it is about."""
     notification = Notification(
         member_id=member_id,
         type=type_,
         message=message,
-        loan_id=loan_id,
-        reservation_id=reservation_id,
-        fee_id=fee_id,
-        room_booking_id=room_booking_id,
-        equipment_loan_id=equipment_loan_id,
-        equipment_reservation_id=equipment_reservation_id,
-        digital_loan_id=digital_loan_id,
-        digital_hold_id=digital_hold_id,
-        ill_request_id=ill_request_id,
-        event_id=event_id,
-        event_registration_id=event_registration_id,
-        course_id=course_id,
-        reserve_loan_id=reserve_loan_id,
-        donation_id=donation_id,
-        suggestion_id=suggestion_id,
-        program_id=program_id,
-        announcement_id=announcement_id,
-        thread_id=thread_id,
-        card_id=card_id,
-        print_job_id=print_job_id,
         created_at=now,
         reminder_date=reminder_date,
+        **links,
     )
     db.add(notification)
     db.flush()
     return notification
+
+
+def _exists(db: Session, *conditions: sa.ColumnElement[bool]) -> bool:
+    """Whether a notification matching all ``conditions`` exists."""
+    return db.scalar(sa.select(Notification.id).where(*conditions).limit(1)) is not None
 
 
 def _title_of_book(db: Session, book_id: int) -> str:
@@ -129,20 +97,23 @@ def notify_reservation(db: Session, now: datetime.datetime, type_: str, reservat
     ``reservation_delayed``."""
     title = _title_of_book(db, reservation.book_id)
     hold = reservation.hold_until.isoformat() if reservation.hold_until is not None else None
-    if type_ == "reservation_ready":
-        message = f'Your reservation of "{title}" is ready for pickup until {hold}.'
-    elif type_ == "reservation_in_transit":
-        message = f'A copy of "{title}" is on its way to your pickup branch.'
-    elif type_ == "reservation_expired":
-        message = f'Your reservation of "{title}" expired because it was not collected by {hold}.'
-    elif type_ == "reservation_delayed":  # LIB-INV-20
-        message = f'Your reservation of "{title}" is delayed: the copy held for you could not be found.'
-    else:
-        reason = reservation.cancel_reason
-        message = f'Your reservation of "{title}" was cancelled ({reason}).'
-        if hold is not None:
-            message += f" The hold ran until {hold}."
+    message = _reservation_message(type_, title, hold, reservation.cancel_reason)
     return _create(db, now, reservation.member_id, type_, message, reservation_id=reservation.id)
+
+
+def _reservation_message(type_: str, title: str, hold: str | None, cancel_reason: str | None) -> str:
+    if type_ == "reservation_ready":
+        return f'Your reservation of "{title}" is ready for pickup until {hold}.'
+    if type_ == "reservation_in_transit":
+        return f'A copy of "{title}" is on its way to your pickup branch.'
+    if type_ == "reservation_expired":
+        return f'Your reservation of "{title}" expired because it was not collected by {hold}.'
+    if type_ == "reservation_delayed":  # LIB-INV-20
+        return f'Your reservation of "{title}" is delayed: the copy held for you could not be found.'
+    message = f'Your reservation of "{title}" was cancelled ({cancel_reason}).'
+    if hold is not None:
+        message += f" The hold ran until {hold}."
+    return message
 
 
 # --- fees and payments -----------------------------------------------------------
@@ -200,12 +171,12 @@ def notify_room(
 
 
 def room_reminder_sent(db: Session, room_booking_id: int, member_id: int) -> bool:
-    stmt = sa.select(Notification.id).where(
+    return _exists(
+        db,
         Notification.type == "room_reminder",
         Notification.room_booking_id == room_booking_id,
         Notification.member_id == member_id,
     )
-    return db.scalar(stmt.limit(1)) is not None
 
 
 # --- equipment (LIB-EQ-32, LIB-EQ-38) ---------------------------------------------
@@ -238,12 +209,12 @@ def notify_equipment(
 
 
 def equipment_overdue_notice_sent(db: Session, equipment_loan_id: int, day: datetime.date) -> bool:
-    stmt = sa.select(Notification.id).where(
+    return _exists(
+        db,
         Notification.type == "equipment_overdue",
         Notification.equipment_loan_id == equipment_loan_id,
         Notification.reminder_date == day,
     )
-    return db.scalar(stmt.limit(1)) is not None
 
 
 # --- digital resources (LIB-DIG-33, LIB-DIG-34) -----------------------------------
@@ -267,10 +238,9 @@ def notify_digital(
 
 
 def digital_due_soon_sent(db: Session, digital_loan_id: int) -> bool:
-    stmt = sa.select(Notification.id).where(
-        Notification.type == "digital_loan_due_soon", Notification.digital_loan_id == digital_loan_id
+    return _exists(
+        db, Notification.type == "digital_loan_due_soon", Notification.digital_loan_id == digital_loan_id
     )
-    return db.scalar(stmt.limit(1)) is not None
 
 
 # --- interlibrary loans (LIB-ILL-36) ---------------------------------------------
@@ -305,10 +275,9 @@ def notify_event(
 
 
 def event_reminder_sent(db: Session, event_registration_id: int) -> bool:
-    stmt = sa.select(Notification.id).where(
-        Notification.type == "event_reminder", Notification.event_registration_id == event_registration_id
+    return _exists(
+        db, Notification.type == "event_reminder", Notification.event_registration_id == event_registration_id
     )
-    return db.scalar(stmt.limit(1)) is not None
 
 
 # --- course reserves (LIB-CRS-44) ------------------------------------------------
@@ -330,35 +299,25 @@ def notify_course(
 
 
 def reserve_overdue_notice_sent(db: Session, reserve_loan_id: int) -> bool:
-    stmt = sa.select(Notification.id).where(
-        Notification.type == "reserve_overdue", Notification.reserve_loan_id == reserve_loan_id
-    )
-    return db.scalar(stmt.limit(1)) is not None
+    return _exists(db, Notification.type == "reserve_overdue", Notification.reserve_loan_id == reserve_loan_id)
 
 
 # --- reminders (LIB-NOT-05, LIB-NOT-06) -------------------------------------------
 
 
 def _already_sent(db: Session, type_: str, loan_id: int, reminder_date: datetime.date) -> bool:
-    stmt = sa.select(Notification.id).where(
-        Notification.type == type_, Notification.loan_id == loan_id, Notification.reminder_date == reminder_date
+    return _exists(
+        db, Notification.type == type_, Notification.loan_id == loan_id, Notification.reminder_date == reminder_date
     )
-    return db.scalar(stmt.limit(1)) is not None
 
 
-def run_reminders(
-    db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date]
-) -> tuple[int, int]:
-    """Create today's ``due_reminder`` and ``overdue_notice`` notifications; returns the two counts."""
-    today = now.date()
-    next_day = add_working_days(today, 1, holidays)
-    due_reminders = 0
-    overdue_notices = 0
-
-    due_loans = db.scalars(
+def _send_due_reminders(db: Session, now: datetime.datetime, next_day: datetime.date) -> int:
+    """One ``due_reminder`` per open loan that is due on ``next_day``; returns how many were created."""
+    loans = db.scalars(
         sa.select(Loan).where(Loan.status == "open", Loan.due_date == next_day).order_by(Loan.id)
     ).all()
-    for loan in due_loans:
+    created = 0
+    for loan in loans:
         if _already_sent(db, "due_reminder", loan.id, loan.due_date):
             continue
         title = _title_of_loan(db, loan)
@@ -367,12 +326,17 @@ def run_reminders(
             f'Your loan of "{title}" is due on {loan.due_date.isoformat()}.',
             loan_id=loan.id, reminder_date=loan.due_date,
         )
-        due_reminders += 1
+        created += 1
+    return created
 
-    overdue_loans = db.scalars(
+
+def _send_overdue_notices(db: Session, now: datetime.datetime, today: datetime.date) -> int:
+    """One ``overdue_notice`` per day for each open loan that is overdue; returns how many were created."""
+    loans = db.scalars(
         sa.select(Loan).where(Loan.status == "open", Loan.due_date < today).order_by(Loan.id)
     ).all()
-    for loan in overdue_loans:
+    created = 0
+    for loan in loans:
         if _already_sent(db, "overdue_notice", loan.id, today):
             continue
         title = _title_of_loan(db, loan)
@@ -381,7 +345,17 @@ def run_reminders(
             f'Your loan of "{title}" was due on {loan.due_date.isoformat()} and is overdue.',
             loan_id=loan.id, reminder_date=today,
         )
-        overdue_notices += 1
+        created += 1
+    return created
+
+
+def run_reminders(
+    db: Session, now: datetime.datetime, actor: User, holidays: Container[datetime.date]
+) -> tuple[int, int]:
+    """Create today's ``due_reminder`` and ``overdue_notice`` notifications; returns the two counts."""
+    today = now.date()
+    due_reminders = _send_due_reminders(db, now, add_working_days(today, 1, holidays))
+    overdue_notices = _send_overdue_notices(db, now, today)
 
     record(
         db,
@@ -466,8 +440,6 @@ def notify_program(
     """``program_completed``, ``program_level_reached``, ``program_cancelled`` and ``program_ending``; the caller
     composes the message, which contains the program name."""
     return _create(db, now, member_id, type_, message, program_id=program_id)
-
-
 
 # --- announcements and messages (LIB-MSG-37) -----------------------------------------
 
