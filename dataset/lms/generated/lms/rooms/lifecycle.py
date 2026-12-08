@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -10,7 +11,7 @@ from sqlalchemy.orm import Session
 from lms.audit.service import record
 from lms.notifications.service import notify_room
 from lms.rooms.models import Room, RoomBooking
-from lms.rooms.queries import involving, is_due_no_show, room_of
+from lms.rooms.queries import BOOKING_ORDER, involving, is_due_no_show, room_of
 from lms.rooms.rules import SYSTEM_CANCEL_REASONS
 from lms.rooms.schemas import format_time
 
@@ -18,6 +19,26 @@ from lms.rooms.schemas import format_time
 def booking_label(room: Room, booking: RoomBooking) -> str:
     """The room code, the date and the start time, as in the notifications of LIB-ROOM-41."""
     return f"{room.code} on {booking.date.isoformat()} at {format_time(booking.start_time)}"
+
+
+def record_booking_event(
+    db: Session,
+    now: datetime.datetime,
+    actor_id: int | None,
+    event: str,
+    booking_id: int | None,
+    details: dict[str, Any],
+) -> None:
+    """Audit entry about a room booking; ``booking_id`` is None for entries about a batch run."""
+    record(
+        db,
+        at=now,
+        event=event,
+        actor_user_id=actor_id,
+        entity_type="room_booking",
+        entity_id=booking_id,
+        details=details,
+    )
 
 
 def notify_persons(
@@ -42,14 +63,13 @@ def cancel_booking(
     booking.closed_at = now
     booking.cancel_reason = reason
     booking.late_cancellation = late
-    record(
+    record_booking_event(
         db,
-        at=now,
-        event="room_booking_cancelled",
-        actor_user_id=actor_id,
-        entity_type="room_booking",
-        entity_id=booking.id,
-        details={"reason": reason, "late_cancellation": late, "room_id": room.id, "date": booking.date.isoformat()},
+        now,
+        actor_id,
+        "room_booking_cancelled",
+        booking.id,
+        {"reason": reason, "late_cancellation": late, "room_id": room.id, "date": booking.date.isoformat()},
     )
     if reason in SYSTEM_CANCEL_REASONS:
         message = f"Your room booking for {booking_label(room, booking)} was cancelled ({reason})."
@@ -61,15 +81,7 @@ def remove_participant(
 ) -> None:
     """LIB-ROOM-21: remove a participant; too few remaining persons cancel the booking."""
     booking.participants = [p for p in booking.participants if p.member_id != member_id]
-    record(
-        db,
-        at=now,
-        event="room_participant_left",
-        actor_user_id=actor_id,
-        entity_type="room_booking",
-        entity_id=booking.id,
-        details={"member_id": member_id},
-    )
+    record_booking_event(db, now, actor_id, "room_participant_left", booking.id, {"member_id": member_id})
     db.flush()
     room = room_of(db, booking)
     if len(booking.person_ids) < room.min_participants:
@@ -80,7 +92,7 @@ def _booked_bookings(db: Session, *conditions: sa.ColumnElement[bool]) -> list[R
     stmt = (
         sa.select(RoomBooking)
         .where(RoomBooking.status == "booked", *conditions)
-        .order_by(RoomBooking.date, RoomBooking.start_time, RoomBooking.id)
+        .order_by(*BOOKING_ORDER)
     )
     return list(db.scalars(stmt))
 
