@@ -42,7 +42,7 @@ The monthly summary report is the weakest place: 90 of its mutants survive, so t
 
 ## Schedule (decision of 7 December)
 
-Recorded in [`docs/testing.md`](../../../../docs/testing.md) and ADR 006 (#208): Search and Reports on every valid run; Reservations only on the starting code (the reference above) and on the 5th successful run of each approach; the complex level is reported descriptively, without statistical tests.
+Recorded in [`docs/testing.md`](../../../../docs/testing.md) and ADR 006 (#208): Search and Reports on every valid main run; Reservations only on the starting code (the reference above) and on the 5th valid main run of each approach (whatever its outcome; the last valid main run if an approach ends with fewer than five); the complex level is reported descriptively, without statistical tests.
 
 ## Runs
 
@@ -56,7 +56,7 @@ Final tag of each run (`exp/<approach>/<run>/final`), measured with `scripts/mut
 
 Numbers in brackets: mutants. No timeouts, "no tests", "suspicious" or "segfault" in any of these runs. A run's code has a different number of mutants than the starting code, because the refactoring changes the functions.
 
-Still to measure: sm03 and sm04 (their final tags are not on GitHub yet), sm05 and the runs of Iterative and Multi-Agent as they finish.
+Still to measure (Search and Reports): sm03, sm04 and sm05 (final tags on GitHub since 8 December), Multi-Agent mm03 (records in #210; its final tag is not on GitHub yet) and the Iterative runs as they finish. sm01b is not used in the analysis (ADR 006 threat 5; left out by `stats.NOT_MAIN_RUNS`).
 
 ## Method
 
