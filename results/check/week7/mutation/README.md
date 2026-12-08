@@ -53,10 +53,12 @@ Final tag of each run (`exp/<approach>/<run>/final`), measured with `scripts/mut
 | *starting code* | — | *83.8 % (272)* | *73.8 % (511)* | reference |
 | sm01b | Single | 85.4 % (281) | 76.2 % (554) | Not one of the five main runs (prompts before M-e/M-f, ADR 006); measured for information. Search time includes a sleep of the computer. |
 | sm02 | Single | 81.9 % (320) | 74.7 % (530) | Main run, repetition 1 |
+| sm03 | Single | 84.6 % (298) | 74.1 % (533) | Main run, repetition 2 |
+| sm04 | Single | 86.3 % (292) | 74.4 % (538) | Main run, repetition 3 |
 
 Numbers in brackets: mutants. No timeouts, "no tests", "suspicious" or "segfault" in any of these runs. A run's code has a different number of mutants than the starting code, because the refactoring changes the functions.
 
-Still to measure (Search and Reports): sm03, sm04 and sm05 (their final tags are now on GitHub), Multi-Agent mm03 (records in #210; its tags are on GitHub) and the Iterative runs as they finish. sm01b is not used in the analysis (ADR 006 threat 5; left out by `stats.NOT_MAIN_RUNS`).
+Still to measure (Search and Reports): sm05 (its first try stopped at once: its confirmed regression T-ILL-25-b fails on its code and mutmut only starts on a passing suite; it is measured again with that test left out, 4th argument of the script), Multi-Agent mm03 (records in #210; its tags are on GitHub) and the Iterative runs as they finish. sm01b is not used in the analysis (ADR 006 threat 5; left out by `stats.NOT_MAIN_RUNS`).
 
 ## Method
 
@@ -65,6 +67,7 @@ Still to measure (Search and Reports): sm03, sm04 and sm05 (their final tags are
 - Tests: `dataset/lms/tests/feedback` and `heldout`, both sets together, with two exceptions:
   - the UI tests (`test_ui_*.py`) are left out: they drive a browser against a server thread, are slow and have random timing, so a mutant could be "killed" by chance (the same reason they are not in the stopper, `results/check/week7/module-tests.md`);
   - T-INV-20-a is left out: it already fails on the starting code (held-out 794/795), and mutmut only starts when the suite passes.
+  - For a run with a confirmed regression (`final/failing.txt`), that test is also left out (4th argument of the script, recorded as `left_out` in `info.txt`): it fails on the run's code, so mutmut would not start. The regression itself is counted in the functional correctness summary (`results/analysis/week7/functional/`).
 - Score = killed / total. "Score (timeouts killed)" also counts timeouts as killed, as some tools do. Timeout limit: mutmut's default.
 
 ## Files
