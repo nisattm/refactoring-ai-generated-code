@@ -567,6 +567,23 @@ def test_prompt_placeholders_and_roles():
     assert sorted(agents) == ["refactoring", "reviewer"]
 
 
+OPENAPI_RULE = ("The REST API includes its OpenAPI schema, and that schema must stay exactly the same: the names of the "
+                "route functions and of the models, the types, defaults and constraints of the fields (also whether a field "
+                "accepts null), and the docstrings of models and routes, of which none may be added, changed or removed. "
+                "These names and docstrings appear in the schema; an alias does not keep a model's old name there, and a "
+                "model name used in two files also carries the path of its file.")
+
+
+@pytest.mark.parametrize("name, order", [
+    ("analyzer-prep.md", "List no change that would alter the schema."),
+    ("refactoring.md", "Make no change that would alter the schema. This also holds when the list or the reasons ask "
+                       "for such a change."),
+])
+def test_the_roles_that_decide_a_change_are_told_about_the_openapi_schema(name, order):
+    """ADR 005, addendum of 4 December 2026: the stopper of a module run rejects any change of the schema."""
+    assert f"{OPENAPI_RULE} {order}" in prompt(name)
+
+
 def test_the_reviewer_gets_the_module_and_the_test_output_only():
     assert ("Call the reviewer subagent and give it the module name, the files of the module and the output of the "
             "test command unchanged. Give it nothing else.") in prompt("orchestrator.md")
@@ -584,3 +601,10 @@ def test_the_retry_orchestrator_is_told_why_the_attempt_failed(tmp_path, monkeyp
     first, retry, core = (value_of(args_of(tmp_path, n), "-p") for n in (2, 3, 4))
     assert code == 0 and not first.startswith("This is attempt") and not core.startswith("This is attempt")
     assert retry.startswith("This is attempt 2 for this module.") and "T-A-02-a: AssertionError" in retry
+
+
+def test_the_orchestrator_passes_the_retry_note_to_the_refactoring_role():
+    """The note stands before the orchestrator prompt only; the role that changes files must get it too."""
+    assert ("This text may begin with a note about a previous attempt for this module. If it does, give that note "
+            "unchanged to the refactoring subagent every time you call it, in addition to what the steps below "
+            "name.") in prompt("orchestrator.md")

@@ -1,0 +1,167 @@
+diff --git a/lms/fines/__init__.py b/lms/fines/__init__.py
+index b7f4789..9d8293c 100644
+--- a/lms/fines/__init__.py
++++ b/lms/fines/__init__.py
+@@ -1 +1 @@
+-"""Module placeholder; implemented in a later step."""
++"""Module 7: fees and payments (models, schemas and business logic)."""
+diff --git a/lms/fines/service.py b/lms/fines/service.py
+index 4924ff1..5e7a95c 100644
+--- a/lms/fines/service.py
++++ b/lms/fines/service.py
+@@ -96,17 +96,21 @@ def create_fee(
+     print_job_id: int | None = None,
+ ) -> Fee:
+     """Create an open fee (LIB-FEE-02 to LIB-FEE-04). ``amount`` is already rounded."""
++    # Source references; only those that are set appear in the audit entry.
++    optional_sources = {
++        "ill_request_id": ill_request_id,
++        "event_registration_id": event_registration_id,
++        "reserve_loan_id": reserve_loan_id,
++        "card_id": card_id,
++        "print_job_id": print_job_id,
++    }
+     fee = Fee(
+         member_id=member_id,
+         loan_id=loan_id,
+         kind=kind,
+         room_booking_id=room_booking_id,
+         equipment_loan_id=equipment_loan_id,
+-        ill_request_id=ill_request_id,
+-        event_registration_id=event_registration_id,
+-        reserve_loan_id=reserve_loan_id,
+-        card_id=card_id,
+-        print_job_id=print_job_id,
++        **optional_sources,
+         amount=amount,
+         paid_amount=ZERO,
+         status="open",
+@@ -122,27 +126,52 @@ def create_fee(
+         "kind": kind,
+         "amount": format_amount(amount),
+     }
+-    if ill_request_id is not None:
+-        details["ill_request_id"] = ill_request_id
+-    if event_registration_id is not None:
+-        details["event_registration_id"] = event_registration_id
+-    if reserve_loan_id is not None:
+-        details["reserve_loan_id"] = reserve_loan_id
+-    if card_id is not None:
+-        details["card_id"] = card_id
+-    if print_job_id is not None:
+-        details["print_job_id"] = print_job_id
++    details.update({name: value for name, value in optional_sources.items() if value is not None})
++    _record_event(db, now, actor, "fee_created", "fee", fee.id, details)
++    notify_fee_created(db, now, fee)
++    return fee
++
++
++def _record_event(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    event: str,
++    entity_type: str,
++    entity_id: int,
++    details: dict[str, object],
++) -> None:
+     record(
+         db,
+         at=now,
+-        event="fee_created",
++        event=event,
+         actor_user_id=actor.id,
+-        entity_type="fee",
+-        entity_id=fee.id,
++        entity_type=entity_type,
++        entity_id=entity_id,
+         details=details,
+     )
+-    notify_fee_created(db, now, fee)
+-    return fee
++
++
++def _allocate_to_open_fees(
++    db: Session, payment: Payment, member_id: int, amount: Decimal
++) -> list[tuple[int, Decimal]]:
++    """LIB-FEE-06: apply ``amount`` to the member's open fees, oldest first."""
++    open_fees = db.scalars(
++        sa.select(Fee).where(Fee.member_id == member_id, Fee.status == "open").order_by(Fee.created_on, Fee.id)
++    )
++    remaining = amount
++    allocations: list[tuple[int, Decimal]] = []
++    for fee in open_fees:
++        if remaining <= ZERO:
++            break
++        share = min(remaining, fee.outstanding)
++        fee.paid_amount += share
++        if fee.paid_amount == fee.amount:
++            fee.status = "paid"
++        remaining -= share
++        allocations.append((fee.id, share))
++        db.add(PaymentAllocation(payment_id=payment.id, fee_id=fee.id, position=len(allocations), amount=share))
++    return allocations
+ 
+ 
+ def record_payment(
+@@ -165,30 +194,16 @@ def record_payment(
+     db.add(payment)
+     db.flush()
+ 
+-    open_fees = db.scalars(
+-        sa.select(Fee).where(Fee.member_id == member_id, Fee.status == "open").order_by(Fee.created_on, Fee.id)
+-    )
+-    remaining = amount
+-    allocations: list[tuple[int, Decimal]] = []
+-    for fee in open_fees:
+-        if remaining <= ZERO:
+-            break
+-        share = min(remaining, fee.outstanding)
+-        fee.paid_amount += share
+-        if fee.paid_amount == fee.amount:
+-            fee.status = "paid"
+-        remaining -= share
+-        allocations.append((fee.id, share))
+-        db.add(PaymentAllocation(payment_id=payment.id, fee_id=fee.id, position=len(allocations), amount=share))
++    allocations = _allocate_to_open_fees(db, payment, member_id, amount)
+     db.flush()
+-    record(
++    _record_event(
+         db,
+-        at=now,
+-        event="payment_received",
+-        actor_user_id=actor.id,
+-        entity_type="payment",
+-        entity_id=payment.id,
+-        details={
++        now,
++        actor,
++        "payment_received",
++        "payment",
++        payment.id,
++        {
+             "member_id": member_id,
+             "amount": format_amount(amount),
+             "method": method,
+@@ -217,14 +232,14 @@ def waive_fee(db: Session, now: datetime.datetime, actor: User, fee: Fee, reason
+     fee.waived_by = actor.id
+     fee.waived_at = now
+     fee.waive_reason = reason
+-    record(
++    _record_event(
+         db,
+-        at=now,
+-        event="fee_waived",
+-        actor_user_id=actor.id,
+-        entity_type="fee",
+-        entity_id=fee.id,
+-        details={"member_id": fee.member_id, "reason": reason, "waived_amount": format_amount(waived_amount)},
++        now,
++        actor,
++        "fee_waived",
++        "fee",
++        fee.id,
++        {"member_id": fee.member_id, "reason": reason, "waived_amount": format_amount(waived_amount)},
+     )
+     notify_fee_waived(db, now, fee, waived_amount)
+     return fee

@@ -156,6 +156,18 @@ def _login(client) -> dict:
 WORKLOADS = {"W1": w1_search, "W2": w2_reports, "W3": w3_loans}
 
 
+def scratch_dir() -> Path:
+    """Where the database files go. In the Docker image: the container's own /tmp (Linux, fast, and not the
+    Windows %TEMP% that lost files in pilot-sm01). A bind-mounted repository folder on Docker Desktop for Windows
+    made every SQLite write wait on the host file system, so wall-clock time was 5-7x the CPU time. Outside
+    Docker: .work/ in the current folder."""
+    if Path("/.dockerenv").exists():
+        return Path(tempfile.gettempdir())
+    folder = Path.cwd() / ".work"
+    folder.mkdir(exist_ok=True)
+    return folder
+
+
 def run(code: Path, input_file: Path, workload: str, mode: str, template: Path | None = None) -> dict:
     sys.path.insert(0, str(code))
     import lms  # noqa: PLC0415  (the code under measurement)
@@ -163,7 +175,7 @@ def run(code: Path, input_file: Path, workload: str, mode: str, template: Path |
 
     data = json.loads(input_file.read_text(encoding="utf-8"))
     needed = facts(data)
-    with tempfile.TemporaryDirectory(dir=Path.cwd() / ".work") as tmp:
+    with tempfile.TemporaryDirectory(dir=scratch_dir()) as tmp:
         clock = lms.FixedClock(START)
         settings = lms.Settings(database_url=f"sqlite:///{Path(tmp) / 'lms.db'}", clock=clock,
                                 token_ttl_hours=168)
@@ -214,7 +226,6 @@ def main(argv=None) -> int:
     parser.add_argument("--mode", choices=("time", "memory"), default="time")
     parser.add_argument("--template", type=Path, help="database file after the import; made if missing, copied if present")
     args = parser.parse_args(argv)
-    (Path.cwd() / ".work").mkdir(exist_ok=True)
     print(json.dumps(run(args.code.resolve(), args.input.resolve(), args.workload, args.mode,
                          args.template.resolve() if args.template else None)))
     return 0

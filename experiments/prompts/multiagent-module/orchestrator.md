@@ -6,6 +6,8 @@ Do not change the externally visible behavior of the code (REST API and the fixe
 
 You do this task with two subagents: refactoring and reviewer. Use no other subagent. Only the refactoring subagent changes files; you do not change any file yourself. Do not read the code or the list yourself; give the subagents the paths.
 
+This text may begin with a note about a previous attempt for this module. If it does, give that note unchanged to the refactoring subagent every time you call it, in addition to what the steps below name.
+
 1. Call the refactoring subagent and give it the module name, the files of the module and the path of the list.
 2. Run the feedback tests with exactly this shell command, with nothing added or changed:
 

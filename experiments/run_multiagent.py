@@ -209,7 +209,11 @@ def analyze_roles(uses: list[dict], test_command: str, denials: list | None = No
         if u["name"] in common.SUBAGENT_TOOLS and res.get("is_error") and "denied by permission rule" in res.get("text", ""):
             denied_ids.add(u.get("id"))
             blocked.append(f"Agent: {u['input'].get('subagent_type')}")
-    uses = [u for u in uses if u.get("id") not in denied_ids]
+    # a tool the role does not have is refused by Claude Code ("No such tool available") and never runs
+    refused = {i for i, r in (tool_results or {}).items()
+               if r.get("is_error") and "No such tool available" in str(r.get("text") or "")}
+    blocked += [f"{u['name']}: refused (no such tool)" for u in uses if u.get("id") in refused]
+    uses = [u for u in uses if u.get("id") not in denied_ids and u.get("id") not in refused]
     cut = {u.get("id") for u in uses if u["name"] in common.SUBAGENT_TOOLS and not u.get("parent")
            and interrupted_by_limit((tool_results or {}).get(u.get("id")))}
     failed = []         # an Agent call that returned an error (K1: "Agent type 'analyzer' not found"): broken setup
@@ -858,7 +862,7 @@ class MultiAgentModuleHooks:
         prompt = fill_module_prompt(common.load_prompt(run.prompts / MODULE_PROMPTS, "analyzer-prep.md"),
                                     module_list=listing)
         args = common.claude_args(prompt, run.settings["effort"], None, tools=READ_TOOLS, allowed=READ_TOOLS)
-        setup = {"args": args, "tools": READ_TOOLS, "denials_invalid": False}
+        setup = {"args": args, "tools": READ_TOOLS, "denials_invalid": False, "shell_check": False}
         while True:
             call = run.call(prompt, kind, None, setup)
             if call["status"] != "limit":

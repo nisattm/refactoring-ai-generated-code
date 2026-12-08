@@ -1,0 +1,89 @@
+diff --git a/lms/fines/service.py b/lms/fines/service.py
+index 4924ff1..2bfed66 100644
+--- a/lms/fines/service.py
++++ b/lms/fines/service.py
+@@ -122,16 +122,14 @@ def create_fee(
+         "kind": kind,
+         "amount": format_amount(amount),
+     }
+-    if ill_request_id is not None:
+-        details["ill_request_id"] = ill_request_id
+-    if event_registration_id is not None:
+-        details["event_registration_id"] = event_registration_id
+-    if reserve_loan_id is not None:
+-        details["reserve_loan_id"] = reserve_loan_id
+-    if card_id is not None:
+-        details["card_id"] = card_id
+-    if print_job_id is not None:
+-        details["print_job_id"] = print_job_id
++    optional_links = {
++        "ill_request_id": ill_request_id,
++        "event_registration_id": event_registration_id,
++        "reserve_loan_id": reserve_loan_id,
++        "card_id": card_id,
++        "print_job_id": print_job_id,
++    }
++    details.update({name: value for name, value in optional_links.items() if value is not None})
+     record(
+         db,
+         at=now,
+@@ -145,6 +143,28 @@ def create_fee(
+     return fee
+ 
+ 
++def _allocate_to_open_fees(db: Session, payment: Payment, amount: Decimal) -> list[tuple[int, Decimal]]:
++    """LIB-FEE-06: apply ``amount`` to the member's open fees, oldest first, and store the allocations."""
++    open_fees = db.scalars(
++        sa.select(Fee)
++        .where(Fee.member_id == payment.member_id, Fee.status == "open")
++        .order_by(Fee.created_on, Fee.id)
++    )
++    remaining = amount
++    allocations: list[tuple[int, Decimal]] = []
++    for fee in open_fees:
++        if remaining <= ZERO:
++            break
++        share = min(remaining, fee.outstanding)
++        fee.paid_amount += share
++        if fee.paid_amount == fee.amount:
++            fee.status = "paid"
++        remaining -= share
++        allocations.append((fee.id, share))
++        db.add(PaymentAllocation(payment_id=payment.id, fee_id=fee.id, position=len(allocations), amount=share))
++    return allocations
++
++
+ def record_payment(
+     db: Session,
+     now: datetime.datetime,
+@@ -165,21 +185,7 @@ def record_payment(
+     db.add(payment)
+     db.flush()
+ 
+-    open_fees = db.scalars(
+-        sa.select(Fee).where(Fee.member_id == member_id, Fee.status == "open").order_by(Fee.created_on, Fee.id)
+-    )
+-    remaining = amount
+-    allocations: list[tuple[int, Decimal]] = []
+-    for fee in open_fees:
+-        if remaining <= ZERO:
+-            break
+-        share = min(remaining, fee.outstanding)
+-        fee.paid_amount += share
+-        if fee.paid_amount == fee.amount:
+-            fee.status = "paid"
+-        remaining -= share
+-        allocations.append((fee.id, share))
+-        db.add(PaymentAllocation(payment_id=payment.id, fee_id=fee.id, position=len(allocations), amount=share))
++    allocations = _allocate_to_open_fees(db, payment, amount)
+     db.flush()
+     record(
+         db,
+@@ -200,6 +206,7 @@ def record_payment(
+ 
+ 
+ def payment_allocations(db: Session, payment_id: int) -> list[tuple[int, Decimal]]:
++    """The ``(fee_id, amount)`` pairs of a payment, in allocation order."""
+     rows = db.execute(
+         sa.select(PaymentAllocation.fee_id, PaymentAllocation.amount)
+         .where(PaymentAllocation.payment_id == payment_id)

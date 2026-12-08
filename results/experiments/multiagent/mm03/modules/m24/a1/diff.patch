@@ -1,0 +1,1139 @@
+diff --git a/lms/inventory/__init__.py b/lms/inventory/__init__.py
+index e69de29..d422b55 100644
+--- a/lms/inventory/__init__.py
++++ b/lms/inventory/__init__.py
+@@ -0,0 +1 @@
++"""Module 24: Inventory counts."""
+diff --git a/lms/inventory/closing.py b/lms/inventory/closing.py
+index 5eb8337..bea3625 100644
+--- a/lms/inventory/closing.py
++++ b/lms/inventory/closing.py
+@@ -3,7 +3,7 @@
+ from __future__ import annotations
+ 
+ import datetime
+-from collections.abc import Container
++from collections.abc import Container, Sequence
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+@@ -13,53 +13,69 @@ from lms.catalog.models import Book, Copy
+ from lms.catalog.release import release_copy
+ from lms.core.errors import Forbidden
+ from lms.inventory import rules
+-from lms.inventory.counts import _emit, expected_ids, invalid_count_status, summary_of
++from lms.inventory.common import emit_count_event
++from lms.inventory.counts import expected_ids, invalid_count_status, scanned_copy_ids, summary_of
+ from lms.inventory.missing import mark_missing, restore_copy
+-from lms.inventory.models import InventoryCount, InventoryLine, InventoryScan
++from lms.inventory.models import (
++    COUNT_APPLIED,
++    COUNT_CLOSED,
++    COUNT_OPEN,
++    OUTCOME_FOUND,
++    OUTCOME_MISSING,
++    OUTCOME_MOVED,
++    SCAN_FOUND_LOST,
++    SCAN_WRONG_BRANCH,
++    InventoryCount,
++    InventoryLine,
++    InventoryScan,
++)
+ from lms.inventory.schemas import LineOut, SummaryOut
+ 
+ 
++def _outcome_of(copy: Copy, copy_id: int, scanned: set[int], branch_id: int) -> str:
++    """LIB-INV-14: the outcome of an expected copy."""
++    if copy_id in scanned:
++        return OUTCOME_FOUND
++    if rules.on_shelf(copy.status, copy.current_branch_id, branch_id):
++        return OUTCOME_MISSING
++    return OUTCOME_MOVED
++
++
+ def close_count(db: Session, now: datetime.datetime, actor: User, count: InventoryCount) -> SummaryOut:
+     """LIB-INV-14, LIB-INV-15."""
+-    if count.status != "open":
++    if count.status != COUNT_OPEN:
+         raise invalid_count_status(count, "closing")
+-    scanned = set(
+-        db.scalars(
+-            sa.select(InventoryScan.copy_id).where(InventoryScan.count_id == count.id, InventoryScan.copy_id.is_not(None))
+-        )
+-    )
++    scanned = scanned_copy_ids(db, count.id)
+     expected = expected_ids(db, count.id)
+     copies = {c.id: c for c in db.scalars(sa.select(Copy).where(Copy.id.in_(expected)))} if expected else {}
+     for copy_id in expected:
+-        copy = copies[copy_id]
+-        if copy_id in scanned:
+-            outcome = "found"
+-        elif copy.status in rules.SHELF_STATUSES and copy.current_branch_id == count.branch_id:
+-            outcome = "missing"
+-        else:
+-            outcome = "moved"
++        outcome = _outcome_of(copies[copy_id], copy_id, scanned, count.branch_id)
+         db.add(InventoryLine(count_id=count.id, copy_id=copy_id, outcome=outcome))
+-    count.status = "closed"
++    count.status = COUNT_CLOSED
+     count.closed_at = now
+     db.flush()
+     summary = summary_of(db, count.id)
+     assert summary is not None
+-    _emit(db, now, actor, "inventory_count_closed", count, **summary.model_dump())
++    emit_count_event(db, now, actor, "inventory_count_closed", count, **summary.model_dump())
+     return summary
+ 
+ 
++def _lines_with_outcome(count_id: int, outcome: str) -> sa.ColumnElement[bool]:
++    return sa.and_(InventoryLine.count_id == count_id, InventoryLine.outcome == outcome)
++
++
+ def line_list_stmt(count_id: int, outcome: str | None) -> sa.Select[tuple[InventoryLine, str, str, str | None]]:
+     """LIB-INV-17."""
+-    stmt = (
++    conditions: list[sa.ColumnElement[bool]] = [InventoryLine.count_id == count_id]
++    if outcome is not None:
++        conditions.append(InventoryLine.outcome == outcome)
++    return (
+         sa.select(InventoryLine, Copy.barcode, Book.title, Copy.shelf_location)
+         .join(Copy, Copy.id == InventoryLine.copy_id)
+         .join(Book, Book.id == Copy.book_id)
+-        .where(InventoryLine.count_id == count_id)
++        .where(*conditions)
+         .order_by(InventoryLine.copy_id)
+     )
+-    if outcome is not None:
+-        stmt = stmt.where(InventoryLine.outcome == outcome)
+-    return stmt
+ 
+ 
+ def line_out(row: tuple[InventoryLine, str, str, str | None]) -> LineOut:
+@@ -70,57 +86,62 @@ def line_out(row: tuple[InventoryLine, str, str, str | None]) -> LineOut:
+ def missing_line_count(db: Session, count_id: int) -> int:
+     return (
+         db.scalar(
+-            sa.select(sa.func.count())
+-            .select_from(InventoryLine)
+-            .where(InventoryLine.count_id == count_id, InventoryLine.outcome == "missing")
++            sa.select(sa.func.count()).select_from(InventoryLine).where(_lines_with_outcome(count_id, OUTCOME_MISSING))
+         )
+         or 0
+     )
+ 
+ 
+-def apply_count(
+-    db: Session,
+-    now: datetime.datetime,
+-    actor: User,
+-    holidays: Container[datetime.date],
+-    count: InventoryCount,
+-) -> tuple[int, int, int]:
+-    """LIB-INV-18, LIB-INV-19: ``(missing_marked, found, relocated)``."""
+-    if missing_line_count(db, count.id) > rules.APPLY_ADMIN_LIMIT and actor.role != "admin":
+-        raise Forbidden("Only an admin applies a count with more than 10 missing copies")
+-    if count.status != "closed":
+-        raise invalid_count_status(count, "applying")
+-
++def _mark_missing_lines(db: Session, now: datetime.datetime, count: InventoryCount) -> int:
++    """LIB-INV-18 step 1: the copies of the missing lines still on the shelf become ``missing``."""
+     marked = 0
+     missing_lines = db.scalars(
+         sa.select(InventoryLine.copy_id)
+-        .where(InventoryLine.count_id == count.id, InventoryLine.outcome == "missing")
++        .where(_lines_with_outcome(count.id, OUTCOME_MISSING))
+         .order_by(InventoryLine.copy_id)
+     ).all()
+-    for copy_id in missing_lines:  # (1)
++    for copy_id in missing_lines:
+         copy = db.get(Copy, copy_id)
+         assert copy is not None
+-        if copy.status in rules.SHELF_STATUSES and copy.current_branch_id == count.branch_id:
++        if rules.on_shelf(copy.status, copy.current_branch_id, count.branch_id):
+             mark_missing(db, now, copy)
+             marked += 1
++    return marked
++
+ 
++def _restore_found_lost(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    holidays: Container[datetime.date],
++    count: InventoryCount,
++    scans: Sequence[InventoryScan],
++) -> int:
++    """LIB-INV-18 step 2: the scanned ``missing`` or ``lost`` copies are restored."""
+     found = 0
+-    relocated = 0
+-    scans = db.scalars(
+-        sa.select(InventoryScan)
+-        .where(InventoryScan.count_id == count.id, InventoryScan.result.in_(("found_lost", "wrong_branch")))
+-        .order_by(InventoryScan.id)
+-    ).all()
+     for scan in scans:
+-        if scan.result == "found_lost" and scan.copy_id is not None:  # (2)
++        if scan.result == SCAN_FOUND_LOST and scan.copy_id is not None:
+             copy = db.get(Copy, scan.copy_id)
+             assert copy is not None
+-            if copy.status in ("lost", "missing"):
++            if copy.status in rules.FOUND_ELIGIBLE_STATUSES:
+                 restore_copy(db, now, actor.id, holidays, copy, count.branch_id)
+                 scan.applied = True
+                 found += 1
++    return found
++
++
++def _relocate_wrong_branch(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    holidays: Container[datetime.date],
++    count: InventoryCount,
++    scans: Sequence[InventoryScan],
++) -> int:
++    """LIB-INV-18 step 3: the scanned available copies of another branch are moved to the count's branch."""
++    relocated = 0
+     for scan in scans:
+-        if scan.result == "wrong_branch" and scan.copy_id is not None:  # (3)
++        if scan.result == SCAN_WRONG_BRANCH and scan.copy_id is not None:
+             copy = db.get(Copy, scan.copy_id)
+             assert copy is not None
+             if copy.status == "available" and copy.current_branch_id != count.branch_id:
+@@ -129,9 +150,35 @@ def apply_count(
+                 release_copy(db, copy, now, holidays, actor.id)
+                 scan.applied = True
+                 relocated += 1
++    return relocated
++
++
++def apply_count(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    holidays: Container[datetime.date],
++    count: InventoryCount,
++) -> tuple[int, int, int]:
++    """LIB-INV-18, LIB-INV-19: ``(missing_marked, found, relocated)``."""
++    if missing_line_count(db, count.id) > rules.APPLY_ADMIN_LIMIT and actor.role != "admin":
++        raise Forbidden(f"Only an admin applies a count with more than {rules.APPLY_ADMIN_LIMIT} missing copies")
++    if count.status != COUNT_CLOSED:
++        raise invalid_count_status(count, "applying")
+ 
+-    count.status = "applied"
++    marked = _mark_missing_lines(db, now, count)
++    scans = db.scalars(
++        sa.select(InventoryScan)
++        .where(InventoryScan.count_id == count.id, InventoryScan.result.in_((SCAN_FOUND_LOST, SCAN_WRONG_BRANCH)))
++        .order_by(InventoryScan.id)
++    ).all()
++    found = _restore_found_lost(db, now, actor, holidays, count, scans)
++    relocated = _relocate_wrong_branch(db, now, actor, holidays, count, scans)
++
++    count.status = COUNT_APPLIED
+     count.applied_at = now
+     db.flush()
+-    _emit(db, now, actor, "inventory_count_applied", count, missing_marked=marked, found=found, relocated=relocated)
++    emit_count_event(
++        db, now, actor, "inventory_count_applied", count, missing_marked=marked, found=found, relocated=relocated
++    )
+     return marked, found, relocated
+diff --git a/lms/inventory/common.py b/lms/inventory/common.py
+new file mode 100644
+index 0000000..558e0ba
+--- /dev/null
++++ b/lms/inventory/common.py
+@@ -0,0 +1,70 @@
++"""Helpers shared by the files of module 24."""
++
++from __future__ import annotations
++
++import datetime
++from typing import Any, TypeVar
++
++from sqlalchemy.orm import Session
++
++from lms.audit.service import record
++from lms.auth.models import User
++from lms.core.errors import NotFound
++from lms.core.timeutil import format_datetime
++from lms.inventory.models import InventoryCount
++
++T = TypeVar("T")
++
++
++def get_or_404(db: Session, model: type[T], id: int, label: str, resource: str) -> T:
++    """The row of ``model`` with the id, or ``NotFound`` naming ``label`` and ``resource``."""
++    row = db.get(model, id)
++    if row is None:
++        raise NotFound(f"{label} {id} does not exist", details={"resource": resource, "id": id})
++    return row
++
++
++def audit(
++    db: Session,
++    now: datetime.datetime,
++    actor_user_id: int | None,
++    event: str,
++    entity_type: str,
++    entity_id: int | None,
++    details: dict[str, Any],
++) -> None:
++    """Record an audit entry at ``now``."""
++    record(
++        db,
++        at=now,
++        event=event,
++        actor_user_id=actor_user_id,
++        entity_type=entity_type,
++        entity_id=entity_id,
++        details=details,
++    )
++
++
++def emit_count_event(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    event: str,
++    count: InventoryCount,
++    **extra: Any,
++) -> None:
++    """Record an audit entry of a count with its branch, name and prefix."""
++    audit(
++        db,
++        now,
++        actor.id,
++        event,
++        "inventory_count",
++        count.id,
++        {"branch_id": count.branch_id, "name": count.name, "shelf_prefix": count.shelf_prefix, **extra},
++    )
++
++
++def format_optional(value: datetime.datetime | None) -> str | None:
++    """The API text of a time, or ``None``."""
++    return format_datetime(value) if value is not None else None
+diff --git a/lms/inventory/counts.py b/lms/inventory/counts.py
+index 8dede1f..6098366 100644
+--- a/lms/inventory/counts.py
++++ b/lms/inventory/counts.py
+@@ -9,14 +9,33 @@ from typing import Any
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import record
+ from lms.auth.models import User
+ from lms.branches.models import Branch
+ from lms.catalog.models import Copy
+-from lms.core.errors import Conflict, NotFound, ValidationFailed
++from lms.core.errors import Conflict, ValidationFailed
+ from lms.core.timeutil import format_datetime
+ from lms.inventory import rules
+-from lms.inventory.models import ExpectedCopy, InventoryCount, InventoryLine, InventoryScan
++from lms.inventory.common import audit, emit_count_event, format_optional, get_or_404
++from lms.inventory.models import (
++    COUNT_CANCELLED,
++    COUNT_CLOSED,
++    COUNT_OPEN,
++    OUTCOME_FOUND,
++    OUTCOME_MISSING,
++    OUTCOME_MOVED,
++    SCAN_DUPLICATE,
++    SCAN_EXPECTED,
++    SCAN_FOUND_LOST,
++    SCAN_OUT_OF_SCOPE,
++    SCAN_UNEXPECTED_STATUS,
++    SCAN_UNKNOWN,
++    SCAN_WITHDRAWN,
++    SCAN_WRONG_BRANCH,
++    ExpectedCopy,
++    InventoryCount,
++    InventoryLine,
++    InventoryScan,
++)
+ from lms.inventory.schemas import (
+     CountDetailOut,
+     CountOut,
+@@ -29,17 +48,11 @@ from lms.staff.schedule import load_schedule
+ 
+ 
+ def get_count_or_404(db: Session, count_id: int) -> InventoryCount:
+-    count = db.get(InventoryCount, count_id)
+-    if count is None:
+-        raise NotFound(f"Inventory count {count_id} does not exist", details={"resource": "inventory_count", "id": count_id})
+-    return count
++    return get_or_404(db, InventoryCount, count_id, "Inventory count", "inventory_count")
+ 
+ 
+ def get_scan_or_404(db: Session, scan_id: int) -> InventoryScan:
+-    scan = db.get(InventoryScan, scan_id)
+-    if scan is None:
+-        raise NotFound(f"Inventory scan {scan_id} does not exist", details={"resource": "inventory_scan", "id": scan_id})
+-    return scan
++    return get_or_404(db, InventoryScan, scan_id, "Inventory scan", "inventory_scan")
+ 
+ 
+ def invalid_count_status(count: InventoryCount, action: str) -> Conflict:
+@@ -50,20 +63,26 @@ def invalid_count_status(count: InventoryCount, action: str) -> Conflict:
+     )
+ 
+ 
+-def _datetime(value: datetime.datetime | None) -> str | None:
+-    return format_datetime(value) if value is not None else None
+-
+-
+ def expected_ids(db: Session, count_id: int) -> list[int]:
+-    return list(db.scalars(sa.select(ExpectedCopy.copy_id).where(ExpectedCopy.count_id == count_id).order_by(ExpectedCopy.copy_id)))
++    return list(
++        db.scalars(
++            sa.select(ExpectedCopy.copy_id).where(ExpectedCopy.count_id == count_id).order_by(ExpectedCopy.copy_id)
++        )
++    )
+ 
+ 
+-def count_out(db: Session, count: InventoryCount) -> CountOut:
+-    expected = expected_ids(db, count.id)
+-    return CountOut(**_base(count, expected))
++def scanned_copy_ids(db: Session, count_id: int) -> set[int]:
++    """The ids of the copies with a scan in the count."""
++    return set(
++        db.scalars(
++            sa.select(InventoryScan.copy_id).where(
++                InventoryScan.count_id == count_id, InventoryScan.copy_id.is_not(None)
++            )
++        )
++    )
+ 
+ 
+-def _base(count: InventoryCount, expected: list[int]) -> dict[str, Any]:
++def _count_fields(count: InventoryCount, expected: list[int]) -> dict[str, Any]:
+     return {
+         "id": count.id,
+         "branch_id": count.branch_id,
+@@ -72,13 +91,18 @@ def _base(count: InventoryCount, expected: list[int]) -> dict[str, Any]:
+         "status": count.status,
+         "cancel_reason": count.cancel_reason,
+         "started_at": format_datetime(count.started_at),
+-        "closed_at": _datetime(count.closed_at),
+-        "applied_at": _datetime(count.applied_at),
++        "closed_at": format_optional(count.closed_at),
++        "applied_at": format_optional(count.applied_at),
+         "expected": expected,
+         "expected_count": len(expected),
+     }
+ 
+ 
++def count_out(db: Session, count: InventoryCount) -> CountOut:
++    expected = expected_ids(db, count.id)
++    return CountOut(**_count_fields(count, expected))
++
++
+ def summary_of(db: Session, count_id: int) -> SummaryOut | None:
+     """LIB-INV-15 from the stored lines; ``None`` while the count has none."""
+     rows = dict(
+@@ -90,7 +114,9 @@ def summary_of(db: Session, count_id: int) -> SummaryOut | None:
+     )
+     if not rows:
+         return None
+-    found, missing, moved = rows.get("found", 0), rows.get("missing", 0), rows.get("moved", 0)
++    found = rows.get(OUTCOME_FOUND, 0)
++    missing = rows.get(OUTCOME_MISSING, 0)
++    moved = rows.get(OUTCOME_MOVED, 0)
+     return SummaryOut(
+         expected=found + missing + moved,
+         found=found,
+@@ -129,7 +155,9 @@ def progress_of(db: Session, count: InventoryCount, expected: int) -> ProgressOu
+ def count_detail_out(db: Session, count: InventoryCount) -> CountDetailOut:
+     expected = expected_ids(db, count.id)
+     return CountDetailOut(
+-        **_base(count, expected), progress=progress_of(db, count, len(expected)), summary=summary_of(db, count.id)
++        **_count_fields(count, expected),
++        progress=progress_of(db, count, len(expected)),
++        summary=summary_of(db, count.id),
+     )
+ 
+ 
+@@ -145,25 +173,6 @@ def scan_out(scan: InventoryScan) -> ScanOut:
+     )
+ 
+ 
+-def _emit(
+-    db: Session,
+-    now: datetime.datetime,
+-    actor: User,
+-    event: str,
+-    count: InventoryCount,
+-    **extra: Any,
+-) -> None:
+-    record(
+-        db,
+-        at=now,
+-        event=event,
+-        actor_user_id=actor.id,
+-        entity_type="inventory_count",
+-        entity_id=count.id,
+-        details={"branch_id": count.branch_id, "name": count.name, "shelf_prefix": count.shelf_prefix, **extra},
+-    )
+-
+-
+ # --- starting ----------------------------------------------------------------------------------
+ 
+ 
+@@ -177,25 +186,12 @@ def snapshot_of(db: Session, branch_id: int, prefix: str | None) -> list[int]:
+     return [copy_id for copy_id, shelf in rows if rules.in_prefix(shelf, prefix)]
+ 
+ 
+-def start_count(
+-    db: Session,
+-    now: datetime.datetime,
+-    actor: User,
+-    holidays: Container[datetime.date],
+-    *,
+-    branch_id: int,
+-    name: str,
+-    shelf_prefix: str | None,
+-) -> InventoryCount:
+-    """LIB-INV-01 to LIB-INV-03, LIB-INV-29."""
+-    branch = db.get(Branch, branch_id)
+-    if branch is None:
+-        raise ValidationFailed.single("branch_id", f"branch {branch_id} does not exist")
++def _check_branch_open(db: Session, branch: Branch, day: datetime.date, holidays: Container[datetime.date]) -> None:
++    """The branch must be active and open on ``day``."""
+     if not branch.is_active:
+         raise Conflict(
+             f"Branch {branch.code} is inactive", code="BRANCH_INACTIVE", details={"field": "branch_id", "id": branch.id}
+         )
+-    day = now.date()
+     reason = load_schedule(db, branch.id).closed_reason(day, holidays)
+     if reason is not None:
+         raise Conflict(
+@@ -203,8 +199,14 @@ def start_count(
+             code="BRANCH_NOT_OPEN",
+             details={"reason": reason.split(":")[0], "date": day.isoformat()},
+         )
++
++
++def _check_scope(db: Session, branch_id: int, shelf_prefix: str | None) -> list[int]:
++    """The snapshot of the scope; no open count of the branch overlaps and it is not empty."""
+     open_counts = db.scalars(
+-        sa.select(InventoryCount).where(InventoryCount.branch_id == branch.id, InventoryCount.status == "open").order_by(InventoryCount.id)
++        sa.select(InventoryCount)
++        .where(InventoryCount.branch_id == branch_id, InventoryCount.status == COUNT_OPEN)
++        .order_by(InventoryCount.id)
+     )
+     for other in open_counts:
+         if rules.prefixes_overlap(other.shelf_prefix, shelf_prefix):
+@@ -213,36 +215,55 @@ def start_count(
+                 code="COUNT_SCOPE_OVERLAP",
+                 details={"count_id": other.id},
+             )
+-    expected = snapshot_of(db, branch.id, shelf_prefix)
++    expected = snapshot_of(db, branch_id, shelf_prefix)
+     if not expected:
+-        raise Conflict("The count has no copies to count", code="COUNT_EMPTY", details={"branch_id": branch.id})
++        raise Conflict("The count has no copies to count", code="COUNT_EMPTY", details={"branch_id": branch_id})
++    return expected
++
++
++def start_count(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    holidays: Container[datetime.date],
++    *,
++    branch_id: int,
++    name: str,
++    shelf_prefix: str | None,
++) -> InventoryCount:
++    """LIB-INV-01 to LIB-INV-03, LIB-INV-29."""
++    branch = db.get(Branch, branch_id)
++    if branch is None:
++        raise ValidationFailed.single("branch_id", f"branch {branch_id} does not exist")
++    _check_branch_open(db, branch, now.date(), holidays)
++    expected = _check_scope(db, branch.id, shelf_prefix)
+ 
+-    count = InventoryCount(branch_id=branch.id, name=name, shelf_prefix=shelf_prefix, status="open", started_at=now)
++    count = InventoryCount(branch_id=branch.id, name=name, shelf_prefix=shelf_prefix, status=COUNT_OPEN, started_at=now)
+     db.add(count)
+     db.flush()
+     db.add_all(ExpectedCopy(count_id=count.id, copy_id=copy_id) for copy_id in expected)
+     db.flush()
+-    _emit(db, now, actor, "inventory_count_started", count, expected_count=len(expected))
++    emit_count_event(db, now, actor, "inventory_count_started", count, expected_count=len(expected))
+     return count
+ 
+ 
+ def list_stmt(*, branch_id: int | None = None, status: str | None = None) -> sa.Select[tuple[InventoryCount]]:
+     """LIB-INV-05."""
+-    stmt = sa.select(InventoryCount).order_by(InventoryCount.id.desc())
++    conditions: list[sa.ColumnElement[bool]] = []
+     if branch_id is not None:
+-        stmt = stmt.where(InventoryCount.branch_id == branch_id)
++        conditions.append(InventoryCount.branch_id == branch_id)
+     if status is not None:
+-        stmt = stmt.where(InventoryCount.status == status)
+-    return stmt
++        conditions.append(InventoryCount.status == status)
++    return sa.select(InventoryCount).where(*conditions).order_by(InventoryCount.id.desc())
+ 
+ 
+ def cancel_count(db: Session, now: datetime.datetime, actor: User, count: InventoryCount) -> InventoryCount:
+     """LIB-INV-06."""
+-    if count.status not in ("open", "closed"):
++    if count.status not in (COUNT_OPEN, COUNT_CLOSED):
+         raise invalid_count_status(count, "cancellation")
+-    count.status = "cancelled"
++    count.status = COUNT_CANCELLED
+     count.cancel_reason = "staff_request"
+-    _emit(db, now, actor, "inventory_count_cancelled", count, cancel_reason="staff_request")
++    emit_count_event(db, now, actor, "inventory_count_cancelled", count, cancel_reason="staff_request")
+     return count
+ 
+ 
+@@ -252,34 +273,37 @@ def cancel_count(db: Session, now: datetime.datetime, actor: User, count: Invent
+ def scan_result(copy: Copy | None, count: InventoryCount, expected: set[int], scanned: set[int]) -> str:
+     """LIB-INV-08: the first rule that applies."""
+     if copy is None:
+-        return "unknown"
++        return SCAN_UNKNOWN
+     if copy.id in scanned:
+-        return "duplicate"
++        return SCAN_DUPLICATE
+     if copy.id in expected:
+-        return "expected"
+-    if copy.status in ("lost", "missing"):
+-        return "found_lost"
++        return SCAN_EXPECTED
++    if copy.status in rules.FOUND_ELIGIBLE_STATUSES:
++        return SCAN_FOUND_LOST
+     if copy.status == "withdrawn":
+-        return "withdrawn"
++        return SCAN_WITHDRAWN
+     if copy.current_branch_id is None or copy.current_branch_id != count.branch_id:
+-        return "wrong_branch"
++        return SCAN_WRONG_BRANCH
+     if copy.status not in rules.SHELF_STATUSES:
+-        return "unexpected_status"
+-    return "out_of_scope"
++        return SCAN_UNEXPECTED_STATUS
++    return SCAN_OUT_OF_SCOPE
+ 
+ 
+ def add_scans(
+     db: Session, now: datetime.datetime, actor: User, count: InventoryCount, barcodes: list[str]
+ ) -> list[InventoryScan]:
+     """LIB-INV-07."""
+-    if count.status != "open":
++    if count.status != COUNT_OPEN:
+         raise invalid_count_status(count, "scanning")
+     expected = set(expected_ids(db, count.id))
+-    scanned = set(db.scalars(sa.select(InventoryScan.copy_id).where(InventoryScan.count_id == count.id, InventoryScan.copy_id.is_not(None))))
++    scanned = scanned_copy_ids(db, count.id)
++    normalized = [raw.upper() for raw in barcodes]
++    copies_by_barcode: dict[str, Copy] = {}
++    if normalized:
++        copies_by_barcode = {c.barcode: c for c in db.scalars(sa.select(Copy).where(Copy.barcode.in_(normalized)))}
+     scans: list[InventoryScan] = []
+-    for raw in barcodes:
+-        barcode = raw.upper()
+-        copy = db.scalar(sa.select(Copy).where(Copy.barcode == barcode))
++    for barcode in normalized:
++        copy = copies_by_barcode.get(barcode)
+         result = scan_result(copy, count, expected, scanned)
+         scan = InventoryScan(
+             count_id=count.id,
+@@ -294,7 +318,7 @@ def add_scans(
+         if copy is not None:
+             scanned.add(copy.id)
+         scans.append(scan)
+-    _emit(
++    emit_count_event(
+         db,
+         now,
+         actor,
+@@ -309,28 +333,20 @@ def add_scans(
+ 
+ def scan_list_stmt(count_id: int, result: str | None) -> sa.Select[tuple[InventoryScan]]:
+     """LIB-INV-11."""
+-    stmt = sa.select(InventoryScan).where(InventoryScan.count_id == count_id).order_by(InventoryScan.id)
++    conditions: list[sa.ColumnElement[bool]] = [InventoryScan.count_id == count_id]
+     if result is not None:
+-        stmt = stmt.where(InventoryScan.result == result)
+-    return stmt
++        conditions.append(InventoryScan.result == result)
++    return sa.select(InventoryScan).where(*conditions).order_by(InventoryScan.id)
+ 
+ 
+ def remove_scan(db: Session, now: datetime.datetime, actor: User, scan: InventoryScan) -> None:
+     """LIB-INV-12: later ``duplicate`` scans keep their result; the copy counts as scanned while a scan is left."""
+     count = db.get(InventoryCount, scan.count_id)
+     assert count is not None
+-    if count.status != "open":
++    if count.status != COUNT_OPEN:
+         raise invalid_count_status(count, "removing a scan")
+     details = {"count_id": count.id, "barcode": scan.barcode, "copy_id": scan.copy_id, "result": scan.result}
+     scan_id = scan.id
+     db.delete(scan)
+     db.flush()
+-    record(
+-        db,
+-        at=now,
+-        event="inventory_scan_removed",
+-        actor_user_id=actor.id,
+-        entity_type="inventory_scan",
+-        entity_id=scan_id,
+-        details=details,
+-    )
++    audit(db, now, actor.id, "inventory_scan_removed", "inventory_scan", scan_id, details)
+diff --git a/lms/inventory/missing.py b/lms/inventory/missing.py
+index 220a9e4..f27fd19 100644
+--- a/lms/inventory/missing.py
++++ b/lms/inventory/missing.py
+@@ -8,7 +8,6 @@ from collections.abc import Container
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+-from lms.audit.service import record
+ from lms.auth.models import User
+ from lms.branches.service import require_active_branch
+ from lms.catalog.models import Copy
+@@ -17,36 +16,45 @@ from lms.catalog.status import invalid_status, set_status
+ from lms.courses.models import ReadingListItem
+ from lms.courses.reserve import refresh_item_status
+ from lms.inventory import rules
+-from lms.inventory.models import InventoryCount
++from lms.inventory.common import audit
++from lms.inventory.models import COUNT_CANCELLED, COUNT_OPEN, InventoryCount
+ from lms.notifications.service import notify_reservation
+ from lms.reservations.models import Reservation
+ 
+ 
++def _release_hold(db: Session, now: datetime.datetime, copy: Copy) -> None:
++    """LIB-INV-20: the ready reservation of the copy waits again."""
++    reservation = db.scalar(sa.select(Reservation).where(Reservation.copy_id == copy.id, Reservation.status == "ready"))
++    if reservation is not None:
++        reservation.status = "waiting"
++        reservation.copy_id = None
++        reservation.ready_on = None
++        reservation.hold_until = None
++        db.flush()
++        notify_reservation(db, now, "reservation_delayed", reservation)
++
++
++def _detach_from_reserve(db: Session, copy: Copy) -> None:
++    """LIB-INV-21: the copy leaves its reading list item."""
++    item_id = copy.reserve_item_id
++    copy.reserve_item_id = None
++    copy.reserve_course_id = None
++    db.flush()
++    item = db.get(ReadingListItem, item_id) if item_id is not None else None
++    if item is not None:
++        refresh_item_status(db, item)
++
++
+ def mark_missing(db: Session, now: datetime.datetime, copy: Copy) -> None:
+     """LIB-INV-18 step 1: a copy with a shelf status becomes ``missing``."""
+     was = copy.status
+     set_status(copy, "missing")
+     copy.missing_since = now.date()
+     db.flush()
+-    if was == "on_hold":  # LIB-INV-20
+-        reservation = db.scalar(
+-            sa.select(Reservation).where(Reservation.copy_id == copy.id, Reservation.status == "ready")
+-        )
+-        if reservation is not None:
+-            reservation.status = "waiting"
+-            reservation.copy_id = None
+-            reservation.ready_on = None
+-            reservation.hold_until = None
+-            db.flush()
+-            notify_reservation(db, now, "reservation_delayed", reservation)
+-    elif was == "on_reserve":  # LIB-INV-21
+-        item_id = copy.reserve_item_id
+-        copy.reserve_item_id = None
+-        copy.reserve_course_id = None
+-        db.flush()
+-        item = db.get(ReadingListItem, item_id) if item_id is not None else None
+-        if item is not None:
+-            refresh_item_status(db, item)
++    if was == "on_hold":
++        _release_hold(db, now, copy)
++    elif was == "on_reserve":
++        _detach_from_reserve(db, copy)
+ 
+ 
+ def restore_copy(
+@@ -76,33 +84,30 @@ def found_copy(
+ ) -> Copy:
+     """LIB-INV-22."""
+     require_active_branch(db, "branch_id", branch_id)
+-    if copy.status not in ("missing", "lost"):
++    if copy.status not in rules.FOUND_ELIGIBLE_STATUSES:
+         raise invalid_status(copy, "marking as found")
+     previous = copy.status
+     restore_copy(db, now, actor.id, holidays, copy, branch_id)
+-    record(
+-        db,
+-        at=now,
+-        event="copy_found",
+-        actor_user_id=actor.id,
+-        entity_type="copy",
+-        entity_id=copy.id,
+-        details={"branch_id": branch_id, "previous_status": previous},
+-    )
++    audit(db, now, actor.id, "copy_found", "copy", copy.id, {"branch_id": branch_id, "previous_status": previous})
+     return copy
+ 
+ 
+-def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]:
+-    """LIB-INV-23: ``(expired_counts, marked_lost)``."""
++def _expire_counts(db: Session, now: datetime.datetime) -> list[InventoryCount]:
++    """The open counts started more than ``COUNT_EXPIRY_DAYS`` ago are cancelled."""
+     limit = now - datetime.timedelta(days=rules.COUNT_EXPIRY_DAYS)
+     stale = db.scalars(
+         sa.select(InventoryCount)
+-        .where(InventoryCount.status == "open", InventoryCount.started_at < limit)
++        .where(InventoryCount.status == COUNT_OPEN, InventoryCount.started_at < limit)
+         .order_by(InventoryCount.id)
+     ).all()
+     for count in stale:
+-        count.status = "cancelled"
++        count.status = COUNT_CANCELLED
+         count.cancel_reason = "expired"
++    return list(stale)
++
++
++def _mark_long_missing(db: Session, now: datetime.datetime) -> list[Copy]:
++    """The copies missing for more than ``MISSING_LOST_DAYS`` become ``lost``."""
+     cutoff = now.date() - datetime.timedelta(days=rules.MISSING_LOST_DAYS)
+     long_missing = db.scalars(
+         sa.select(Copy).where(Copy.status == "missing", Copy.missing_since <= cutoff).order_by(Copy.id)
+@@ -111,15 +116,22 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]
+         set_status(copy, "lost")
+         copy.current_branch_id = None
+         copy.missing_since = None
++    return list(long_missing)
++
++
++def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]:
++    """LIB-INV-23: ``(expired_counts, marked_lost)``."""
++    stale = _expire_counts(db, now)
++    long_missing = _mark_long_missing(db, now)
+     db.flush()
+-    record(
++    audit(
+         db,
+-        at=now,
+-        event="inventory_processed",
+-        actor_user_id=actor.id,
+-        entity_type="inventory",
+-        entity_id=None,
+-        details={
++        now,
++        actor.id,
++        "inventory_processed",
++        "inventory",
++        None,
++        {
+             "expired_counts": len(stale),
+             "marked_lost": len(long_missing),
+             "count_ids": [c.id for c in stale],
+@@ -127,4 +139,3 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]
+         },
+     )
+     return len(stale), len(long_missing)
+-
+diff --git a/lms/inventory/models.py b/lms/inventory/models.py
+index 77f184e..e41c0f5 100644
+--- a/lms/inventory/models.py
++++ b/lms/inventory/models.py
+@@ -11,6 +11,25 @@ from lms.core.db import Base
+ from lms.core.timeutil import TZDateTime
+ 
+ 
++COUNT_OPEN = "open"
++COUNT_CLOSED = "closed"
++COUNT_APPLIED = "applied"
++COUNT_CANCELLED = "cancelled"
++
++OUTCOME_FOUND = "found"
++OUTCOME_MISSING = "missing"
++OUTCOME_MOVED = "moved"
++
++SCAN_UNKNOWN = "unknown"
++SCAN_DUPLICATE = "duplicate"
++SCAN_EXPECTED = "expected"
++SCAN_FOUND_LOST = "found_lost"
++SCAN_WITHDRAWN = "withdrawn"
++SCAN_WRONG_BRANCH = "wrong_branch"
++SCAN_UNEXPECTED_STATUS = "unexpected_status"
++SCAN_OUT_OF_SCOPE = "out_of_scope"
++
++
+ class InventoryCount(Base):
+     __tablename__ = "inventory_counts"
+     __table_args__ = {"sqlite_autoincrement": True}
+@@ -19,7 +38,7 @@ class InventoryCount(Base):
+     branch_id: Mapped[int] = mapped_column(sa.ForeignKey("branches.id"), index=True)
+     name: Mapped[str] = mapped_column(sa.String(200))
+     shelf_prefix: Mapped[str | None] = mapped_column(sa.String(20), default=None)
+-    status: Mapped[str] = mapped_column(sa.String(10), default="open", index=True)
++    status: Mapped[str] = mapped_column(sa.String(10), default=COUNT_OPEN, index=True)
+     cancel_reason: Mapped[str | None] = mapped_column(sa.String(15), default=None)
+     started_at: Mapped[datetime.datetime] = mapped_column(TZDateTime)
+     closed_at: Mapped[datetime.datetime | None] = mapped_column(TZDateTime, default=None)
+diff --git a/lms/inventory/reports.py b/lms/inventory/reports.py
+index d1bcbb5..58ff343 100644
+--- a/lms/inventory/reports.py
++++ b/lms/inventory/reports.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ import datetime
+ from collections import defaultdict
++from collections.abc import Collection
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+@@ -11,28 +12,37 @@ from sqlalchemy.orm import Session
+ from lms.audit.models import AuditEntry
+ from lms.branches.models import Branch
+ from lms.catalog.models import Copy
+-from lms.core.clock import LOCAL_TZ
+ from lms.inventory import rules
+-from lms.inventory.models import InventoryCount, InventoryLine, InventoryScan
++from lms.inventory.models import (
++    COUNT_APPLIED,
++    OUTCOME_FOUND,
++    OUTCOME_MISSING,
++    OUTCOME_MOVED,
++    SCAN_FOUND_LOST,
++    InventoryCount,
++    InventoryLine,
++    InventoryScan,
++)
+ from lms.inventory.schemas import InventoryReportRowOut
+ 
+ 
+-def inventory_report(db: Session, year: int) -> list[InventoryReportRowOut]:
+-    """One row per branch with a count applied in ``year``, ordered by branch code."""
+-    first = datetime.datetime(year, 1, 1, tzinfo=LOCAL_TZ)
+-    after = datetime.datetime(year + 1, 1, 1, tzinfo=LOCAL_TZ)
+-    counts = db.scalars(
+-        sa.select(InventoryCount)
+-        .where(InventoryCount.status == "applied", InventoryCount.applied_at >= first, InventoryCount.applied_at < after)
+-        .order_by(InventoryCount.id)
+-    ).all()
+-    if not counts:
+-        return []
+-    by_branch: dict[int, list[InventoryCount]] = defaultdict(list)
+-    for count in counts:
+-        by_branch[count.branch_id].append(count)
+-    codes = dict(db.execute(sa.select(Branch.id, Branch.code).where(Branch.id.in_(by_branch))).all())
++def _applied_counts(db: Session, first: datetime.datetime, after: datetime.datetime) -> list[InventoryCount]:
++    """The counts applied in ``[first, after)``."""
++    return list(
++        db.scalars(
++            sa.select(InventoryCount)
++            .where(
++                InventoryCount.status == COUNT_APPLIED,
++                InventoryCount.applied_at >= first,
++                InventoryCount.applied_at < after,
++            )
++            .order_by(InventoryCount.id)
++        ).all()
++    )
+ 
++
++def _outcome_totals(db: Session, counts: Collection[InventoryCount]) -> dict[int, dict[str, int]]:
++    """The number of lines by outcome of each count."""
+     outcomes: dict[int, dict[str, int]] = defaultdict(lambda: defaultdict(int))
+     for count_id, outcome, n in db.execute(
+         sa.select(InventoryLine.count_id, InventoryLine.outcome, sa.func.count())
+@@ -40,48 +50,102 @@ def inventory_report(db: Session, year: int) -> list[InventoryReportRowOut]:
+         .group_by(InventoryLine.count_id, InventoryLine.outcome)
+     ):
+         outcomes[count_id][outcome] = n
++    return outcomes
++
+ 
+-    found_events: dict[int, int] = defaultdict(int)  # copy_found events of the year, by branch
++def _found_event_counts(
++    db: Session, first: datetime.datetime, after: datetime.datetime, branch_ids: Collection[int]
++) -> dict[int, int]:
++    """The ``copy_found`` events in ``[first, after)`` by branch."""
++    found_events: dict[int, int] = defaultdict(int)
+     for (details,) in db.execute(
+-        sa.select(AuditEntry.details).where(AuditEntry.event == "copy_found", AuditEntry.at >= first, AuditEntry.at < after)
++        sa.select(AuditEntry.details).where(
++            AuditEntry.event == "copy_found", AuditEntry.at >= first, AuditEntry.at < after
++        )
+     ):
+         branch_id = details.get("branch_id") if isinstance(details, dict) else None
+-        if branch_id in by_branch:
++        if branch_id in branch_ids:
+             found_events[branch_id] += 1
++    return found_events
+ 
+-    rows: list[InventoryReportRowOut] = []
+-    for branch_id in sorted(by_branch, key=lambda b: (codes[b], b)):
+-        branch_counts = by_branch[branch_id]
+-        ids = [c.id for c in branch_counts]
+-        found = sum(outcomes[i]["found"] for i in ids)
+-        missing = sum(outcomes[i]["missing"] for i in ids)
+-        moved = sum(outcomes[i]["moved"] for i in ids)
+-        missing_now = (
+-            db.scalar(
+-                sa.select(sa.func.count()).select_from(Copy).where(Copy.current_branch_id == branch_id, Copy.status == "missing")
+-            )
+-            or 0
+-        )
+-        applied_scans = (
+-            db.scalar(
+-                sa.select(sa.func.count())
+-                .select_from(InventoryScan)
+-                .where(InventoryScan.count_id.in_(ids), InventoryScan.result == "found_lost", InventoryScan.applied.is_(True))
+-            )
+-            or 0
+-        )
+-        last = max(c.applied_at for c in branch_counts if c.applied_at is not None)
+-        rows.append(
+-            InventoryReportRowOut(
+-                branch_id=branch_id,
+-                counts_applied=len(branch_counts),
+-                last_applied_on=last.date().isoformat(),
+-                expected=found + missing + moved,
+-                found=found,
+-                missing=missing,
+-                accuracy=rules.accuracy(found, missing),
+-                missing_now=missing_now,
+-                found_again=found_events[branch_id] + applied_scans,
++
++def _missing_now_by_branch(db: Session, branch_ids: Collection[int]) -> dict[int, int]:
++    """The number of ``missing`` copies at each branch."""
++    return dict(
++        db.execute(
++            sa.select(Copy.current_branch_id, sa.func.count())
++            .where(Copy.current_branch_id.in_(branch_ids), Copy.status == "missing")
++            .group_by(Copy.current_branch_id)
++        ).all()
++    )
++
++
++def _applied_scans_by_branch(db: Session, counts: Collection[InventoryCount]) -> dict[int, int]:
++    """The applied ``found_lost`` scans of the counts by branch."""
++    return dict(
++        db.execute(
++            sa.select(InventoryCount.branch_id, sa.func.count())
++            .select_from(InventoryScan)
++            .join(InventoryCount, InventoryCount.id == InventoryScan.count_id)
++            .where(
++                InventoryScan.count_id.in_([c.id for c in counts]),
++                InventoryScan.result == SCAN_FOUND_LOST,
++                InventoryScan.applied.is_(True),
+             )
++            .group_by(InventoryCount.branch_id)
++        ).all()
++    )
++
++
++def _row(
++    branch_id: int,
++    branch_counts: list[InventoryCount],
++    outcomes: dict[int, dict[str, int]],
++    missing_now: int,
++    found_again: int,
++) -> InventoryReportRowOut:
++    ids = [c.id for c in branch_counts]
++    found = sum(outcomes[i][OUTCOME_FOUND] for i in ids)
++    missing = sum(outcomes[i][OUTCOME_MISSING] for i in ids)
++    moved = sum(outcomes[i][OUTCOME_MOVED] for i in ids)
++    last = max(c.applied_at for c in branch_counts if c.applied_at is not None)
++    return InventoryReportRowOut(
++        branch_id=branch_id,
++        counts_applied=len(branch_counts),
++        last_applied_on=last.date().isoformat(),
++        expected=found + missing + moved,
++        found=found,
++        missing=missing,
++        accuracy=rules.accuracy(found, missing),
++        missing_now=missing_now,
++        found_again=found_again,
++    )
++
++
++def inventory_report(db: Session, year: int) -> list[InventoryReportRowOut]:
++    """One row per branch with a count applied in ``year``, ordered by branch code."""
++    first, after = rules.year_bounds(year)
++    counts = _applied_counts(db, first, after)
++    if not counts:
++        return []
++    by_branch: dict[int, list[InventoryCount]] = defaultdict(list)
++    for count in counts:
++        by_branch[count.branch_id].append(count)
++    codes = dict(db.execute(sa.select(Branch.id, Branch.code).where(Branch.id.in_(by_branch))).all())
++
++    outcomes = _outcome_totals(db, counts)
++    branch_ids = list(by_branch)
++    found_events = _found_event_counts(db, first, after, branch_ids)
++    missing_now = _missing_now_by_branch(db, branch_ids)
++    applied_scans = _applied_scans_by_branch(db, counts)
++
++    return [
++        _row(
++            branch_id,
++            by_branch[branch_id],
++            outcomes,
++            missing_now.get(branch_id, 0),
++            found_events[branch_id] + applied_scans.get(branch_id, 0),
+         )
+-    return rows
++        for branch_id in sorted(by_branch, key=lambda b: (codes[b], b))
++    ]
+diff --git a/lms/inventory/rules.py b/lms/inventory/rules.py
+index 5e156e3..e992464 100644
+--- a/lms/inventory/rules.py
++++ b/lms/inventory/rules.py
+@@ -2,8 +2,10 @@
+ 
+ from __future__ import annotations
+ 
++import datetime
+ from decimal import ROUND_HALF_UP, Decimal
+ 
++from lms.core.clock import LOCAL_TZ
+ from lms.core.text import normalize
+ 
+ SHELF_STATUSES = ("available", "on_hold", "damaged", "on_reserve")  # 32.1
+@@ -11,7 +13,30 @@ APPLY_ADMIN_LIMIT = 10  # LIB-INV-19: more missing lines than this are applied o
+ COUNT_EXPIRY_DAYS = 7  # LIB-INV-23
+ MISSING_LOST_DAYS = 90  # LIB-INV-23
+ 
+-PROBLEM_RESULTS = ("unknown", "duplicate", "found_lost", "withdrawn", "wrong_branch", "unexpected_status", "out_of_scope")
++FOUND_ELIGIBLE_STATUSES = ("missing", "lost")  # LIB-INV-08, LIB-INV-22: statuses a found copy can be restored from
++
++PROBLEM_RESULTS = (
++    "unknown",
++    "duplicate",
++    "found_lost",
++    "withdrawn",
++    "wrong_branch",
++    "unexpected_status",
++    "out_of_scope",
++)
++
++
++def on_shelf(status: str, current_branch_id: int | None, branch_id: int) -> bool:
++    """32.1: the copy has a shelf status and is at the branch of the count."""
++    return status in SHELF_STATUSES and current_branch_id == branch_id
++
++
++def year_bounds(year: int) -> tuple[datetime.datetime, datetime.datetime]:
++    """The local start of ``year`` and the local start of the next year."""
++    return (
++        datetime.datetime(year, 1, 1, tzinfo=LOCAL_TZ),
++        datetime.datetime(year + 1, 1, 1, tzinfo=LOCAL_TZ),
++    )
+ 
+ 
+ def in_prefix(shelf_location: str | None, prefix: str | None) -> bool:

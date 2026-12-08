@@ -172,9 +172,47 @@ def test_multiagent_run_with_xargs_rm_is_invalid(tmp_path, monkeypatch):
     assert any("refactoring: " in r and "xargs runs 'rm' is not on the list" in r for r in rec["reasons"])
 
 
-def test_the_two_rule_decisions_are_written_with_their_times():
-    assert [d["at"] for d in common.SHELL_RULE_DECISIONS] == ["2026-11-24T20:30:00+03:00", "2026-11-24T20:35:00+03:00"]
+def test_the_rule_decisions_are_written_with_their_times():
+    assert [d["at"] for d in common.SHELL_RULE_DECISIONS] == ["2026-11-24T20:30:00+03:00", "2026-11-24T20:35:00+03:00",
+                                                              "2026-12-06T16:30:00+03:00"]
     assert "xargs wc -l is valid" in common.SHELL_RULE_DECISIONS[1]["decision"]
+    assert "relative path has no limit" in common.SHELL_RULE_DECISIONS[2]["decision"]
+
+
+# --- cd into /work (decision of 6 December 2026) -------------------------------------------------------------------
+@pytest.mark.parametrize("command", [
+    "cd /work && find . -name '*.py' | xargs wc -l",          # the command of mm02 without awk and tr
+    "cd /work && ls lms/",
+    "cd /work/lms && ls",
+    "cd lms && ls api && cd .. && cat README.md",
+    "cd ..",                                                   # Fatima: after "cd lms" in the previous Bash call
+    "cd lms && cd ../.. && ls",                                # relative: the starting folder is not known
+    "cd /work/lms/../lms/api; grep -rn Router .",
+    "cd /work",
+])
+def test_cd_inside_work_is_read_only(command):
+    assert common.classify_shell(command) == (True, "")
+
+
+@pytest.mark.parametrize("command,why", [
+    ("cd && ls", "exactly one path"),
+    ("cd ~ && ls", "not allowed"),
+    ("cd ~/x && ls", "not allowed"),
+    ("cd - && ls", "not allowed"),
+    ("cd -P /work && ls", "more than one argument"),
+    ("cd /engine && ls", "leaves /work"),
+    ("cd /work/../engine && ls", "leaves /work"),
+    ("cd / && ls", "leaves /work"),
+    ("cd /workshop && ls", "leaves /work"),
+    ("cd $HOME && ls", "not allowed"),
+    ("cd /work/* && ls", "not allowed"),
+    ("cd /work && rm -rf lms", "'rm' is not on the list"),
+    ("cd /work && find . -name '*.py' | xargs wc -l | awk '{print $1}'", "'awk' is not on the list"),
+    ("ls | xargs cd", "'cd' is not on the list"),
+])
+def test_cd_that_leaves_work_or_is_unclear_is_not_read_only(command, why):
+    ok, reason = common.classify_shell(command)
+    assert ok is False and why in reason
 
 
 # --- Single and Iterative use the same function -------------------------------------------------------------------
@@ -242,7 +280,7 @@ def test_rejudge_measures_a_run_that_is_valid_under_the_new_rule(tmp_path, monke
     first, second = rec["decisions"]
     assert (first["outcome"], first["valid"]) == ("invalid", False) and "old rule" in first["reasons"][0]
     assert (second["outcome"], second["valid"], second["reasons"]) == ("success", True, [])
-    assert [d["at"] for d in second["rule_decisions"]] == ["2026-11-24T20:30:00+03:00", "2026-11-24T20:35:00+03:00"]
+    assert [d["at"] for d in second["rule_decisions"]] == [d["at"] for d in common.SHELL_RULE_DECISIONS]
     assert rec["roles"]["read_only_shell_by_role"] == {"refactoring": 1} and first["roles"]["read_only_shell"] == []
     assert rec["work_root"] == str(copy) and copy.is_dir()           # rebound to the copy, which is kept
     after = rows(tmp_path)
