@@ -9,6 +9,7 @@ from decimal import ROUND_HALF_UP, Decimal
 NO_SHOW_GRACE = datetime.timedelta(minutes=15)
 CHECK_IN_EARLY = datetime.timedelta(minutes=10)
 LATE_CANCELLATION_WINDOW = datetime.timedelta(hours=2)
+HALF_HOUR = datetime.timedelta(minutes=30)
 NO_SHOW_FEE = Decimal("10.00")
 INCIDENT_BAN_THRESHOLD = 3
 INCIDENT_WINDOW_DAYS = 30
@@ -48,5 +49,10 @@ def week_start(day: datetime.date) -> datetime.date:
     return day - datetime.timedelta(days=day.weekday())
 
 
+def minutes_of(value: datetime.time) -> int:
+    """Minutes since midnight."""
+    return value.hour * 60 + value.minute
+
+
 def minutes_between(start: datetime.time, end: datetime.time) -> int:
-    return (end.hour * 60 + end.minute) - (start.hour * 60 + start.minute)
+    return minutes_of(end) - minutes_of(start)
