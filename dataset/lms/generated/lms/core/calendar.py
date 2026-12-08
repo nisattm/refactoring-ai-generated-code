@@ -42,10 +42,5 @@ def working_days_between(
     start: datetime.date, end: datetime.date, holidays: Container[datetime.date]
 ) -> int:
     """LIB-COM-10: number of working days x with start < x <= end; 0 if end <= start."""
-    total = 0
-    day = start
-    while day < end:
-        day += _ONE_DAY
-        if is_working_day(day, holidays):
-            total += 1
-    return total
+    days_after_start = (start + datetime.timedelta(days=offset) for offset in range(1, (end - start).days + 1))
+    return sum(is_working_day(day, holidays) for day in days_after_start)

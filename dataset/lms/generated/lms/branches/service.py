@@ -73,63 +73,59 @@ def require_active_branch(db: Session, field: str, branch_id: int) -> Branch:
     return branch
 
 
+def _has_row(db: Session, stmt: sa.Select[tuple[int]]) -> bool:
+    return db.scalar(stmt.limit(1)) is not None
+
+
+def _own_usage_queries(branch_id: int, today: datetime.date) -> tuple[sa.Select[tuple[int]], ...]:
+    """Queries that return a row when a table known to this module still refers to the branch."""
+    return (
+        sa.select(Member.id).where(Member.home_branch_id == branch_id),
+        sa.select(Copy.id).where(
+            Copy.status != "withdrawn", sa.or_(Copy.home_branch_id == branch_id, Copy.current_branch_id == branch_id)
+        ),
+        sa.select(Reservation.id).where(
+            Reservation.pickup_branch_id == branch_id, Reservation.status.in_(ACTIVE_STATUSES)
+        ),
+        sa.select(Room.id).where(Room.branch_id == branch_id, Room.is_active.is_(True)),
+        sa.select(RoomBooking.id)
+        .join(Room, Room.id == RoomBooking.room_id)
+        .where(Room.branch_id == branch_id, RoomBooking.status.in_(("booked", "checked_in"))),
+        sa.select(IllRequest.id).where(  # LIB-ILL-33
+            IllRequest.pickup_branch_id == branch_id, IllRequest.status.in_(("received", "on_loan"))
+        ),
+        sa.select(EquipmentItem.id).where(
+            EquipmentItem.branch_id == branch_id, EquipmentItem.status.not_in(("retired", "lost"))
+        ),
+        sa.select(StaffProfile.id).where(StaffProfile.home_branch_id == branch_id),  # LIB-STF-47
+        sa.select(Shift.id).where(
+            Shift.branch_id == branch_id, Shift.status.in_(("planned", "completed")), Shift.date > today
+        ),
+    )
+
+
 def is_branch_in_use(db: Session, branch_id: int, now: datetime.datetime) -> bool:
     """LIB-BR-03, LIB-ROOM-39, LIB-EQ-36, LIB-STF-47, LIB-EVT-42."""
     today = now.date()
-    if db.scalar(sa.select(Member.id).where(Member.home_branch_id == branch_id).limit(1)) is not None:
+    if any(_has_row(db, stmt) for stmt in _own_usage_queries(branch_id, today)):
         return True
-    in_branch = sa.or_(Copy.home_branch_id == branch_id, Copy.current_branch_id == branch_id)
-    if db.scalar(sa.select(Copy.id).where(Copy.status != "withdrawn", in_branch).limit(1)) is not None:
-        return True
-    pickup = sa.select(Reservation.id).where(
-        Reservation.pickup_branch_id == branch_id, Reservation.status.in_(ACTIVE_STATUSES)
+    other_modules = (
+        lambda: branch_has_open_events(db, branch_id, now),  # LIB-EVT-42
+        lambda: branch_has_open_courses(db, branch_id),  # LIB-CRS-41
+        lambda: branch_has_open_donations(db, branch_id),  # LIB-DON-36
+        lambda: branch_has_open_suggestions(db, branch_id),  # LIB-SUG-47
+        lambda: branch_has_open_programs(db, branch_id),  # LIB-RDP-40
+        lambda: branch_has_open_messages(db, branch_id, now),  # LIB-MSG-34
+        lambda: branch_has_access_use(db, branch_id, today),  # LIB-ACC-40
+        lambda: branch_has_printers(db, branch_id),  # LIB-PRT-37
     )
-    if db.scalar(pickup.limit(1)) is not None:
-        return True
-    if db.scalar(sa.select(Room.id).where(Room.branch_id == branch_id, Room.is_active.is_(True)).limit(1)) is not None:
-        return True
-    booked = sa.select(RoomBooking.id).join(Room, Room.id == RoomBooking.room_id).where(
-        Room.branch_id == branch_id, RoomBooking.status.in_(("booked", "checked_in"))
-    )
-    if db.scalar(booked.limit(1)) is not None:
-        return True
-    receipt = sa.select(IllRequest.id).where(
-        IllRequest.pickup_branch_id == branch_id, IllRequest.status.in_(("received", "on_loan"))
-    )
-    if db.scalar(receipt.limit(1)) is not None:  # LIB-ILL-33
-        return True
-    equipment = sa.select(EquipmentItem.id).where(
-        EquipmentItem.branch_id == branch_id, EquipmentItem.status.not_in(("retired", "lost"))
-    )
-    if db.scalar(equipment.limit(1)) is not None:
-        return True
-    if db.scalar(sa.select(StaffProfile.id).where(StaffProfile.home_branch_id == branch_id).limit(1)) is not None:
-        return True  # LIB-STF-47
-    upcoming = sa.select(Shift.id).where(
-        Shift.branch_id == branch_id, Shift.status.in_(("planned", "completed")), Shift.date > today
-    )
-    if db.scalar(upcoming.limit(1)) is not None:
-        return True
-    if branch_has_open_events(db, branch_id, now):  # LIB-EVT-42
-        return True
-    if branch_has_open_courses(db, branch_id):  # LIB-CRS-41
-        return True
-    if branch_has_open_donations(db, branch_id):  # LIB-DON-36
-        return True
-    if branch_has_open_suggestions(db, branch_id):  # LIB-SUG-47
-        return True
-    if branch_has_open_programs(db, branch_id):  # LIB-RDP-40
-        return True
-    if branch_has_open_messages(db, branch_id, now):  # LIB-MSG-34
-        return True
-    if branch_has_access_use(db, branch_id, today):  # LIB-ACC-40
-        return True
-    return branch_has_printers(db, branch_id)  # LIB-PRT-37
+    return any(check() for check in other_modules)
 
 
 def update_branch(db: Session, now: datetime.datetime, actor: User, branch: Branch, fields: dict[str, object]) -> Branch:
     """LIB-BR-03. ``fields`` holds only the fields present in the request."""
-    if fields.get("is_active") is False and branch.is_active and is_branch_in_use(db, branch.id, now):
+    deactivating = fields.get("is_active") is False and branch.is_active
+    if deactivating and is_branch_in_use(db, branch.id, now):
         raise Conflict(
             "The branch is still used by copies, members or reservations",
             code="BRANCH_IN_USE",
