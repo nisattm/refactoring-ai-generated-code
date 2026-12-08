@@ -1,0 +1,8 @@
+module=reports
+code=.work/runs/sm04/dataset/lms/generated
+children=8
+python=3.14.10
+mutmut=3.8.1
+pytest=9.2.0
+started_utc=2026-12-08T02:52:08Z
+seconds=2425
