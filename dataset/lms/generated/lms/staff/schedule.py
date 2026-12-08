@@ -57,13 +57,20 @@ def closure_map(db: Session, branch_id: int) -> dict[datetime.date, str]:
     return {c.date: c.reason for c in db.scalars(sa.select(Closure).where(Closure.branch_id == branch_id))}
 
 
+def hours_values(hours: BranchHours | None) -> tuple[datetime.time, datetime.time, int]:
+    """``(opens_at, closes_at, min_staff)`` of a branch hours record; the defaults when there is none."""
+    if hours is None:
+        return DEFAULT_OPENS, DEFAULT_CLOSES, DEFAULT_MIN_STAFF
+    return hours.opens_at, hours.closes_at, hours.min_staff
+
+
 def load_schedule(db: Session, branch_id: int) -> BranchSchedule:
-    hours = hours_of(db, branch_id)
+    opens_at, closes_at, min_staff = hours_values(hours_of(db, branch_id))
     branch = db.get(Branch, branch_id)
     return BranchSchedule(
-        opens_at=hours.opens_at if hours is not None else DEFAULT_OPENS,
-        closes_at=hours.closes_at if hours is not None else DEFAULT_CLOSES,
-        min_staff=hours.min_staff if hours is not None else DEFAULT_MIN_STAFF,
+        opens_at=opens_at,
+        closes_at=closes_at,
+        min_staff=min_staff,
         active=branch.is_active if branch is not None else True,
         closures=closure_map(db, branch_id),
     )
