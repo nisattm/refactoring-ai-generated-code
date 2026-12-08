@@ -29,7 +29,7 @@ def budget_out(db: Session, budget: Budget) -> BudgetOut:
         amount=format_amount(budget.amount),
         committed=format_amount(committed),
         spent=format_amount(spent),
-        available=format_amount(budget.amount - committed - spent),
+        available=format_amount(usage.available_amount(budget, committed, spent)),
     )
 
 
@@ -112,5 +112,4 @@ def inspections_stmt(copy_id: int) -> sa.Select[tuple[Inspection]]:
         .where(Inspection.copy_id == copy_id)
         .order_by(Inspection.inspected_at.desc(), Inspection.id.desc())
     )
-
 

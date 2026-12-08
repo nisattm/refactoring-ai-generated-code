@@ -8,8 +8,8 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from lms.access.models import AccessBan
-from lms.access.rules import MAX_BAN_DAYS
-from lms.access.usage import open_visit_of_member
+from lms.access.rules import CLOSED_BY_STAFF, MAX_BAN_DAYS
+from lms.access.usage import end_visit, open_visit_of_member
 from lms.audit.service import record
 from lms.auth.models import User
 from lms.core.errors import Conflict, NotFound, ValidationFailed
@@ -42,7 +42,7 @@ def create_ban(
     if ends_on < start:
         problems.append({"field": "ends_on", "problem": "ends_on must not be before starts_on"})
     elif (ends_on - start).days > MAX_BAN_DAYS:
-        problems.append({"field": "ends_on", "problem": "ends_on must be at most 365 days after starts_on"})
+        problems.append({"field": "ends_on", "problem": f"ends_on must be at most {MAX_BAN_DAYS} days after starts_on"})
     if problems:
         raise ValidationFailed(problems)
     overlapping = db.scalar(
@@ -81,8 +81,7 @@ def create_ban(
     if start == today:
         visit = open_visit_of_member(db, member.id)
         if visit is not None:
-            visit.left_at = now
-            visit.closed_by = "staff"
+            end_visit(visit, now, CLOSED_BY_STAFF)
     return ban
 
 
