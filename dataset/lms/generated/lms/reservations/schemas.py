@@ -39,6 +39,7 @@ class ExpiredOut(BaseModel):
 
 
 def reservation_out(reservation: Reservation, queue_position: int | None) -> ReservationOut:
+    """Build the response of ``reservation``; dates and date-times are formatted as in LIB-COM-03/04."""
     return ReservationOut(
         id=reservation.id,
         book_id=reservation.book_id,

@@ -17,13 +17,9 @@ from lms.core.errors import Conflict, NotFound, ValidationFailed, reference_not_
 from lms.core.money import format_amount
 from lms.core.text import normalize
 from lms.events import queries
-from lms.events.lifecycle import (
-    active_registrations,
-    cancel_event,
-    event_label,
-    promote_waiting,
-)
-from lms.events.models import Event, EventSeries
+from lms.events.errors import business_error
+from lms.events.lifecycle import cancel_event, event_label, promote_waiting
+from lms.events.models import OPEN_STATUSES, Event, EventSeries
 from lms.events.rules import (
     MAX_DURATION_MINUTES,
     MIN_DURATION_MINUTES,
@@ -38,8 +34,24 @@ from lms.staff.models import StaffProfile
 from lms.staff.schedule import load_schedule
 
 
-def _error(code: str, message: str, **details: Any) -> Conflict:
-    return Conflict(message, code=code, details=details)
+# Statuses of other events that keep a room occupied.
+BLOCKING_STATUSES = (*OPEN_STATUSES, "completed")
+
+# The fields of an event that an update may change.
+_PATCHABLE_FIELDS = (
+    "title",
+    "description",
+    "room_id",
+    "date",
+    "start_time",
+    "end_time",
+    "capacity",
+    "fee",
+    "staff_id",
+)
+
+# Changes to these fields of a published event notify its registrants.
+_NOTIFY_FIELDS = ("date", "start_time", "end_time", "room_id")
 
 
 def get_event_or_404(db: Session, event_id: int) -> Event:
@@ -59,6 +71,16 @@ def to_out(db: Session, event: Event) -> EventOut:
 
 
 # --- 422 checks -----------------------------------------------------------------------------------------
+
+
+def _room_problem(room: Room | None, room_id: int, branch_id: int, capacity: int) -> dict[str, str] | None:
+    if room is None:
+        return {"field": "room_id", "problem": f"room {room_id} does not exist"}
+    if room.kind != "group" or room.branch_id != branch_id:
+        return {"field": "room_id", "problem": "room_id must be a group room of the event's branch"}
+    if capacity > room.capacity:
+        return {"field": "capacity", "problem": f"capacity must not exceed the room capacity {room.capacity}"}
+    return None
 
 
 def shape_problems(
@@ -81,17 +103,11 @@ def shape_problems(
         problems.append({"field": "end_time", "problem": "end_time must be after start_time"})
     elif not MIN_DURATION_MINUTES <= length <= MAX_DURATION_MINUTES:
         problems.append({"field": "end_time", "problem": "an event must last 1 to 4 hours"})
-    room: Room | None = None
-    if room_id is not None:
-        room = db.get(Room, room_id)
-        if room is None:
-            if check_room:
-                problems.append({"field": "room_id", "problem": f"room {room_id} does not exist"})
-        elif room.kind != "group" or room.branch_id != branch_id:
-            if check_room:
-                problems.append({"field": "room_id", "problem": "room_id must be a group room of the event's branch"})
-        elif capacity > room.capacity and check_room:
-            problems.append({"field": "capacity", "problem": f"capacity must not exceed the room capacity {room.capacity}"})
+    room = db.get(Room, room_id) if room_id is not None else None
+    if room_id is not None and check_room:
+        problem = _room_problem(room, room_id, branch_id, capacity)
+        if problem is not None:
+            problems.append(problem)
     staff = db.get(StaffProfile, staff_id)
     if staff is None and check_staff:
         problems.append({"field": "staff_id", "problem": f"staff {staff_id} does not exist"})
@@ -116,42 +132,55 @@ def check_event(
 ) -> None:
     """The seven checks of LIB-EVT-02, in order."""
     if not branch.is_active:
-        raise _error("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", field="branch_id", id=branch.id)
+        raise business_error("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", field="branch_id", id=branch.id)
     if datetime.datetime.combine(day, start, LOCAL_TZ) <= now:
-        raise _error("EVENT_IN_PAST", "The event does not start in the future")
+        raise business_error("EVENT_IN_PAST", "The event does not start in the future")
     schedule = load_schedule(db, branch.id)
     reason = schedule.closed_reason(day, holidays)
     if reason is not None:
-        raise _error(
+        raise business_error(
             "BRANCH_NOT_OPEN", "The branch is not open on this date", reason=reason.split(":")[0], date=day.isoformat()
         )
     outside = start < schedule.opens_at or end > schedule.closes_at
     if room is not None and (start < room.opens_at or end > room.closes_at):
         outside = True
     if outside:
-        raise _error(
+        raise business_error(
             "OUTSIDE_BRANCH_HOURS",
             "The event is outside the opening hours",
             opens_at=format_time(schedule.opens_at),
             closes_at=format_time(schedule.closes_at),
         )
     if room is not None:
-        if not room.is_active:
-            raise _error("ROOM_INACTIVE", "The room is inactive", id=room.id)
-        for booking in active_bookings_of_room(db, room.id, day, now):
-            if queries.overlaps(start, end, booking.start_time, booking.end_time):
-                raise _error("ROOM_NOT_AVAILABLE", "The room is booked", booking_id=booking.id)
-        for other in queries.events_using_room(db, room.id, day, statuses=("draft", "published", "completed"), exclude_id=exclude_id):
-            if queries.overlaps(start, end, other.start_time, other.end_time):
-                raise _error("ROOM_NOT_AVAILABLE", "The room is used by another event", event_id=other.id)
+        _check_room_free(db, now, room, day, start, end, exclude_id)
     if not staff.is_active:
-        raise _error("STAFF_INACTIVE", "The staff profile is inactive")
+        raise business_error("STAFF_INACTIVE", "The staff profile is inactive")
+
+
+def _check_room_free(
+    db: Session,
+    now: datetime.datetime,
+    room: Room,
+    day: datetime.date,
+    start: datetime.time,
+    end: datetime.time,
+    exclude_id: int | None,
+) -> None:
+    if not room.is_active:
+        raise business_error("ROOM_INACTIVE", "The room is inactive", id=room.id)
+    for booking in active_bookings_of_room(db, room.id, day, now):
+        if queries.overlaps(start, end, booking.start_time, booking.end_time):
+            raise business_error("ROOM_NOT_AVAILABLE", "The room is booked", booking_id=booking.id)
+    others = queries.events_using_room(db, room.id, day, statuses=BLOCKING_STATUSES, exclude_id=exclude_id)
+    for other in others:
+        if queries.overlaps(start, end, other.start_time, other.end_time):
+            raise business_error("ROOM_NOT_AVAILABLE", "The room is used by another event", event_id=other.id)
 
 
 def check_on_shift(db: Session, event: Event) -> None:
     """LIB-EVT-03 (9)."""
     if not queries.staff_covered(db, event):
-        raise _error(
+        raise business_error(
             "STAFF_NOT_ON_SHIFT", "The responsible staff member has no shift covering the event", staff_id=event.staff_id
         )
 
@@ -256,7 +285,17 @@ def create_event(
 
 def _require_open(event: Event, now: datetime.datetime) -> None:
     if not (event.status == "draft" or event.is_upcoming(now)):
-        raise _error("INVALID_EVENT_STATUS", "The event cannot be changed in its status", status=event.status)
+        raise business_error("INVALID_EVENT_STATUS", "The event cannot be changed in its status", status=event.status)
+
+
+def _check_fee_and_capacity(db: Session, event: Event, fields: dict[str, Any]) -> None:
+    if "fee" in fields and fields["fee"] != event.fee and queries.has_registration(db, event.id):
+        raise business_error("FEE_LOCKED", "The fee cannot be changed once the event has registrations")
+    registered = queries.count_with_status(db, event.id, "registered")
+    if "capacity" in fields and fields["capacity"] < registered:
+        raise business_error(
+            "CAPACITY_BELOW_REGISTERED", "The capacity is below the number of registrations", registered=registered
+        )
 
 
 def update_event(
@@ -268,10 +307,7 @@ def update_event(
     fields: dict[str, Any],
 ) -> Event:
     """LIB-EVT-04 to LIB-EVT-07."""
-    new = {
-        name: fields.get(name, getattr(event, name))
-        for name in ("title", "description", "room_id", "date", "start_time", "end_time", "capacity", "fee", "staff_id")
-    }
+    new = {name: fields.get(name, getattr(event, name)) for name in _PATCHABLE_FIELDS}
     problems, room, staff = shape_problems(
         db,
         branch_id=event.branch_id,
@@ -292,24 +328,23 @@ def update_event(
     check_event(
         db, now, holidays, branch, room, staff, new["date"], new["start_time"], new["end_time"], exclude_id=event.id
     )
-    candidate = Event(
-        branch_id=event.branch_id,
-        staff_id=new["staff_id"],
-        date=new["date"],
-        start_time=new["start_time"],
-        end_time=new["end_time"],
-    )
     if event.status == "published":
-        check_on_shift(db, candidate)
-
-    if "fee" in fields and fields["fee"] != event.fee and queries.has_registration(db, event.id):
-        raise _error("FEE_LOCKED", "The fee cannot be changed once the event has registrations")
-    registered = queries.count_with_status(db, event.id, "registered")
-    if "capacity" in fields and fields["capacity"] < registered:
-        raise _error(
-            "CAPACITY_BELOW_REGISTERED", "The capacity is below the number of registrations", registered=registered
+        candidate = Event(
+            branch_id=event.branch_id,
+            staff_id=new["staff_id"],
+            date=new["date"],
+            start_time=new["start_time"],
+            end_time=new["end_time"],
         )
+        check_on_shift(db, candidate)
+    _check_fee_and_capacity(db, event, fields)
 
+    _apply_update(db, now, actor, event, new)
+    return event
+
+
+def _apply_update(db: Session, now: datetime.datetime, actor: User, event: Event, new: dict[str, Any]) -> None:
+    """Store the new values, audit the difference, notify registrants and promote from the waiting list."""
     old = _snapshot(event)
     old_capacity = event.capacity
     for name, value in new.items():
@@ -319,20 +354,23 @@ def update_event(
         record(
             db, at=now, event="event_updated", actor_user_id=actor.id, entity_type="event", entity_id=event.id, details=diff
         )
-    if event.status == "published" and any(k in diff for k in ("date", "start_time", "end_time", "room_id")):
-        for reg in active_registrations(db, event.id):
-            notify_event(
-                db,
-                now,
-                reg.member_id,
-                "event_changed",
-                f"The event {event_label(event)} was changed.",
-                event_id=event.id,
-            )
+    if event.status == "published" and any(k in diff for k in _NOTIFY_FIELDS):
+        _notify_changed(db, now, event)
     if event.capacity > old_capacity:
         db.flush()
         promote_waiting(db, now, actor, event)
-    return event
+
+
+def _notify_changed(db: Session, now: datetime.datetime, event: Event) -> None:
+    for reg in queries.active_registrations(db, event.id):
+        notify_event(
+            db,
+            now,
+            reg.member_id,
+            "event_changed",
+            f"The event {event_label(event)} was changed.",
+            event_id=event.id,
+        )
 
 
 def publish(
@@ -340,7 +378,7 @@ def publish(
 ) -> Event:
     """LIB-EVT-03."""
     if event.status != "draft":
-        raise _error("INVALID_EVENT_STATUS", "Only a draft event can be published", status=event.status)
+        raise business_error("INVALID_EVENT_STATUS", "Only a draft event can be published", status=event.status)
     branch = _branch_or_404(db, event.branch_id)
     room = db.get(Room, event.room_id) if event.room_id is not None else None
     staff = db.get(StaffProfile, event.staff_id)
@@ -349,7 +387,7 @@ def publish(
         db, now, holidays, branch, room, staff, event.date, event.start_time, event.end_time, exclude_id=event.id
     )
     if event.start_at - now < MIN_LEAD_TO_PUBLISH:
-        raise _error("EVENT_TOO_SOON", "The event starts in less than 24 hours")
+        raise business_error("EVENT_TOO_SOON", "The event starts in less than 24 hours")
     check_on_shift(db, event)
     event.status = "published"
     event.published_at = now
@@ -448,7 +486,7 @@ def cancel_for_closure(db: Session, now: datetime.datetime, actor: User, branch_
     """The ``draft`` and ``published`` events of the branch on a closure date are cancelled (``branch_closed``)."""
     events = db.scalars(
         sa.select(Event)
-        .where(Event.branch_id == branch_id, Event.date == day, Event.status.in_(("draft", "published")))
+        .where(Event.branch_id == branch_id, Event.date == day, Event.status.in_(OPEN_STATUSES))
         .order_by(Event.start_time, Event.id)
     ).all()
     for event in events:
@@ -491,5 +529,3 @@ def list_events(
     if not needle:
         return stmt
     return [e for e in db.scalars(stmt) if needle in normalize(e.title)]
-
-

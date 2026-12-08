@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime
+
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
@@ -23,7 +25,7 @@ def level_index(level: str) -> int:
     return LEVELS.index(level)
 
 
-def _key(p: Participation) -> tuple:
+def _key(p: Participation) -> tuple[int, bool, datetime.datetime, datetime.datetime, int]:
     """LIB-RDP-26: points descending, completed first (earliest completion), then ``joined_at``, then ``id``."""
     return (
         -p.points,
