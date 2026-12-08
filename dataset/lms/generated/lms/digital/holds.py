@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from lms.auth.models import User
 from lms.core.errors import NotFound
 from lms.digital import state
-from lms.digital.models import DigitalHold, DigitalLoan, DigitalResource
+from lms.digital.models import DigitalHold, DigitalResource
 from lms.digital.queue import cancel_hold, move_queue
 from lms.digital.rules import DIGITAL_RULES
 from lms.members.models import Member
@@ -33,19 +33,8 @@ def place_hold(
     member: Member,
 ) -> DigitalHold:
     """LIB-DIG-22, LIB-DIG-23."""
-    if resource.kind != "ebook":
-        raise state.error("WRONG_RESOURCE_KIND", "The resource is a database, not an e-book", kind=resource.kind)
-    state.check_member_and_resource(db, now, holidays, resource, member)
-    already = db.scalar(
-        sa.select(DigitalLoan.id)
-        .where(
-            DigitalLoan.member_id == member.id,
-            DigitalLoan.resource_id == resource.id,
-            DigitalLoan.status == "open",
-            DigitalLoan.due_at > now,
-        )
-        .limit(1)
-    )
+    state.require_usable(db, now, holidays, resource, member, "ebook")
+    already = state.open_loan_id(db, member.id, resource.id, now)
     if already is not None:
         raise state.error("ALREADY_BORROWED", "The member has already borrowed this e-book", loan_id=already)
     if state.current_hold(db, member.id, resource.id, now) is not None:
