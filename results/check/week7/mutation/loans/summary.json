@@ -1,0 +1,16 @@
+{
+  "module": "loans",
+  "code": "dataset/lms/generated",
+  "seconds": 32426,
+  "killed": 685,
+  "survived": 225,
+  "total": 955,
+  "no_tests": 0,
+  "skipped": 0,
+  "suspicious": 0,
+  "timeout": 45,
+  "check_was_interrupted_by_user": 0,
+  "segfault": 0,
+  "score": 0.7173,
+  "score_timeout_killed": 0.7644
+}

@@ -1,0 +1,354 @@
+diff --git a/lms/digital/holds.py b/lms/digital/holds.py
+index 5de5413..fc47279 100644
+--- a/lms/digital/holds.py
++++ b/lms/digital/holds.py
+@@ -9,19 +9,15 @@ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+ from lms.auth.models import User
+-from lms.core.errors import NotFound
+ from lms.digital import state
+-from lms.digital.models import DigitalHold, DigitalLoan, DigitalResource
++from lms.digital.models import DigitalHold, DigitalResource
+ from lms.digital.queue import cancel_hold, move_queue
+ from lms.digital.rules import DIGITAL_RULES
+ from lms.members.models import Member
+ 
+ 
+ def get_hold_or_404(db: Session, hold_id: int) -> DigitalHold:
+-    hold = db.get(DigitalHold, hold_id)
+-    if hold is None:
+-        raise NotFound(f"Digital hold {hold_id} does not exist", details={"resource": "digital_hold", "id": hold_id})
+-    return hold
++    return state.get_or_404(db, DigitalHold, hold_id, "hold")
+ 
+ 
+ def place_hold(
+@@ -33,19 +29,9 @@ def place_hold(
+     member: Member,
+ ) -> DigitalHold:
+     """LIB-DIG-22, LIB-DIG-23."""
+-    if resource.kind != "ebook":
+-        raise state.error("WRONG_RESOURCE_KIND", "The resource is a database, not an e-book", kind=resource.kind)
++    state.require_kind(resource, "ebook")
+     state.check_member_and_resource(db, now, holidays, resource, member)
+-    already = db.scalar(
+-        sa.select(DigitalLoan.id)
+-        .where(
+-            DigitalLoan.member_id == member.id,
+-            DigitalLoan.resource_id == resource.id,
+-            DigitalLoan.status == "open",
+-            DigitalLoan.due_at > now,
+-        )
+-        .limit(1)
+-    )
++    already = state.open_loan_id(db, member.id, resource.id, now)
+     if already is not None:
+         raise state.error("ALREADY_BORROWED", "The member has already borrowed this e-book", loan_id=already)
+     if state.current_hold(db, member.id, resource.id, now) is not None:
+diff --git a/lms/digital/lending.py b/lms/digital/lending.py
+index 0c3ea7e..0ab89fa 100644
+--- a/lms/digital/lending.py
++++ b/lms/digital/lending.py
+@@ -9,7 +9,6 @@ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+ 
+ from lms.auth.models import User
+-from lms.core.errors import NotFound
+ from lms.core.timeutil import format_datetime
+ from lms.digital import state
+ from lms.digital.models import DigitalLoan, DigitalResource
+@@ -19,10 +18,7 @@ from lms.members.models import Member
+ 
+ 
+ def get_loan_or_404(db: Session, loan_id: int) -> DigitalLoan:
+-    loan = db.get(DigitalLoan, loan_id)
+-    if loan is None:
+-        raise NotFound(f"Digital loan {loan_id} does not exist", details={"resource": "digital_loan", "id": loan_id})
+-    return loan
++    return state.get_or_404(db, DigitalLoan, loan_id, "loan")
+ 
+ 
+ def _loan_period(resource: DigitalResource) -> datetime.timedelta:
+@@ -38,19 +34,9 @@ def borrow(
+     member: Member,
+ ) -> DigitalLoan:
+     """LIB-DIG-15 to LIB-DIG-17."""
+-    if resource.kind != "ebook":
+-        raise state.error("WRONG_RESOURCE_KIND", "The resource is a database, not an e-book", kind=resource.kind)
++    state.require_kind(resource, "ebook")
+     state.check_member_and_resource(db, now, holidays, resource, member)
+-    already = db.scalar(
+-        sa.select(DigitalLoan.id)
+-        .where(
+-            DigitalLoan.member_id == member.id,
+-            DigitalLoan.resource_id == resource.id,
+-            DigitalLoan.status == "open",
+-            DigitalLoan.due_at > now,
+-        )
+-        .limit(1)
+-    )
++    already = state.open_loan_id(db, member.id, resource.id, now)
+     if already is not None:
+         raise state.error("ALREADY_BORROWED", "The member has already borrowed this e-book", loan_id=already)
+     limit = DIGITAL_RULES[member.membership_type].loans
+diff --git a/lms/digital/resources.py b/lms/digital/resources.py
+index 84d0ee6..b90e575 100644
+--- a/lms/digital/resources.py
++++ b/lms/digital/resources.py
+@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
+ from lms.audit.service import changes
+ from lms.auth.models import User
+ from lms.catalog.models import Book
+-from lms.core.errors import NotFound, ValidationFailed
++from lms.core.errors import ValidationFailed
+ from lms.core.text import normalize
+ from lms.digital import state
+ from lms.digital.models import DigitalHold, DigitalLicense, DigitalResource
+@@ -180,10 +180,7 @@ def calendar(db: Session, resource: DigitalResource, first: datetime.date, last:
+ 
+ 
+ def get_license_or_404(db: Session, license_id: int) -> DigitalLicense:
+-    lic = db.get(DigitalLicense, license_id)
+-    if lic is None:
+-        raise NotFound(f"Digital license {license_id} does not exist", details={"resource": "digital_license", "id": license_id})
+-    return lic
++    return state.get_or_404(db, DigitalLicense, license_id, "license")
+ 
+ 
+ def _copies_problem(resource: DigitalResource, copies: int) -> dict[str, str] | None:
+diff --git a/lms/digital/schemas.py b/lms/digital/schemas.py
+index cccde9b..e407dae 100644
+--- a/lms/digital/schemas.py
++++ b/lms/digital/schemas.py
+@@ -6,7 +6,7 @@ import datetime
+ from decimal import Decimal
+ from typing import Annotated, Any, Literal
+ 
+-from pydantic import BaseModel, BeforeValidator, Field, StrictBool, StrictInt, field_validator
++from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, StrictBool, StrictInt
+ 
+ from lms.core.money import Money, format_amount
+ from lms.core.schemas import RequestModel
+@@ -47,6 +47,10 @@ def _check_cost(value: Decimal) -> Decimal:
+     return value
+ 
+ 
++LoanDays = Annotated[Id | None, AfterValidator(_check_loan_days)]
++Cost = Annotated[Money, AfterValidator(_check_cost)]
++
++
+ # --- resources -------------------------------------------------------------------------------
+ 
+ 
+@@ -55,12 +59,7 @@ class ResourceCreateIn(RequestModel):
+     title: Title
+     provider: Provider
+     book_id: Id | None = None
+-    loan_days: Id | None = None
+-
+-    @field_validator("loan_days")
+-    @classmethod
+-    def _loan_days(cls, value: int | None) -> int | None:
+-        return _check_loan_days(value)
++    loan_days: LoanDays = None
+ 
+ 
+ class ResourcePatchIn(RequestModel):
+@@ -69,14 +68,9 @@ class ResourcePatchIn(RequestModel):
+     title: Title = None  # type: ignore[assignment]
+     provider: Provider = None  # type: ignore[assignment]
+     book_id: Id | None = None
+-    loan_days: Id | None = None
++    loan_days: LoanDays = None
+     is_active: StrictBool = None  # type: ignore[assignment]
+ 
+-    @field_validator("loan_days")
+-    @classmethod
+-    def _loan_days(cls, value: int | None) -> int | None:
+-        return _check_loan_days(value)
+-
+ 
+ class ResourceOut(BaseModel):
+     id: int
+@@ -130,36 +124,21 @@ class LicenseCreateIn(RequestModel):
+     copies: Id
+     starts_on: DateValue
+     ends_on: DateValue | None = None
+-    cost: Money
++    cost: Cost
+     order_id: Id | None = None
+ 
+-    @field_validator("cost")
+-    @classmethod
+-    def _cost(cls, value: Decimal) -> Decimal:
+-        return _check_cost(value)
+-
+ 
+ class LicensePatchIn(RequestModel):
+     copies: Id = None  # type: ignore[assignment]
+-    cost: Money = None  # type: ignore[assignment]
++    cost: Cost = None  # type: ignore[assignment]
+     ends_on: DateValue | None = None
+ 
+-    @field_validator("cost")
+-    @classmethod
+-    def _cost(cls, value: Decimal) -> Decimal:
+-        return _check_cost(value)
+-
+ 
+ class LicenseRenewIn(RequestModel):
+     ends_on: DateValue
+-    cost: Money
++    cost: Cost
+     order_id: Id | None = None
+ 
+-    @field_validator("cost")
+-    @classmethod
+-    def _cost(cls, value: Decimal) -> Decimal:
+-        return _check_cost(value)
+-
+ 
+ class LicenseOut(BaseModel):
+     id: int
+diff --git a/lms/digital/sessions.py b/lms/digital/sessions.py
+index a2474a2..69928e7 100644
+--- a/lms/digital/sessions.py
++++ b/lms/digital/sessions.py
+@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
+ 
+ from lms.auth.models import User
+ from lms.core.clock import LOCAL_TZ
+-from lms.core.errors import NotFound
+ from lms.core.timeutil import format_datetime
+ from lms.digital import state
+ from lms.digital.models import DigitalResource, DigitalSession
+@@ -19,10 +18,7 @@ from lms.members.models import Member
+ 
+ 
+ def get_session_or_404(db: Session, session_id: int) -> DigitalSession:
+-    session = db.get(DigitalSession, session_id)
+-    if session is None:
+-        raise NotFound(f"Digital session {session_id} does not exist", details={"resource": "digital_session", "id": session_id})
+-    return session
++    return state.get_or_404(db, DigitalSession, session_id, "session")
+ 
+ 
+ def open_session(
+@@ -34,8 +30,7 @@ def open_session(
+     member: Member,
+ ) -> DigitalSession:
+     """LIB-DIG-28, LIB-DIG-30."""
+-    if resource.kind != "database":
+-        raise state.error("WRONG_RESOURCE_KIND", "The resource is an e-book, not a database", kind=resource.kind)
++    state.require_kind(resource, "database")
+     state.check_member_and_resource(db, now, holidays, resource, member)
+     own_open = [s for s in state.open_sessions(db, resource.id, now) if s.member_id == member.id]
+     if own_open:
+diff --git a/lms/digital/state.py b/lms/digital/state.py
+index 79fe9ba..1a365f2 100644
+--- a/lms/digital/state.py
++++ b/lms/digital/state.py
+@@ -23,13 +23,24 @@ def error(code: str, message: str, **details: Any) -> Conflict:
+     return Conflict(message, code=code, details=details)
+ 
+ 
++def get_or_404[T](db: Session, model: type[T], entity_id: int, noun: str) -> T:
++    """Load a row of module 17 by id; ``noun`` is e.g. ``"resource"`` for a ``digital_resource``."""
++    row = db.get(model, entity_id)
++    if row is None:
++        raise NotFound(f"Digital {noun} {entity_id} does not exist", details={"resource": f"digital_{noun}", "id": entity_id})
++    return row
++
++
+ def get_resource_or_404(db: Session, resource_id: int) -> DigitalResource:
+-    resource = db.get(DigitalResource, resource_id)
+-    if resource is None:
+-        raise NotFound(
+-            f"Digital resource {resource_id} does not exist", details={"resource": "digital_resource", "id": resource_id}
+-        )
+-    return resource
++    return get_or_404(db, DigitalResource, resource_id, "resource")
++
++
++def require_kind(resource: DigitalResource, kind: str) -> None:
++    """LIB-DIG-16 (1): an e-book action needs an ``ebook``, a session needs a ``database``."""
++    if resource.kind != kind:
++        if kind == "ebook":
++            raise error("WRONG_RESOURCE_KIND", "The resource is a database, not an e-book", kind=resource.kind)
++        raise error("WRONG_RESOURCE_KIND", "The resource is an e-book, not a database", kind=resource.kind)
+ 
+ 
+ def audit(
+@@ -72,9 +83,7 @@ def active_loan_count(db: Session, resource_id: int, now: datetime.datetime) ->
+ def kept_copy_count(db: Session, resource_id: int, now: datetime.datetime) -> int:
+     return _count(
+         db,
+-        sa.select(DigitalHold.id).where(
+-            DigitalHold.resource_id == resource_id, DigitalHold.status == "ready", DigitalHold.ready_until >= now
+-        ),
++        sa.select(DigitalHold.id).where(DigitalHold.resource_id == resource_id, _ready_not_lapsed(now)),
+     )
+ 
+ 
+@@ -121,36 +130,44 @@ def member_open_sessions(db: Session, member_id: int, now: datetime.datetime) ->
+     )
+ 
+ 
++def _ready_not_lapsed(now: datetime.datetime) -> sa.ColumnElement[bool]:
++    return sa.and_(DigitalHold.status == "ready", DigitalHold.ready_until >= now)
++
++
++def _waiting_or_ready(now: datetime.datetime) -> sa.ColumnElement[bool]:
++    return sa.or_(DigitalHold.status == "waiting", _ready_not_lapsed(now))
++
++
++def open_loan_id(db: Session, member_id: int, resource_id: int, now: datetime.datetime) -> int | None:
++    """The id of the member's active loan of the resource, if any."""
++    return db.scalar(
++        sa.select(DigitalLoan.id)
++        .where(
++            DigitalLoan.member_id == member_id,
++            DigitalLoan.resource_id == resource_id,
++            DigitalLoan.status == "open",
++            DigitalLoan.due_at > now,
++        )
++        .limit(1)
++    )
++
++
+ def member_holds(db: Session, member_id: int, now: datetime.datetime) -> int:
+     """``waiting`` holds and ``ready`` holds that are not lapsed."""
+-    return _count(
+-        db,
+-        sa.select(DigitalHold.id).where(
+-            DigitalHold.member_id == member_id,
+-            sa.or_(
+-                DigitalHold.status == "waiting",
+-                sa.and_(DigitalHold.status == "ready", DigitalHold.ready_until >= now),
+-            ),
+-        ),
+-    )
++    return _count(db, sa.select(DigitalHold.id).where(DigitalHold.member_id == member_id, _waiting_or_ready(now)))
+ 
+ 
+ def current_hold(db: Session, member_id: int, resource_id: int, now: datetime.datetime) -> DigitalHold | None:
+     """The member's ``waiting`` hold or not lapsed ``ready`` hold of the resource."""
+     stmt = sa.select(DigitalHold).where(
+-        DigitalHold.member_id == member_id,
+-        DigitalHold.resource_id == resource_id,
+-        sa.or_(DigitalHold.status == "waiting", sa.and_(DigitalHold.status == "ready", DigitalHold.ready_until >= now)),
++        DigitalHold.member_id == member_id, DigitalHold.resource_id == resource_id, _waiting_or_ready(now)
+     )
+     return db.scalars(stmt.order_by(DigitalHold.id)).first()
+ 
+ 
+ def usable_ready_hold(db: Session, member_id: int, resource_id: int, now: datetime.datetime) -> DigitalHold | None:
+     stmt = sa.select(DigitalHold).where(
+-        DigitalHold.member_id == member_id,
+-        DigitalHold.resource_id == resource_id,
+-        DigitalHold.status == "ready",
+-        DigitalHold.ready_until >= now,
++        DigitalHold.member_id == member_id, DigitalHold.resource_id == resource_id, _ready_not_lapsed(now)
+     )
+     return db.scalars(stmt.order_by(DigitalHold.id)).first()

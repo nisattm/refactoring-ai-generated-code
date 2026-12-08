@@ -1,0 +1,872 @@
+diff --git a/lms/equipment/accrual.py b/lms/equipment/accrual.py
+index 8d25596..2b4571a 100644
+--- a/lms/equipment/accrual.py
++++ b/lms/equipment/accrual.py
+@@ -16,12 +16,13 @@ from lms.equipment.models import EquipmentItem, EquipmentLoan
+ from lms.equipment.rules import GRACE, late_fee_amount, late_hours_between
+ 
+ 
++def _overdue_open_criteria(member_id: int, now: datetime.datetime) -> tuple[sa.ColumnElement[bool], ...]:
++    """The criteria of an open loan of the member that is overdue at ``now`` (LIB-EQ-16)."""
++    return (EquipmentLoan.member_id == member_id, EquipmentLoan.status == "open", EquipmentLoan.due_at < now - GRACE)
++
++
+ def overdue_open_loans(db: Session, member_id: int, now: datetime.datetime) -> list[EquipmentLoan]:
+-    stmt = (
+-        sa.select(EquipmentLoan)
+-        .where(EquipmentLoan.member_id == member_id, EquipmentLoan.status == "open", EquipmentLoan.due_at < now - GRACE)
+-        .order_by(EquipmentLoan.id)
+-    )
++    stmt = sa.select(EquipmentLoan).where(*_overdue_open_criteria(member_id, now)).order_by(EquipmentLoan.id)
+     return list(db.scalars(stmt))
+ 
+ 
+@@ -40,7 +41,5 @@ def accrued_equipment_late_fees(db: Session, member_id: int, now: datetime.datet
+ 
+ 
+ def count_overdue(db: Session, member_id: int, now: datetime.datetime) -> int:
+-    stmt = sa.select(sa.func.count()).select_from(EquipmentLoan).where(
+-        EquipmentLoan.member_id == member_id, EquipmentLoan.status == "open", EquipmentLoan.due_at < now - GRACE
+-    )
++    stmt = sa.select(sa.func.count()).select_from(EquipmentLoan).where(*_overdue_open_criteria(member_id, now))
+     return db.scalar(stmt) or 0
+diff --git a/lms/equipment/checks.py b/lms/equipment/checks.py
+new file mode 100644
+index 0000000..47cbfe6
+--- /dev/null
++++ b/lms/equipment/checks.py
+@@ -0,0 +1,61 @@
++"""Business-rule checks shared by lending and reservations (LIB-EQ-13, LIB-EQ-28)."""
++
++from __future__ import annotations
++
++import datetime
++from collections.abc import Container
++from decimal import Decimal
++from typing import Any
++
++import sqlalchemy as sa
++from sqlalchemy.orm import Session
++
++from lms.branches.models import Branch
++from lms.core.errors import Conflict
++from lms.core.money import format_amount
++from lms.equipment.models import EquipmentLoan, EquipmentReservation
++from lms.equipment.rules import DEBT_BLOCK
++from lms.fines import service as fines
++from lms.loans.models import Loan
++
++
++def error(code: str, message: str, **details: Any) -> Conflict:
++    return Conflict(message, code=code, details=details)
++
++
++def ensure_branch_active(branch: Branch) -> None:
++    if not branch.is_active:
++        raise error("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", field="branch_id", id=branch.id)
++
++
++def total_debt(db: Session, member_id: int, now: datetime.datetime, holidays: Container[datetime.date]) -> Decimal:
++    return fines.outstanding_fees(db, member_id) + fines.accrued_late_fees(db, member_id, now, holidays)
++
++
++def ensure_debt_below_block(
++    db: Session, member_id: int, now: datetime.datetime, holidays: Container[datetime.date], message: str
++) -> None:
++    debt = total_debt(db, member_id, now, holidays)
++    if debt >= DEBT_BLOCK:
++        raise error("MEMBER_BLOCKED_BY_DEBT", message, total_debt=format_amount(debt))
++
++
++def has_overdue_book_loan(db: Session, member_id: int, today: datetime.date) -> bool:
++    stmt = sa.select(Loan.id).where(Loan.member_id == member_id, Loan.status == "open", Loan.due_date < today)
++    return db.scalar(stmt.limit(1)) is not None
++
++
++def open_loans_of(db: Session, member_id: int, type_id: int | None = None) -> int:
++    stmt = sa.select(sa.func.count()).select_from(EquipmentLoan).where(
++        EquipmentLoan.member_id == member_id, EquipmentLoan.status == "open"
++    )
++    if type_id is not None:
++        stmt = stmt.where(EquipmentLoan.type_id == type_id)
++    return db.scalar(stmt) or 0
++
++
++def booked_count(db: Session, member_id: int) -> int:
++    stmt = sa.select(sa.func.count()).select_from(EquipmentReservation).where(
++        EquipmentReservation.member_id == member_id, EquipmentReservation.status == "booked"
++    )
++    return db.scalar(stmt) or 0
+diff --git a/lms/equipment/inventory.py b/lms/equipment/inventory.py
+index 399ebd3..6330319 100644
+--- a/lms/equipment/inventory.py
++++ b/lms/equipment/inventory.py
+@@ -22,8 +22,8 @@ from lms.equipment.models import (
+     EquipmentTraining,
+     EquipmentType,
+ )
++from lms.equipment.limits import type_range_problems
+ from lms.equipment.rules import valid_training_until
+-from lms.equipment.schemas import type_range_problems
+ from lms.members.models import Member
+ from lms.notifications.service import notify_equipment
+ 
+@@ -67,17 +67,35 @@ def item_counts(db: Session, type_id: int) -> tuple[int, int]:
+     return total or 0, available or 0
+ 
+ 
+-def _type_snapshot(t: EquipmentType) -> dict[str, Any]:
++def _type_values(t: EquipmentType) -> dict[str, Any]:
++    """The updatable fields of a type with their stored values."""
+     return {
+         "name": t.name,
+         "period": t.period,
+-        "hourly_late_fee": format_amount(t.hourly_late_fee),
++        "hourly_late_fee": t.hourly_late_fee,
+         "requires_training": t.requires_training,
+         "max_open_per_member": t.max_open_per_member,
+         "is_active": t.is_active,
+     }
+ 
+ 
++def _type_snapshot(t: EquipmentType) -> dict[str, Any]:
++    """``_type_values`` as written to the audit log."""
++    values = _type_values(t)
++    values["hourly_late_fee"] = format_amount(values["hourly_late_fee"])
++    return values
++
++
++def booked_reservations(db: Session, *criteria: Any) -> list[EquipmentReservation]:
++    """The ``booked`` reservations matching all ``criteria``, in the order of their start."""
++    stmt = (
++        sa.select(EquipmentReservation)
++        .where(EquipmentReservation.status == "booked", *criteria)
++        .order_by(EquipmentReservation.starts_at, EquipmentReservation.id)
++    )
++    return list(db.scalars(stmt))
++
++
+ def create_type(
+     db: Session,
+     now: datetime.datetime,
+@@ -125,7 +143,7 @@ def update_type(
+     db: Session, now: datetime.datetime, actor: User, equipment_type: EquipmentType, fields: dict[str, Any]
+ ) -> EquipmentType:
+     """LIB-EQ-04, LIB-EQ-05. ``fields`` holds only the fields present in the request."""
+-    new = {name: fields.get(name, value) for name, value in _type_snapshot_raw(equipment_type).items()}
++    new = {name: fields.get(name, value) for name, value in _type_values(equipment_type).items()}
+     problems = type_range_problems(
+         equipment_type.period_unit, new["period"], new["hourly_late_fee"], new["max_open_per_member"]
+     )
+@@ -148,27 +166,11 @@ def update_type(
+             details=diff,
+         )
+     if deactivating:
+-        stmt = (
+-            sa.select(EquipmentReservation)
+-            .where(EquipmentReservation.type_id == equipment_type.id, EquipmentReservation.status == "booked")
+-            .order_by(EquipmentReservation.starts_at, EquipmentReservation.id)
+-        )
+-        for reservation in list(db.scalars(stmt)):
++        for reservation in booked_reservations(db, EquipmentReservation.type_id == equipment_type.id):
+             cancel_reservation(db, now, actor.id, reservation, "type_inactive", equipment_type)
+     return equipment_type
+ 
+ 
+-def _type_snapshot_raw(t: EquipmentType) -> dict[str, Any]:
+-    return {
+-        "name": t.name,
+-        "period": t.period,
+-        "hourly_late_fee": t.hourly_late_fee,
+-        "requires_training": t.requires_training,
+-        "max_open_per_member": t.max_open_per_member,
+-        "is_active": t.is_active,
+-    }
+-
+-
+ def cancel_reservation(
+     db: Session,
+     now: datetime.datetime,
+diff --git a/lms/equipment/lending.py b/lms/equipment/lending.py
+index afb8858..35e9d86 100644
+--- a/lms/equipment/lending.py
++++ b/lms/equipment/lending.py
+@@ -5,7 +5,6 @@ from __future__ import annotations
+ import datetime
+ from collections.abc import Container
+ from decimal import Decimal
+-from typing import Any
+ 
+ import sqlalchemy as sa
+ from sqlalchemy.orm import Session
+@@ -13,11 +12,18 @@ from sqlalchemy.orm import Session
+ from lms.audit.service import record
+ from lms.auth.models import User
+ from lms.branches.models import Branch
+-from lms.core.errors import Conflict, NotFound, reference_not_found
++from lms.core.errors import NotFound, reference_not_found
+ from lms.core.money import ZERO, format_amount
+ from lms.core.timeutil import format_datetime
+ from lms.equipment import capacity
+ from lms.equipment.accrual import accrued_late_fee, overdue_open_loans
++from lms.equipment.checks import (
++    ensure_branch_active,
++    ensure_debt_below_block,
++    error,
++    has_overdue_book_loan,
++    open_loans_of,
++)
+ from lms.equipment.inventory import get_type_or_404, has_valid_training
+ from lms.equipment.models import (
+     EquipmentItem,
+@@ -27,7 +33,6 @@ from lms.equipment.models import (
+ )
+ from lms.equipment.rules import (
+     COLLECT_LATE,
+-    DEBT_BLOCK,
+     EQUIPMENT_RULES,
+     GRACE,
+     HOLD_EARLY,
+@@ -39,7 +44,6 @@ from lms.equipment.rules import (
+     next_desk_opening,
+ )
+ from lms.fines import service as fines
+-from lms.loans.models import Loan
+ from lms.members.models import Member
+ from lms.notifications.service import notify_equipment
+ from lms.staff.schedule import load_schedule
+@@ -52,10 +56,6 @@ def get_loan_or_404(db: Session, loan_id: int) -> EquipmentLoan:
+     return loan
+ 
+ 
+-def error(code: str, message: str, **details: Any) -> Conflict:
+-    return Conflict(message, code=code, details=details)
+-
+-
+ def loan_with_labels(db: Session, loan: EquipmentLoan) -> tuple[str, str]:
+     """The asset tag and the type code of the loan's item."""
+     row = db.execute(
+@@ -66,24 +66,6 @@ def loan_with_labels(db: Session, loan: EquipmentLoan) -> tuple[str, str]:
+     return row[0], row[1]
+ 
+ 
+-def open_loans_of(db: Session, member_id: int, type_id: int | None = None) -> int:
+-    stmt = sa.select(sa.func.count()).select_from(EquipmentLoan).where(
+-        EquipmentLoan.member_id == member_id, EquipmentLoan.status == "open"
+-    )
+-    if type_id is not None:
+-        stmt = stmt.where(EquipmentLoan.type_id == type_id)
+-    return db.scalar(stmt) or 0
+-
+-
+-def total_debt(db: Session, member_id: int, now: datetime.datetime, holidays: Container[datetime.date]) -> Decimal:
+-    return fines.outstanding_fees(db, member_id) + fines.accrued_late_fees(db, member_id, now, holidays)
+-
+-
+-def has_overdue_book_loan(db: Session, member_id: int, today: datetime.date) -> bool:
+-    stmt = sa.select(Loan.id).where(Loan.member_id == member_id, Loan.status == "open", Loan.due_date < today)
+-    return db.scalar(stmt.limit(1)) is not None
+-
+-
+ # --- lending -------------------------------------------------------------------------------
+ 
+ 
+@@ -104,9 +86,7 @@ def _check_member(
+         raise error("EQUIPMENT_NOT_ALLOWED_FOR_TYPE", "Guests cannot borrow equipment")
+     if overdue_open_loans(db, member.id, now) or has_overdue_book_loan(db, member.id, today):
+         raise error("MEMBER_HAS_OVERDUE", "The member has an overdue loan")
+-    debt = total_debt(db, member.id, now, holidays)
+-    if debt >= DEBT_BLOCK:
+-        raise error("MEMBER_BLOCKED_BY_DEBT", "The member's debt blocks lending", total_debt=format_amount(debt))
++    ensure_debt_below_block(db, member.id, now, holidays, "The member's debt blocks lending")
+     rules = EQUIPMENT_RULES[member.membership_type]
+     if (
+         equipment_type.requires_training
+@@ -128,8 +108,7 @@ def _check_desk(db: Session, now: datetime.datetime, holidays: Container[datetim
+     """Steps (1) and (2) of LIB-EQ-13."""
+     branch = db.get(Branch, branch_id)
+     assert branch is not None
+-    if not branch.is_active:
+-        raise error("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", field="branch_id", id=branch_id)
++    ensure_branch_active(branch)
+     schedule = load_schedule(db, branch_id)
+     if not desk_open(now, holidays, schedule):
+         raise error(
+@@ -153,22 +132,12 @@ def lend(
+     member = db.get(Member, member_id)
+     if member is None:
+         raise reference_not_found("member_id", member_id)
+-    item: EquipmentItem | None = None
+-    reservation: EquipmentReservation | None = None
+-    if item_id is not None:
+-        item = db.get(EquipmentItem, item_id)
+-        if item is None:
+-            raise reference_not_found("item_id", item_id)
+-        type_id, branch_id = item.type_id, item.branch_id
+-    else:
+-        assert reservation_id is not None
+-        reservation = db.get(EquipmentReservation, reservation_id)
+-        if reservation is None:
+-            raise reference_not_found("reservation_id", reservation_id)
+-        type_id, branch_id = reservation.type_id, reservation.branch_id
+-    equipment_type = get_type_or_404(db, type_id)
+-
+-    _check_desk(db, now, holidays, branch_id)
++    item, reservation = _find_target(db, item_id, reservation_id)
++    target = item if item is not None else reservation
++    assert target is not None
++    equipment_type = get_type_or_404(db, target.type_id)
++
++    _check_desk(db, now, holidays, target.branch_id)
+     if not equipment_type.is_active:
+         raise error("TYPE_INACTIVE", "The equipment type is inactive")
+     _check_member(db, now, holidays, member, equipment_type)
+@@ -178,20 +147,56 @@ def lend(
+         item = _check_collectable(db, now, member, reservation)  # LIB-EQ-29: no capacity check
+     else:
+         assert item is not None
+-        if item.status != "available":
+-            raise error("ITEM_NOT_AVAILABLE", "The item is not available", status=item.status)
+-        reservation = _own_reservation(db, now, member.id, item)  # LIB-EQ-18
+-        intervals = capacity.existing_intervals(
+-            db,
+-            item.type_id,
+-            item.branch_id,
+-            now,
+-            exclude_reservation_id=reservation.id if reservation is not None else None,
+-        )
+-        cap = capacity.capacity(db, item.type_id, item.branch_id)
+-        if not capacity.fits(intervals, (now, due_at + GRACE), cap, now):
+-            raise error("ITEM_NEEDED_FOR_RESERVATION", "A reservation needs the item", item_id=item.id)
++        reservation = _check_walk_in(db, now, member, item, due_at)
++    return _open_loan(db, now, actor, member, equipment_type, item, reservation, due_at)
++
++
++def _find_target(
++    db: Session, item_id: int | None, reservation_id: int | None
++) -> tuple[EquipmentItem | None, EquipmentReservation | None]:
++    """The item or the reservation named by the request; exactly one of them is returned."""
++    if item_id is not None:
++        item = db.get(EquipmentItem, item_id)
++        if item is None:
++            raise reference_not_found("item_id", item_id)
++        return item, None
++    assert reservation_id is not None
++    reservation = db.get(EquipmentReservation, reservation_id)
++    if reservation is None:
++        raise reference_not_found("reservation_id", reservation_id)
++    return None, reservation
++
++
++def _check_walk_in(
++    db: Session, now: datetime.datetime, member: Member, item: EquipmentItem, due_at: datetime.datetime
++) -> EquipmentReservation | None:
++    """LIB-EQ-13, LIB-EQ-18: the item must be free; returns the member's own reservation that this loan collects."""
++    if item.status != "available":
++        raise error("ITEM_NOT_AVAILABLE", "The item is not available", status=item.status)
++    reservation = _own_reservation(db, now, member.id, item)
++    intervals = capacity.existing_intervals(
++        db,
++        item.type_id,
++        item.branch_id,
++        now,
++        exclude_reservation_id=reservation.id if reservation is not None else None,
++    )
++    cap = capacity.capacity(db, item.type_id, item.branch_id)
++    if not capacity.fits(intervals, (now, due_at + GRACE), cap, now):
++        raise error("ITEM_NEEDED_FOR_RESERVATION", "A reservation needs the item", item_id=item.id)
++    return reservation
++
+ 
++def _open_loan(
++    db: Session,
++    now: datetime.datetime,
++    actor: User,
++    member: Member,
++    equipment_type: EquipmentType,
++    item: EquipmentItem,
++    reservation: EquipmentReservation | None,
++    due_at: datetime.datetime,
++) -> EquipmentLoan:
+     loan = EquipmentLoan(
+         item_id=item.id,
+         member_id=member.id,
+@@ -334,6 +339,25 @@ def _create_fee(
+     )
+ 
+ 
++def _charge_late_fee(
++    db: Session, now: datetime.datetime, actor: User, loan: EquipmentLoan, item: EquipmentItem, late_hours: int
++) -> None:
++    """LIB-EQ-23: the late fee of a loan that is closed now; nothing for a loan that is not late."""
++    if late_hours > 0:
++        amount = late_fee_amount(late_hours, loan.hourly_late_fee, item.value)
++        _create_fee(db, now, actor, loan, "equipment_late_fee", amount)
++
++
++def _open_loan_subjects(db: Session, loan: EquipmentLoan) -> tuple[EquipmentItem, EquipmentType]:
++    """The item and the type of a loan that is about to be closed; the loan must be open."""
++    if loan.status != "open":
++        raise error("LOAN_NOT_OPEN", "The loan is not open", status=loan.status)
++    item = db.get(EquipmentItem, loan.item_id)
++    equipment_type = get_type_or_404(db, loan.type_id)
++    assert item is not None
++    return item, equipment_type
++
++
+ def return_loan(
+     db: Session,
+     now: datetime.datetime,
+@@ -344,11 +368,7 @@ def return_loan(
+     damage_fee: Decimal | None,
+ ) -> EquipmentLoan:
+     """LIB-EQ-20 to LIB-EQ-23, LIB-EQ-25."""
+-    if loan.status != "open":
+-        raise error("LOAN_NOT_OPEN", "The loan is not open", status=loan.status)
+-    item = db.get(EquipmentItem, loan.item_id)
+-    equipment_type = get_type_or_404(db, loan.type_id)
+-    assert item is not None
++    item, equipment_type = _open_loan_subjects(db, loan)
+     if condition == "damaged":
+         assert damage_fee is not None
+         if damage_fee > item.value:
+@@ -364,8 +384,7 @@ def return_loan(
+     loan.received_by = actor.id
+     loan.return_condition = condition
+     loan.late_hours = late_hours
+-    if late_hours > 0:
+-        _create_fee(db, now, actor, loan, "equipment_late_fee", late_fee_amount(late_hours, loan.hourly_late_fee, item.value))
++    _charge_late_fee(db, now, actor, loan, item, late_hours)
+     if condition == "damaged":
+         assert damage_fee is not None
+         if damage_fee > ZERO:
+@@ -401,18 +420,13 @@ def return_loan(
+ 
+ def report_lost(db: Session, now: datetime.datetime, actor: User, loan: EquipmentLoan) -> EquipmentLoan:
+     """LIB-EQ-24."""
+-    if loan.status != "open":
+-        raise error("LOAN_NOT_OPEN", "The loan is not open", status=loan.status)
+-    item = db.get(EquipmentItem, loan.item_id)
+-    equipment_type = get_type_or_404(db, loan.type_id)
+-    assert item is not None
++    item, equipment_type = _open_loan_subjects(db, loan)
+     late_hours = late_hours_between(loan.due_at, now)
+     loan.status = "lost"
+     loan.returned_at = None
+     loan.closed_at = now
+     loan.late_hours = late_hours
+-    if late_hours > 0:
+-        _create_fee(db, now, actor, loan, "equipment_late_fee", late_fee_amount(late_hours, loan.hourly_late_fee, item.value))
++    _charge_late_fee(db, now, actor, loan, item, late_hours)
+     _create_fee(db, now, actor, loan, "equipment_lost", item.value)
+     item.status = "lost"
+     record(
+diff --git a/lms/equipment/limits.py b/lms/equipment/limits.py
+new file mode 100644
+index 0000000..3a22a9f
+--- /dev/null
++++ b/lms/equipment/limits.py
+@@ -0,0 +1,41 @@
++"""Value ranges of equipment types and items (section 24.2).
++
++Kept free of imports from other modules so that schemas and services can both use it.
++"""
++
++from __future__ import annotations
++
++from decimal import Decimal
++
++MIN_LATE_FEE = Decimal("0.50")
++MAX_LATE_FEE = Decimal("50.00")
++MIN_VALUE = Decimal("1.00")
++MAX_VALUE = Decimal("100000.00")
++
++MAX_OPEN_PER_MEMBER = 3
++MAX_PERIOD_HOURS = 8
++MAX_PERIOD_WORKING_DAYS = 10
++
++
++def check_item_value(value: Decimal) -> Decimal:
++    """The range of the ``value`` of an item."""
++    if not MIN_VALUE <= value <= MAX_VALUE:
++        raise ValueError("value must be between 1.00 and 100000.00")
++    return value
++
++
++def type_range_problems(
++    period_unit: str | None, period: int | None, hourly_late_fee: Decimal | None, max_open: int | None
++) -> list[dict[str, str]]:
++    """The value rules of 24.2 for equipment types; ``None`` skips a field. Without a unit, the widest range applies."""
++    problems: list[dict[str, str]] = []
++    if period is not None:
++        upper = MAX_PERIOD_HOURS if period_unit == "hours" else MAX_PERIOD_WORKING_DAYS
++        if not 1 <= period <= upper:
++            where = "hours" if period_unit == "hours" else "working_days"
++            problems.append({"field": "period", "problem": f"period must be 1-{upper}" + (f" for {where}" if period_unit else "")})
++    if hourly_late_fee is not None and not MIN_LATE_FEE <= hourly_late_fee <= MAX_LATE_FEE:
++        problems.append({"field": "hourly_late_fee", "problem": "hourly_late_fee must be between 0.50 and 50.00"})
++    if max_open is not None and not 1 <= max_open <= MAX_OPEN_PER_MEMBER:
++        problems.append({"field": "max_open_per_member", "problem": "max_open_per_member must be 1-3"})
++    return problems
+diff --git a/lms/equipment/reservations.py b/lms/equipment/reservations.py
+index 42c4f7a..248a768 100644
+--- a/lms/equipment/reservations.py
++++ b/lms/equipment/reservations.py
+@@ -13,15 +13,15 @@ from lms.auth.models import User
+ from lms.branches.models import Branch
+ from lms.core.clock import LOCAL_TZ
+ from lms.core.errors import NotFound, reference_not_found
+-from lms.core.money import format_amount
+ from lms.core.timeutil import format_datetime
+ from lms.equipment import capacity
++from lms.equipment.checks import booked_count, ensure_branch_active, ensure_debt_below_block, error
+ from lms.equipment.inventory import (
++    booked_reservations,
+     cancel_reservation,
+     get_type_or_404,
+     has_valid_training,
+ )
+-from lms.equipment.lending import error, total_debt
+ from lms.equipment.models import (
+     EquipmentItem,
+     EquipmentLoan,
+@@ -29,7 +29,6 @@ from lms.equipment.models import (
+     EquipmentType,
+ )
+ from lms.equipment.rules import (
+-    DEBT_BLOCK,
+     EQUIPMENT_RULES,
+     GRACE,
+     HALF_HOUR,
+@@ -56,13 +55,6 @@ def get_reservation_or_404(db: Session, reservation_id: int) -> EquipmentReserva
+     return reservation
+ 
+ 
+-def booked_count(db: Session, member_id: int) -> int:
+-    stmt = sa.select(sa.func.count()).select_from(EquipmentReservation).where(
+-        EquipmentReservation.member_id == member_id, EquipmentReservation.status == "booked"
+-    )
+-    return db.scalar(stmt) or 0
+-
+-
+ def _booked_overlapping(
+     db: Session, member_id: int, type_id: int, starts_at: datetime.datetime, ends_at: datetime.datetime
+ ) -> bool:
+@@ -122,8 +114,7 @@ def create_reservation(
+     today = now.date()
+     ends_at = due_at_from(starts_at, equipment_type.period_unit, equipment_type.period, holidays)
+     rules = EQUIPMENT_RULES[member.membership_type]
+-    if not branch.is_active:
+-        raise error("BRANCH_INACTIVE", f"Branch {branch.code} is inactive", field="branch_id", id=branch_id)
++    ensure_branch_active(branch)
+     if not equipment_type.is_active:
+         raise error("TYPE_INACTIVE", "The equipment type is inactive")
+     if member.status == "passive":
+@@ -132,9 +123,7 @@ def create_reservation(
+         raise error("MEMBERSHIP_EXPIRED", "The membership is not valid at the end of the reservation")
+     if member.membership_type == "guest":
+         raise error("EQUIPMENT_NOT_ALLOWED_FOR_TYPE", "Guests cannot reserve equipment")
+-    debt = total_debt(db, member.id, now, holidays)
+-    if debt >= DEBT_BLOCK:
+-        raise error("MEMBER_BLOCKED_BY_DEBT", "The member's debt blocks reservations", total_debt=format_amount(debt))
++    ensure_debt_below_block(db, member.id, now, holidays, "The member's debt blocks reservations")
+     if (
+         equipment_type.requires_training
+         and rules.training_needed
+@@ -210,27 +199,17 @@ def cancel(
+ 
+ def cancel_for_deactivation(db: Session, now: datetime.datetime, actor_id: int | None, member_id: int) -> None:
+     """LIB-EQ-35."""
+-    stmt = (
+-        sa.select(EquipmentReservation)
+-        .where(EquipmentReservation.member_id == member_id, EquipmentReservation.status == "booked")
+-        .order_by(EquipmentReservation.starts_at, EquipmentReservation.id)
+-    )
+-    for reservation in list(db.scalars(stmt)):
++    for reservation in booked_reservations(db, EquipmentReservation.member_id == member_id):
+         cancel_reservation(db, now, actor_id, reservation, "member_deactivated")
+ 
+ 
+ # --- processing ----------------------------------------------------------------------------
+ 
+ 
+-def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]:
+-    """LIB-EQ-31, LIB-EQ-32."""
+-    stmt = (
+-        sa.select(EquipmentReservation)
+-        .where(EquipmentReservation.status == "booked")
+-        .order_by(EquipmentReservation.starts_at, EquipmentReservation.id)
+-    )
++def _expire_reservations(db: Session, now: datetime.datetime, actor: User) -> int:
++    """LIB-EQ-31: expire the booked reservations that were not collected in time."""
+     expired = 0
+-    for reservation in list(db.scalars(stmt)):
++    for reservation in booked_reservations(db):
+         if not capacity.is_expired(reservation, now):
+             continue
+         equipment_type = get_type_or_404(db, reservation.type_id)
+@@ -255,7 +234,11 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]
+             equipment_reservation_id=reservation.id,
+         )
+         expired += 1
++    return expired
++
+ 
++def _send_overdue_notices(db: Session, now: datetime.datetime) -> int:
++    """LIB-EQ-32: one notice per day for every overdue open loan."""
+     notices = 0
+     today = now.date()
+     overdue = db.scalars(
+@@ -280,7 +263,13 @@ def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]
+             reminder_date=today,
+         )
+         notices += 1
++    return notices
++
+ 
++def process(db: Session, now: datetime.datetime, actor: User) -> tuple[int, int]:
++    """LIB-EQ-31, LIB-EQ-32."""
++    expired = _expire_reservations(db, now, actor)
++    notices = _send_overdue_notices(db, now)
+     record(
+         db,
+         at=now,
+diff --git a/lms/equipment/schemas.py b/lms/equipment/schemas.py
+index 03559c7..8d238e3 100644
+--- a/lms/equipment/schemas.py
++++ b/lms/equipment/schemas.py
+@@ -20,6 +20,7 @@ from lms.core.clock import LOCAL_TZ
+ from lms.core.money import Money, format_amount
+ from lms.core.schemas import RequestModel
+ from lms.core.timeutil import format_datetime, parse_date, parse_datetime
++from lms.equipment.limits import check_item_value, type_range_problems  # noqa: F401  (re-exported for the API)
+ from lms.equipment.models import (
+     EquipmentItem,
+     EquipmentLoan,
+@@ -27,6 +28,7 @@ from lms.equipment.models import (
+     EquipmentTraining,
+     EquipmentType,
+ )
++from lms.equipment.rules import is_overdue
+ 
+ PeriodUnit = Literal["hours", "working_days"]
+ ItemStatus = Literal["available", "on_loan", "in_repair", "lost", "retired"]
+@@ -41,11 +43,6 @@ Id = StrictInt
+ Name = Annotated[str, Field(min_length=1, max_length=200)]
+ SerialNo = Annotated[str, Field(min_length=1, max_length=50)]
+ 
+-MIN_LATE_FEE = Decimal("0.50")
+-MAX_LATE_FEE = Decimal("50.00")
+-MIN_VALUE = Decimal("1.00")
+-MAX_VALUE = Decimal("100000.00")
+-
+ 
+ def _parse_date_value(value: Any) -> datetime.date:
+     if isinstance(value, datetime.date) and not isinstance(value, datetime.datetime):
+@@ -72,23 +69,6 @@ def _upper_code(value: str) -> str:
+     return value.upper()
+ 
+ 
+-def type_range_problems(
+-    period_unit: str | None, period: int | None, hourly_late_fee: Decimal | None, max_open: int | None
+-) -> list[dict[str, str]]:
+-    """The value rules of 24.2 for equipment types; ``None`` skips a field. Without a unit, the widest range applies."""
+-    problems: list[dict[str, str]] = []
+-    if period is not None:
+-        upper = 8 if period_unit == "hours" else 10
+-        if not 1 <= period <= upper:
+-            where = "hours" if period_unit == "hours" else "working_days"
+-            problems.append({"field": "period", "problem": f"period must be 1-{upper}" + (f" for {where}" if period_unit else "")})
+-    if hourly_late_fee is not None and not MIN_LATE_FEE <= hourly_late_fee <= MAX_LATE_FEE:
+-        problems.append({"field": "hourly_late_fee", "problem": "hourly_late_fee must be between 0.50 and 50.00"})
+-    if max_open is not None and not 1 <= max_open <= 3:
+-        problems.append({"field": "max_open_per_member", "problem": "max_open_per_member must be 1-3"})
+-    return problems
+-
+-
+ class TypeCreateIn(RequestModel):
+     code: str
+     name: Name
+@@ -167,9 +147,7 @@ class ItemCreateIn(RequestModel):
+     @field_validator("value")
+     @classmethod
+     def _value(cls, value: Decimal) -> Decimal:
+-        if not MIN_VALUE <= value <= MAX_VALUE:
+-            raise ValueError("value must be between 1.00 and 100000.00")
+-        return value
++        return check_item_value(value)
+ 
+ 
+ class ItemPatchIn(RequestModel):
+@@ -180,9 +158,7 @@ class ItemPatchIn(RequestModel):
+     @field_validator("value")
+     @classmethod
+     def _value(cls, value: Decimal) -> Decimal:
+-        if not MIN_VALUE <= value <= MAX_VALUE:
+-            raise ValueError("value must be between 1.00 and 100000.00")
+-        return value
++        return check_item_value(value)
+ 
+ 
+ class ItemOut(BaseModel):
+@@ -292,7 +268,7 @@ def loan_out(
+         asset_tag=asset_tag,
+         type_id=loan.type_id,
+         type_code=type_code,
+-        overdue=loan.status == "open" and now > loan.due_at + datetime.timedelta(minutes=15),
++        overdue=loan.status == "open" and is_overdue(loan.due_at, now),
+         accrued_late_fee=format_amount(accrued),
+     )
+ 
+diff --git a/lms/equipment/usage.py b/lms/equipment/usage.py
+index 8d41519..736580d 100644
+--- a/lms/equipment/usage.py
++++ b/lms/equipment/usage.py
+@@ -12,26 +12,20 @@ from sqlalchemy.orm import Session
+ 
+ from lms.core.money import ZERO, format_amount
+ from lms.equipment.accrual import count_overdue
++from lms.equipment.checks import booked_count, open_loans_of
+ from lms.equipment.models import EquipmentLoan, EquipmentReservation, EquipmentType
+ from lms.equipment.schemas import EquipmentSummaryOut, EquipmentUsageOut
+ from lms.fines.models import Fee
+ 
+ 
++Counts = dict[int, dict[str, int]]
++
++
+ def member_summary(db: Session, now: datetime.datetime, member_id: int) -> EquipmentSummaryOut:
+-    open_loans = db.scalar(
+-        sa.select(sa.func.count()).select_from(EquipmentLoan).where(
+-            EquipmentLoan.member_id == member_id, EquipmentLoan.status == "open"
+-        )
+-    )
+-    booked = db.scalar(
+-        sa.select(sa.func.count()).select_from(EquipmentReservation).where(
+-            EquipmentReservation.member_id == member_id, EquipmentReservation.status == "booked"
+-        )
+-    )
+     return EquipmentSummaryOut(
+-        open_loans=open_loans or 0,
++        open_loans=open_loans_of(db, member_id),
+         overdue_loans=count_overdue(db, member_id, now),
+-        booked_reservations=booked or 0,
++        booked_reservations=booked_count(db, member_id),
+     )
+ 
+ 
+@@ -45,60 +39,81 @@ def equipment_usage(
+     db: Session, first: datetime.date, last: datetime.date, *, branch_id: int | None = None
+ ) -> list[EquipmentUsageOut]:
+     """One item per type, ordered by code."""
++    counts: Counts = defaultdict(lambda: defaultdict(int))
++    loan_type = _count_loans(db, counts, first, last, branch_id)
++    _count_reservations(db, counts, first, last, branch_id)
++    fees = _fees_by_type(db, loan_type, first, last)
++
++    items = []
++    for equipment_type in db.scalars(sa.select(EquipmentType).order_by(EquipmentType.code, EquipmentType.id)):
++        c = counts[equipment_type.id]
++        items.append(
++            EquipmentUsageOut(
++                type_id=equipment_type.id,
++                type_code=equipment_type.code,
++                loans=c["loans"],
++                late_returns=c["late_returns"],
++                late_hours=c["late_hours"],
++                damaged_returns=c["damaged_returns"],
++                lost=c["lost"],
++                reservations=c["reservations"],
++                expired_reservations=c["expired_reservations"],
++                fees_created=format_amount(fees[equipment_type.id]),
++            )
++        )
++    return items
+ 
+-    def in_range(moment: datetime.datetime | None) -> bool:
+-        return moment is not None and first <= moment.date() <= last
+ 
+-    loans_stmt = sa.select(EquipmentLoan)
+-    reservations_stmt = sa.select(EquipmentReservation)
+-    if branch_id is not None:
+-        loans_stmt = loans_stmt.where(EquipmentLoan.branch_id == branch_id)
+-        reservations_stmt = reservations_stmt.where(EquipmentReservation.branch_id == branch_id)
++def _in_range(moment: datetime.datetime | None, first: datetime.date, last: datetime.date) -> bool:
++    return moment is not None and first <= moment.date() <= last
+ 
+-    counts: dict[int, dict[str, int]] = defaultdict(lambda: defaultdict(int))
++
++def _count_loans(
++    db: Session, counts: Counts, first: datetime.date, last: datetime.date, branch_id: int | None
++) -> dict[int, int]:
++    """Add the loan figures to ``counts``; returns the type of every loan seen, by loan id."""
++    stmt = sa.select(EquipmentLoan)
++    if branch_id is not None:
++        stmt = stmt.where(EquipmentLoan.branch_id == branch_id)
+     loan_type: dict[int, int] = {}
+-    for loan in db.scalars(loans_stmt):
++    for loan in db.scalars(stmt):
+         loan_type[loan.id] = loan.type_id
+         c = counts[loan.type_id]
+-        if in_range(loan.loaned_at):
++        if _in_range(loan.loaned_at, first, last):
+             c["loans"] += 1
+-        if loan.status == "returned" and in_range(loan.returned_at):
++        if loan.status == "returned" and _in_range(loan.returned_at, first, last):
+             if (loan.late_hours or 0) > 0:
+                 c["late_returns"] += 1
+                 c["late_hours"] += loan.late_hours or 0
+             if loan.return_condition == "damaged":
+                 c["damaged_returns"] += 1
+-        if loan.status == "lost" and in_range(loan.closed_at):
++        if loan.status == "lost" and _in_range(loan.closed_at, first, last):
+             c["lost"] += 1
+-    for reservation in db.scalars(reservations_stmt):
+-        if in_range(reservation.starts_at):
++    return loan_type
++
++
++def _count_reservations(
++    db: Session, counts: Counts, first: datetime.date, last: datetime.date, branch_id: int | None
++) -> None:
++    stmt = sa.select(EquipmentReservation)
++    if branch_id is not None:
++        stmt = stmt.where(EquipmentReservation.branch_id == branch_id)
++    for reservation in db.scalars(stmt):
++        if _in_range(reservation.starts_at, first, last):
+             c = counts[reservation.type_id]
+             c["reservations"] += 1
+             if reservation.status == "expired":
+                 c["expired_reservations"] += 1
+ 
++
++def _fees_by_type(
++    db: Session, loan_type: dict[int, int], first: datetime.date, last: datetime.date
++) -> dict[int, Decimal]:
++    """The fees created in the range for the loans of ``loan_type``, summed per type."""
+     fees: dict[int, Decimal] = defaultdict(lambda: ZERO)
+     stmt = sa.select(Fee).where(Fee.equipment_loan_id.is_not(None), Fee.created_on >= first, Fee.created_on <= last)
+     for fee in db.scalars(stmt):
+         type_id = loan_type.get(fee.equipment_loan_id)  # type: ignore[arg-type]
+         if type_id is not None:
+             fees[type_id] += fee.amount
+-
+-    items = []
+-    for equipment_type in db.scalars(sa.select(EquipmentType).order_by(EquipmentType.code, EquipmentType.id)):
+-        c = counts[equipment_type.id]
+-        items.append(
+-            EquipmentUsageOut(
+-                type_id=equipment_type.id,
+-                type_code=equipment_type.code,
+-                loans=c["loans"],
+-                late_returns=c["late_returns"],
+-                late_hours=c["late_hours"],
+-                damaged_returns=c["damaged_returns"],
+-                lost=c["lost"],
+-                reservations=c["reservations"],
+-                expired_reservations=c["expired_reservations"],
+-                fees_created=format_amount(fees[equipment_type.id]),
+-            )
+-        )
+-    return items
++    return fees

@@ -1,0 +1,16 @@
+run_id,approach,metric,modules,changed,w_plus,p,p_method
+pilot-im01,Iterative,mean_cc,14,9,0,0.00390625,exact
+pilot-im01,Iterative,mean_cognitive,14,9,0,0.00390625,exact
+pilot-im01,Iterative,mi_weighted,14,9,44.0,0.0078125,exact
+pilot-im01,Iterative,duplication_pct,14,4,0,0.125,exact
+pilot-im01,Iterative,smell_count,14,5,0,0.0625,exact
+pilot-sm01b,Single,mean_cc,14,14,0,0.0001220703125,exact
+pilot-sm01b,Single,mean_cognitive,14,14,0,0.0001220703125,exact
+pilot-sm01b,Single,mi_weighted,14,14,82.0,0.067626953125,exact
+pilot-sm01b,Single,duplication_pct,14,4,0,0.125,exact
+pilot-sm01b,Single,smell_count,14,9,40.0,0.04296875,exact
+pilot-mm01,Multi-Agent,mean_cc,14,8,0,0.0078125,exact
+pilot-mm01,Multi-Agent,mean_cognitive,14,8,0,0.0078125,exact
+pilot-mm01,Multi-Agent,mi_weighted,14,8,27.0,0.25,exact
+pilot-mm01,Multi-Agent,duplication_pct,14,2,0,0.5,exact
+pilot-mm01,Multi-Agent,smell_count,14,7,26.0,0.0625,exact

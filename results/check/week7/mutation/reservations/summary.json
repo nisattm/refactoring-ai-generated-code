@@ -1,0 +1,17 @@
+{
+  "module": "reservations",
+  "code": "dataset/lms/generated",
+  "seconds": 29428,
+  "killed": 621,
+  "survived": 182,
+  "total": 864,
+  "no_tests": 0,
+  "skipped": 0,
+  "suspicious": 0,
+  "timeout": 61,
+  "check_was_interrupted_by_user": 0,
+  "segfault": 0,
+  "score": 0.7188,
+  "score_timeout_killed": 0.7894,
+  "note": "seconds include about 4 hours of sleep of the computer; some timeouts may come from the sleep"
+}
