@@ -12,33 +12,23 @@ from sqlalchemy.orm import Session
 
 from lms.core.money import ZERO, format_amount
 from lms.equipment.accrual import count_overdue
+from lms.equipment.counts import booked_count, open_loans_of
 from lms.equipment.models import EquipmentLoan, EquipmentReservation, EquipmentType
 from lms.equipment.schemas import EquipmentSummaryOut, EquipmentUsageOut
 from lms.fines.models import Fee
 
 
 def member_summary(db: Session, now: datetime.datetime, member_id: int) -> EquipmentSummaryOut:
-    open_loans = db.scalar(
-        sa.select(sa.func.count()).select_from(EquipmentLoan).where(
-            EquipmentLoan.member_id == member_id, EquipmentLoan.status == "open"
-        )
-    )
-    booked = db.scalar(
-        sa.select(sa.func.count()).select_from(EquipmentReservation).where(
-            EquipmentReservation.member_id == member_id, EquipmentReservation.status == "booked"
-        )
-    )
     return EquipmentSummaryOut(
-        open_loans=open_loans or 0,
+        open_loans=open_loans_of(db, member_id),
         overdue_loans=count_overdue(db, member_id, now),
-        booked_reservations=booked or 0,
+        booked_reservations=booked_count(db, member_id),
     )
 
 
 def has_open_loan(db: Session, member_id: int) -> bool:
     """LIB-EQ-35."""
-    stmt = sa.select(EquipmentLoan.id).where(EquipmentLoan.member_id == member_id, EquipmentLoan.status == "open")
-    return db.scalar(stmt.limit(1)) is not None
+    return open_loans_of(db, member_id) > 0
 
 
 def equipment_usage(
