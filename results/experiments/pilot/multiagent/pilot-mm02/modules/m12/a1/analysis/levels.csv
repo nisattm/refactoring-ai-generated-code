@@ -1,0 +1,11 @@
+run_label,schema_version,level,aggregation,modules,files,sloc,smells,mean_cc,mean_cognitive,mi_weighted,smells_per_ksloc,duplication_pct,note
+pilot-mm02-modules-m12-a1,1.0,simple,module mean,2,16,527,12,3.3571,2.7143,58.1840,20.1625,0.0000,descriptive only (2 modules)
+pilot-mm02-modules-m12-a1,1.0,simple,pooled units,2,16,527,12,2.3725,1.5918,61.8375,22.7704,0.0000,descriptive only (2 modules)
+pilot-mm02-modules-m12-a1,1.0,medium,module mean,5,37,2848,41,2.3961,1.5822,49.2690,11.1760,0.3891,
+pilot-mm02-modules-m12-a1,1.0,medium,pooled units,5,37,2848,41,1.9303,1.0124,54.3973,14.3961,1.0458,
+pilot-mm02-modules-m12-a1,1.0,complex,module mean,7,39,3180,43,3.3091,2.5045,40.5759,13.2276,0.3382,
+pilot-mm02-modules-m12-a1,1.0,complex,pooled units,7,39,3180,43,3.1989,2.4891,40.2574,13.5220,0.4873,
+pilot-mm02-modules-m12-a1,1.0,complex 2-7 and 13,module mean,7,39,3180,43,3.3091,2.5045,40.5759,13.2276,0.3382,sensitivity row
+pilot-mm02-modules-m12-a1,1.0,complex 2-7 and 13,pooled units,7,39,3180,43,3.1989,2.4891,40.2574,13.5220,0.4873,sensitivity row
+pilot-mm02-modules-m12-a1,1.0,complex 15-29,module mean,0,0,0,0,,,,,,sensitivity row
+pilot-mm02-modules-m12-a1,1.0,complex 15-29,pooled units,0,0,0,0,,,,,,sensitivity row
