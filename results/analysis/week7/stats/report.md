@@ -85,7 +85,7 @@ The simple level has two modules and is descriptive only (ADR 003, D3).
 
 ## The approaches on the same modules (runs of the analysis, exploratory)
 
-Change of each module (final minus start) in the run of the analysis of each approach. Friedman test over the modules and pairwise Wilcoxon signed-rank tests on the module changes (W+ counts modules where the second approach's change is larger), Holm over the pairs of a metric. Modules depend on each other and are refactored in one run, so they are not independent observations (docs/metrics.md, section 5): the tests describe the pattern over the modules, they do not generalise to new runs.
+Change of each module (final minus start) in the run of the analysis of each approach. Friedman test over the modules and pairwise Wilcoxon signed-rank tests on the module changes, Holm over the pairs of a metric. "A better" and "B better" count the modules where that approach improved the metric more (a larger MI, a smaller value of every other metric); W+ is the signed-rank sum of the modules where the second approach's change is larger. Modules depend on each other and are refactored in one run, so they are not independent observations (docs/metrics.md, section 5): the tests describe the pattern over the modules, they do not generalise to new runs.
 
 | Metric | Runs | Modules | Median change, Single | Median change, Iterative | Median change, Multi-Agent | Friedman Q | p | Method |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -95,23 +95,23 @@ Change of each module (final minus start) in the run of the analysis of each app
 | duplication_pct | sm02 / im01 / mm03 | 29 | -0.0798 | -0.1452 | -0.3512 | 6.8706 | 0.0322 | chi-square approximation |
 | smell_count | sm02 / im01 / mm03 | 29 | 0 | 0 | 0 | 3.9467 | 0.139 | chi-square approximation |
 
-| Metric | Pair | Modules | Changed | W+ | p | p Holm |
-| --- | --- | --- | --- | --- | --- | --- |
-| mean_cc | Single – Iterative | 29 | 28 | 169 | 0.4456 | 0.4456 |
-| mean_cc | Single – Multi-Agent | 29 | 29 | 1 | 3.0e-06 | 9.0e-06 |
-| mean_cc | Iterative – Multi-Agent | 29 | 29 | 4 | 4.1e-06 | 9.0e-06 |
-| mean_cognitive | Single – Iterative | 29 | 26 | 133 | 0.2861 | 0.2861 |
-| mean_cognitive | Single – Multi-Agent | 29 | 29 | 2 | 3.3e-06 | 1.0e-05 |
-| mean_cognitive | Iterative – Multi-Agent | 29 | 29 | 4 | 4.1e-06 | 1.0e-05 |
-| mi_weighted | Single – Iterative | 29 | 29 | 233 | 0.7457 | 1 |
-| mi_weighted | Single – Multi-Agent | 29 | 29 | 249 | 0.5027 | 1 |
-| mi_weighted | Iterative – Multi-Agent | 29 | 29 | 258 | 0.3871 | 1 |
-| duplication_pct | Single – Iterative | 29 | 21 | 89 | 0.3662 | 0.3662 |
-| duplication_pct | Single – Multi-Agent | 29 | 21 | 49 | 0.0218 | 0.0654 |
-| duplication_pct | Iterative – Multi-Agent | 29 | 21 | 57 | 0.0438 | 0.0876 |
-| smell_count | Single – Iterative | 29 | 13 | 48 | 0.9119 | 0.9119 |
-| smell_count | Single – Multi-Agent | 29 | 19 | 129.5 | 0.1683 | 0.5048 |
-| smell_count | Iterative – Multi-Agent | 29 | 21 | 151 | 0.2147 | 0.5048 |
+| Metric | Pair (A – B) | Modules | Differ | A better | B better | W+ | p | p Holm |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| mean_cc | Single – Iterative | 29 | 28 | 12 | 16 | 169 | 0.4456 | 0.4456 |
+| mean_cc | Single – Multi-Agent | 29 | 29 | 1 | 28 | 1 | 3.0e-06 | 9.0e-06 |
+| mean_cc | Iterative – Multi-Agent | 29 | 29 | 1 | 28 | 4 | 4.1e-06 | 9.0e-06 |
+| mean_cognitive | Single – Iterative | 29 | 26 | 11 | 15 | 133 | 0.2861 | 0.2861 |
+| mean_cognitive | Single – Multi-Agent | 29 | 29 | 1 | 28 | 2 | 3.3e-06 | 1.0e-05 |
+| mean_cognitive | Iterative – Multi-Agent | 29 | 29 | 2 | 27 | 4 | 4.1e-06 | 1.0e-05 |
+| mi_weighted | Single – Iterative | 29 | 29 | 15 | 14 | 233 | 0.7457 | 1 |
+| mi_weighted | Single – Multi-Agent | 29 | 29 | 11 | 18 | 249 | 0.5027 | 1 |
+| mi_weighted | Iterative – Multi-Agent | 29 | 29 | 13 | 16 | 258 | 0.3871 | 1 |
+| duplication_pct | Single – Iterative | 29 | 21 | 7 | 14 | 89 | 0.3662 | 0.3662 |
+| duplication_pct | Single – Multi-Agent | 29 | 21 | 6 | 15 | 49 | 0.0218 | 0.0654 |
+| duplication_pct | Iterative – Multi-Agent | 29 | 21 | 6 | 15 | 57 | 0.0438 | 0.0876 |
+| smell_count | Single – Iterative | 29 | 13 | 7 | 6 | 48 | 0.9119 | 0.9119 |
+| smell_count | Single – Multi-Agent | 29 | 19 | 13 | 6 | 129.5 | 0.1683 | 0.5048 |
+| smell_count | Iterative – Multi-Agent | 29 | 21 | 14 | 7 | 151 | 0.2147 | 0.5048 |
 
 ## Quality against cost (item 6)
 

@@ -280,3 +280,5 @@ def test_module_comparison_on_three_runs(records: Path):
     with (out / "module_comparison_pairs.csv").open(encoding="utf-8") as handle:
         pairs = [r for r in csv.DictReader(handle) if r["metric"] == "mean_cc"]
     assert len(pairs) == 3 and all(float(r["p_holm"]) >= float(r["p"]) for r in pairs)
+    single_multi = next(r for r in pairs if (r["a"], r["b"]) == ("Single", "Multi-Agent"))
+    assert (single_multi["a_better"], single_multi["b_better"]) == ("0", "3")    # Multi-Agent lowers CC more

@@ -775,18 +775,24 @@ def analyse(used: list[dict], left_out: list[tuple[str, str]], repo: Path, out: 
         tests_ = [(a, b, wilcoxon([changes[a][k] for k in common], [changes[b][k] for k in common]))
                   for a, b in itertools.combinations(have, 2)]
         adjusted = holm([w["p"] for _, _, w in tests_])
+        sign = 1 if m in HIGHER_IS_BETTER else -1          # a better change: larger MI, smaller everything else
         for (a, b, w), adj in zip(tests_, adjusted):
-            comp_pairs.append([m, LABELS[a], LABELS[b], w["pairs"], w["nonzero"], w["w_plus"], w["p"], w["p_method"],
-                               adj])
+            a_better = sum(1 for k in common if sign * (changes[a][k] - changes[b][k]) > 0)
+            b_better = sum(1 for k in common if sign * (changes[b][k] - changes[a][k]) > 0)
+            comp_pairs.append([m, LABELS[a], LABELS[b], w["pairs"], w["nonzero"], a_better, b_better, w["w_plus"],
+                               w["p"], w["p_method"], adj])
     write_csv(out / "module_comparison.csv",
               ["metric", "runs", "modules"] + [f"median_change_{i + 1}" for i in range(len(APPROACHES))] +
               ["friedman_q", "p", "p_method"], comp_rows)
     write_csv(out / "module_comparison_pairs.csv",
-              ["metric", "a", "b", "modules", "changed", "w_plus", "p", "p_method", "p_holm"], comp_pairs)
+              ["metric", "a", "b", "modules", "differ", "a_better", "b_better", "w_plus", "p", "p_method", "p_holm"],
+              comp_pairs)
     report += ["", "## The approaches on the same modules (runs of the analysis, exploratory)", "",
                "Change of each module (final minus start) in the run of the analysis of each approach. Friedman test "
-               "over the modules and pairwise Wilcoxon signed-rank tests on the module changes (W+ counts modules "
-               "where the second approach's change is larger), Holm over the pairs of a metric. Modules depend on "
+               "over the modules and pairwise Wilcoxon signed-rank tests on the module changes, Holm over the pairs "
+               "of a metric. \"A better\" and \"B better\" count the modules where that approach improved the metric "
+               "more (a larger MI, a smaller value of every other metric); W+ is the signed-rank sum of the modules "
+               "where the second approach's change is larger. Modules depend on "
                "each other and are refactored in one run, so they are not independent observations "
                "(docs/metrics.md, section 5): the tests describe the pattern over the modules, they do not "
                "generalise to new runs.", ""]
@@ -795,8 +801,10 @@ def analyse(used: list[dict], left_out: list[tuple[str, str]], repo: Path, out: 
         report += md_table(["Metric", "Runs", "Modules"] + [f"Median change, {n}" for n in names] +
                            ["Friedman Q", "p", "Method"],
                            [r[:3 + len(names)] + r[3 + len(APPROACHES):] for r in comp_rows])
-        report += [""] + md_table(["Metric", "Pair", "Modules", "Changed", "W+", "p", "p Holm"],
-                                  [[p[0], f"{p[1]} – {p[2]}", p[3], p[4], p[5], p[6], p[8]] for p in comp_pairs])
+        report += [""] + md_table(["Metric", "Pair (A – B)", "Modules", "Differ", "A better", "B better", "W+", "p",
+                                   "p Holm"],
+                                  [[p[0], f"{p[1]} – {p[2]}", p[3], p[4], p[5], p[6], p[7], p[8], p[10]]
+                                   for p in comp_pairs])
     else:
         report += ["Fewer than two approaches have module files for their run of the analysis."]
 

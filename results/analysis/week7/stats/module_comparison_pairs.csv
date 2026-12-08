@@ -1,16 +1,16 @@
-metric,a,b,modules,changed,w_plus,p,p_method,p_holm
-mean_cc,Single,Iterative,29,28,169.0,0.44555722181462104,normal approximation,0.44555722181462104
-mean_cc,Single,Multi-Agent,29,29,1.0,3.0030449393951794e-06,normal approximation,9.009134818185537e-06
-mean_cc,Iterative,Multi-Agent,29,29,4.0,4.109980029806433e-06,normal approximation,9.009134818185537e-06
-mean_cognitive,Single,Iterative,29,26,133.0,0.28610053128234597,normal approximation,0.28610053128234597
-mean_cognitive,Single,Multi-Agent,29,29,2.0,3.3356721053382893e-06,normal approximation,1.0007016316014868e-05
-mean_cognitive,Iterative,Multi-Agent,29,29,4.0,4.109980029806433e-06,normal approximation,1.0007016316014868e-05
-mi_weighted,Single,Iterative,29,29,233.0,0.7456745701415199,normal approximation,1.0
-mi_weighted,Single,Multi-Agent,29,29,249.0,0.5026543070837891,normal approximation,1.0
-mi_weighted,Iterative,Multi-Agent,29,29,258.0,0.38707828260851496,normal approximation,1.0
-duplication_pct,Single,Iterative,29,21,89.0,0.36615508299476907,normal approximation,0.36615508299476907
-duplication_pct,Single,Multi-Agent,29,21,49.0,0.021790217403390787,normal approximation,0.06537065221017235
-duplication_pct,Iterative,Multi-Agent,29,21,57.0,0.04380586348253795,normal approximation,0.0876117269650759
-smell_count,Single,Iterative,29,13,48.0,0.911865234375,exact,0.911865234375
-smell_count,Single,Multi-Agent,29,19,129.5,0.16826248168945312,exact,0.5047874450683594
-smell_count,Iterative,Multi-Agent,29,21,151.0,0.21466692115300456,normal approximation,0.5047874450683594
+metric,a,b,modules,differ,a_better,b_better,w_plus,p,p_method,p_holm
+mean_cc,Single,Iterative,29,28,12,16,169.0,0.44555722181462104,normal approximation,0.44555722181462104
+mean_cc,Single,Multi-Agent,29,29,1,28,1.0,3.0030449393951794e-06,normal approximation,9.009134818185537e-06
+mean_cc,Iterative,Multi-Agent,29,29,1,28,4.0,4.109980029806433e-06,normal approximation,9.009134818185537e-06
+mean_cognitive,Single,Iterative,29,26,11,15,133.0,0.28610053128234597,normal approximation,0.28610053128234597
+mean_cognitive,Single,Multi-Agent,29,29,1,28,2.0,3.3356721053382893e-06,normal approximation,1.0007016316014868e-05
+mean_cognitive,Iterative,Multi-Agent,29,29,2,27,4.0,4.109980029806433e-06,normal approximation,1.0007016316014868e-05
+mi_weighted,Single,Iterative,29,29,15,14,233.0,0.7456745701415199,normal approximation,1.0
+mi_weighted,Single,Multi-Agent,29,29,11,18,249.0,0.5026543070837891,normal approximation,1.0
+mi_weighted,Iterative,Multi-Agent,29,29,13,16,258.0,0.38707828260851496,normal approximation,1.0
+duplication_pct,Single,Iterative,29,21,7,14,89.0,0.36615508299476907,normal approximation,0.36615508299476907
+duplication_pct,Single,Multi-Agent,29,21,6,15,49.0,0.021790217403390787,normal approximation,0.06537065221017235
+duplication_pct,Iterative,Multi-Agent,29,21,6,15,57.0,0.04380586348253795,normal approximation,0.0876117269650759
+smell_count,Single,Iterative,29,13,7,6,48.0,0.911865234375,exact,0.911865234375
+smell_count,Single,Multi-Agent,29,19,13,6,129.5,0.16826248168945312,exact,0.5047874450683594
+smell_count,Iterative,Multi-Agent,29,21,14,7,151.0,0.21466692115300456,normal approximation,0.5047874450683594
