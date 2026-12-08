@@ -40,9 +40,10 @@ Mutation testing on one module per complexity level ([`docs/testing.md`](../../.
 
 The monthly summary report is the weakest place: 90 of its mutants survive, so the tests check little of its numbers. In Reservations (reference measurement) most survivors are in `create_reservation` (101). In Search most survivors change the ranking of the results (`_token_score`, the order in `search_books`), which the tests check only in part.
 
-## Schedule (decision of 7 December)
+## Schedule
 
-Recorded in [`docs/testing.md`](../../../../docs/testing.md) and ADR 006 (#208): Search and Reports on every valid main run; Reservations only on the starting code (the reference above) and on the 5th valid main run of each approach (whatever its outcome; the last valid main run if an approach ends with fewer than five); the complex level is reported descriptively, without statistical tests.
+- **7 December** (#208): Search and Reports on every valid main run; Reservations on the starting code and on the 5th valid main run of each approach; the complex level descriptively, without statistical tests.
+- **8 December** (one analysis run per approach; [`docs/testing.md`](../../../../docs/testing.md)): the analysis runs are Single **sm02**, Iterative **im01** and Multi-Agent **mm03**. On these three, all three modules are measured (Search, Reports, Reservations). sm03–sm05 are measured for Search and Reports only, as the run-to-run range of Single, when time allows. Comparisons between the approaches are descriptive.
 
 ## Runs
 
@@ -52,13 +53,13 @@ Final tag of each run (`exp/<approach>/<run>/final`), measured with `scripts/mut
 | --- | --- | ---: | ---: | --- |
 | *starting code* | — | *83.8 % (272)* | *73.8 % (511)* | reference |
 | sm01b | Single | 85.4 % (281) | 76.2 % (554) | Not one of the five main runs (prompts before M-e/M-f, ADR 006); measured for information. Search time includes a sleep of the computer. |
-| sm02 | Single | 81.9 % (320) | 74.7 % (530) | Main run, repetition 1 |
-| sm03 | Single | 84.6 % (298) | 74.1 % (533) | Main run, repetition 2 |
-| sm04 | Single | 86.3 % (292) | 74.4 % (538) | Main run, repetition 3 |
+| sm02 | Single | 81.9 % (320) | 74.7 % (530) | **Analysis run** (main run, repetition 1) |
+| sm03 | Single | 84.6 % (298) | 74.1 % (533) | Main run, repetition 2 (Single range) |
+| sm04 | Single | 86.3 % (292) | 74.4 % (538) | Main run, repetition 3 (Single range) |
 
 Numbers in brackets: mutants. No timeouts, "no tests", "suspicious" or "segfault" in any of these runs. A run's code has a different number of mutants than the starting code, because the refactoring changes the functions.
 
-Still to measure (Search and Reports): sm05 (its first try stopped at once: its confirmed regression T-ILL-25-b fails on its code and mutmut only starts on a passing suite; it is measured again with that test left out, 4th argument of the script), Multi-Agent mm03 (records in #210; its tags are on GitHub) and the Iterative runs as they finish. sm01b is not used in the analysis (ADR 006 threat 5; left out by `stats.NOT_MAIN_RUNS`).
+Still to measure: Search and Reports on **im01** and **mm03**; Reservations on **sm02**, **im01** and **mm03**; sm05 (Search and Reports, for the Single range; its first try stopped at once because its confirmed regression T-ILL-25-b fails on its code, so it is measured with that test left out). sm01b is not used in the analysis (ADR 006 threat 5; left out by `stats.NOT_MAIN_RUNS`).
 
 ## Method
 
