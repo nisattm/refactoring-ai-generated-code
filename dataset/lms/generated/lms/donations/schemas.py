@@ -11,7 +11,7 @@ from lms.catalog.isbn import normalize_isbn
 from lms.catalog.schemas import check_barcode
 from lms.core.money import Money
 from lms.core.schemas import RequestModel
-from lms.donations.rules import MAX_ITEMS, MAX_TOTAL_QUANTITY
+from lms.donations.rules import MAX_ITEMS, MAX_TOTAL_QUANTITY, MIN_PUBLICATION_YEAR
 from lms.members.schemas import check_email, check_phone
 
 DonorKind = Literal["person", "organization"]
@@ -114,7 +114,7 @@ class ItemIn(RequestModel):
     title: Annotated[str, Field(min_length=1, max_length=300)]
     author_text: Annotated[str, Field(max_length=200)] = ""
     isbn: str | None = None
-    publication_year: Annotated[StrictInt, Field(ge=1450)]
+    publication_year: Annotated[StrictInt, Field(ge=MIN_PUBLICATION_YEAR)]
     condition: Condition
     quantity: Annotated[StrictInt, Field(ge=1, le=20)]
 

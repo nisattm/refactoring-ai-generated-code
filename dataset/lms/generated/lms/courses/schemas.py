@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StrictInt, ValidationInfo, field_validato
 from lms.core.errors import ValidationFailed
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime
-from lms.courses.models import Course, Enrollment, ReadingListItem, ReserveLoan
+from lms.courses.models import Course, Enrollment, ReadingListItem
 from lms.rooms.schemas import DateValue
 
 CourseStatus = Literal["draft", "active", "closed"]
@@ -325,7 +325,3 @@ class CourseReportOut(BaseModel):
     borrowers: int
     late_returns: int
     fees_charged: str
-
-
-def reserve_loan_dt(loan: ReserveLoan) -> tuple[str, str, str | None]:
-    return format_datetime(loan.lent_at), format_datetime(loan.due_at), _dt(loan.returned_at)

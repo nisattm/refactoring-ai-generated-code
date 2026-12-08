@@ -19,6 +19,7 @@ from pydantic import (
 from lms.core.schemas import RequestModel
 from lms.core.timeutil import format_datetime, parse_date
 from lms.rooms.models import Room, RoomBan, RoomBooking
+from lms.rooms.rules import minutes_of
 
 RoomKind = Literal["individual", "group"]
 BookingStatus = Literal["booked", "checked_in", "completed", "cancelled", "no_show"]
@@ -55,10 +56,6 @@ def format_time(value: datetime.time) -> str:
 HHMM = Annotated[datetime.time, BeforeValidator(parse_time)]
 DateValue = Annotated[datetime.date, BeforeValidator(parse_date_value)]
 Id = StrictInt
-
-
-def minutes_of(value: datetime.time) -> int:
-    return value.hour * 60 + value.minute
 
 
 def normalize_features(values: list[str]) -> list[str]:

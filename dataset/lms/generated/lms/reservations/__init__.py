@@ -1,1 +1,1 @@
-"""Module placeholder; implemented in a later step."""
+"""Module 6: reservations (models, schemas and business logic)."""
