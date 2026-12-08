@@ -9,8 +9,8 @@ Selection: start `v0-ai-baseline`, mode `modules`, valid runs only.
 | Approach | Runs | Without confirmed regression | Confirmed regressions (total) | Per run: median (min–max) | Of these in held-out | Successful runs |
 | --- | ---: | ---: | ---: | --- | ---: | ---: |
 | single | 4 | 3 of 4 | 1 | 0 (0–1) | 1 | 3 of 4 |
-| iterative | 0 | – | – | – | – | – |
-| multiagent | 0 | – | – | – | – | – |
+| iterative | 1 | 1 of 1 | 0 | 0 (0–0) | 0 | 1 of 1 |
+| multiagent | 1 | 1 of 1 | 0 | 0 (0–0) | 0 | 1 of 1 |
 
 ## Per run
 
@@ -20,6 +20,8 @@ Selection: start `v0-ai-baseline`, mode `modules`, valid runs only.
 | sm03 | single | success | 29 / 0 / 0 | 905 → 905 | 794 → 794 | 0 | 0 | 0 |
 | sm04 | single | success | 29 / 0 / 0 | 905 → 905 | 794 → 794 | 0 | 0 | 0 |
 | sm05 | single | failed | 29 / 0 / 0 | 905 → 905 | 794 → 793 | 1 | 0 | 0 |
+| im01 | iterative | success | 29 / 0 / 0 | 905 → 905 | 794 → 794 | 0 | 0 | 0 |
+| mm03 | multiagent | success | 29 / 0 / 0 | 905 → 905 | 794 → 794 | 0 | 0 | 0 |
 
 ## Regressions
 

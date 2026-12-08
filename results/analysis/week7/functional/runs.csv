@@ -3,3 +3,5 @@ sm02,single,1,success,true,29,0,0,905,905,794,794,1,0,0,0,0,0,0,0,results/experi
 sm03,single,2,success,true,29,0,0,905,905,794,794,1,0,0,0,0,0,0,0,results/experiments/single/sm03/final/compare/compare.json
 sm04,single,3,success,true,29,0,0,905,905,794,794,1,0,0,0,0,0,0,0,results/experiments/single/sm04/final/compare/compare.json
 sm05,single,4,failed,false,29,0,0,905,905,794,793,1,1,0,0,1,0,0,0,results/experiments/single/sm05/final/compare/compare.json
+im01,iterative,1,success,true,29,0,0,905,905,794,794,1,0,0,0,0,0,0,0,results/experiments/iterative/im01/final/compare/compare.json
+mm03,multiagent,1,success,true,29,0,0,905,905,794,794,1,0,0,0,0,0,0,0,results/experiments/multiagent/mm03/final/compare/compare.json
