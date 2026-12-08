@@ -5,7 +5,9 @@
         [--bootstrap 10000] [--out results/analysis/week7/stats]
 
 One run is one observation (unit of analysis, docs/metrics.md 5). Of several rows of one run ID the last one counts
-(``--rejudge-run`` adds a row). Only valid runs (``valid=true``) that started from ``--start-ref`` are used.
+(``--rejudge-run`` adds a row). Only valid runs (``valid=true``) that started from ``--start-ref`` are used. Runs in
+``NOT_MAIN_RUNS`` are valid but are not one of the five main runs of their approach; they are left out unless
+``--include`` names them.
 
 Per primary metric (the change from the start to the kept code, ``<metric>_best_delta``; in module mode the kept code
 is the final code, ADR 006 M-d) and per cost measure:
@@ -46,6 +48,8 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 APPROACHES = ("single", "iterative", "multiagent")
+# Valid runs in runs.csv that are not main runs (ADR 006, threat 5): left out unless --include names them.
+NOT_MAIN_RUNS = {"sm01b": "not a main run (prompts before M-e/M-f, ADR 006 threat 5)"}
 LABELS = {"single": "Single", "iterative": "Iterative", "multiagent": "Multi-Agent"}
 PRIMARY = ("mean_cc", "mean_cognitive", "mi_weighted", "duplication_pct", "smell_count")
 HIGHER_IS_BETTER = {"mi_weighted"}
@@ -361,6 +365,8 @@ def select(rows: list[dict], repo: Path, start_ref: str, mode: str, include: set
         reason = ""
         if rid in exclude:
             reason = "excluded by --exclude"
+        elif rid in NOT_MAIN_RUNS and rid not in include:
+            reason = NOT_MAIN_RUNS[rid]
         elif row.get("approach") not in APPROACHES:
             reason = f"unknown approach {row.get('approach')!r}"
         elif (row.get("valid") or "").strip().lower() != "true":
