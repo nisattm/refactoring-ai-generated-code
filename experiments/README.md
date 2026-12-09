@@ -159,6 +159,10 @@ frame of Claude Code (`reviewer_verdicts`).
 python experiments/dashboard.py            # opens http://localhost:8765
 ```
 
+**Pipeline Graph** (menu, or http://localhost:8765/graph): the whole process from the dataset to the report as an
+interactive graph: click a box to open it, filter by approach, or play the step-by-step walkthrough. The page is
+`experiments/pipeline-graph.html`, a single file with no outside libraries.
+
 A local, read-only page for the runs under `results/experiments/`, made to be read by someone who does not know the
 engine:
 

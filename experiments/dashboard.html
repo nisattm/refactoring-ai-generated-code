@@ -516,9 +516,12 @@ async function load(force) {
 // ---- layout ----------------------------------------------------------------------------------------------------
 const NAV = [["guide", "📘 Guide", "What everything means (opens beside the page)"], ["metrics", "📏 Metrics", "The five quality metrics, one by one"],
              ["analyzer", "🔍 Code Quality Analyzer", "What the analyzer measured in the starting code"],
-             ["runs", "🧪 Experiment Runs", "Every refactoring run of the three approaches"], ["compare", "📊 Refactoring Comparison", "The three approaches side by side"]];
+             ["runs", "🧪 Experiment Runs", "Every refactoring run of the three approaches"], ["compare", "📊 Refactoring Comparison", "The three approaches side by side"],
+             ["graph", "🗺️ Pipeline Graph", "The whole process as an interactive graph (opens in a new tab)"]];
 function renderNav() {
-  document.getElementById("nav-main").innerHTML = NAV.map(([id, label, tip]) => id === "guide"
+  document.getElementById("nav-main").innerHTML = NAV.map(([id, label, tip]) => id === "graph"
+    ? `<button class="nav" onclick="window.open('/graph', '_blank')" title="${esc(tip)}">${label}</button>`
+    : id === "guide"
     ? `<button class="nav ${state.guide ? "active" : ""}" data-drawer="1" id="guide-btn" title="${esc(tip)}">${label}</button>`
     : `<button class="nav ${state.view === id ? "active" : ""}" data-view="${id}" title="${esc(tip)}">${label}${id === "runs" ? ` <span class="n">${state.runs.length}</span>` : ""}</button>`).join("");
 }
