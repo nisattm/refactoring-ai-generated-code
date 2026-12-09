@@ -334,6 +334,41 @@ def test_notes_and_files_stay_inside_their_folder(tmp_path):
         assert dashboard.Dashboard.doc(bad) is None, bad
 
 
+def fake_summary(run_id, approach, *, code="full", mode="modules", status="finished", valid=True, outcome="success",
+                 smells=None, usd=10.0, group=""):
+    start = {m: 100.0 for m in dashboard.PRIMARY}
+    kept = None if smells is None else {**start, "smell_count": smells}
+    return {"run_id": run_id, "key": f"{approach}/{run_id}", "approach": approach, "group": group,
+            "code": {"id": code}, "mode": mode, "series": "main", "status": status, "valid": valid, "outcome": outcome,
+            "role": {"kind": "x", "label": "x", "reason": "because"}, "accepted": 1,
+            "deltas": {m: (None if kept is None else kept[m] - 100.0) for m in dashboard.PRIMARY},
+            "improvement_pct": dashboard.improvement_pct(start, kept), "kept_metrics": kept, "kept_source": "final",
+            "start_metrics": start, "usd": usd, "usd_lost": 0.0, "claude_s": 600, "duration_s": 3600, "wait_s": None,
+            "limit_cuts": 0, "repetition": None, "window": {"used": None}}
+
+
+def test_comparison_by_scope_keeps_the_old_numbers():
+    runs = [fake_summary("sm02", "single", smells=90), fake_summary("sm03", "single", smells=80),
+            fake_summary("sm05", "single", smells=95, outcome="failed"),
+            fake_summary("mm01", "multiagent", status="stopped", valid=None, outcome=None, usd=46.0),
+            fake_summary("mm03", "multiagent", smells=99, usd=33.0),
+            fake_summary("pilot-sm01b", "single", code="pilot", group="pilot", smells=110, outcome="no_improvement")]
+    selection = {"used": ["sm02", "sm03", "sm05", "mm03"], "analysis_runs": {"single": "sm02", "multiagent": "mm03"},
+                 "left_out": []}
+    view = dashboard.compare_view(runs, selection, "analysis")
+    assert view["n"] == 4 and {x[0] for x in view["left_out"]} == {"mm01", "pilot-sm01b"}
+    single, multi = view["compare"]["single"], view["compare"]["multiagent"]
+    old = dashboard.compare_approaches([r for r in runs if r["run_id"] in selection["used"]])
+    for approach in dashboard.APPROACHES:      # today's keys and values are still there, unchanged (M17)
+        assert {k: view["compare"][approach][k] for k in old[approach]} == old[approach]
+    assert single["analysis"]["run_id"] == "sm02" and single["analysis"]["improvement_pct"]["smell_count"] == 10.0
+    assert single["range"]["smell_count"] == {"min": 5.0, "max": 20.0, "n": 3}             # the failed sm05 is in the range
+    assert multi["effort"]["spent_full_code_usd"] == 79.0 and multi["effort"]["runs_full_code"] == 2   # stopped mm01 too
+    assert multi["effort"]["cost_per_success_usd"] == 79.0
+    assert dashboard.compare_view(runs, selection, "pilot_code")["n"] == 1
+    assert dashboard.compare_view(runs, selection, "real")["n"] == 5 and dashboard.compare_view(runs, selection, "?")["scope"] == "analysis"
+
+
 def write_record(root: Path, approach: str, run_id: str, **fields) -> None:
     folder = root / approach / run_id
     folder.mkdir(parents=True)

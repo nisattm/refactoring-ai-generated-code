@@ -224,10 +224,17 @@ svg.strip { display: block; width: 100%; max-width: 880px; height: auto; margin-
 svg.strip text, .chart svg text.mut, .chart svg text.bad { font: 12.5px "Segoe UI", system-ui, sans-serif; }
 svg.strip text.ml { fill: var(--ink); font-weight: 600; } svg.strip text.v { fill: var(--ink); font-weight: 600; }
 svg.strip text.mut, .chart svg text.mut { fill: var(--muted); font-size: 11.5px; }
+.chart svg text.v { font: 600 11.5px "Segoe UI", system-ui, sans-serif; fill: var(--ink); }
 .chart svg text.bad { fill: var(--bad); font-size: 14px; }
 .charts.wide { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 th .desc { display: block; font-weight: 400; }
 .timeline.tall { max-height: 640px; }
+.sq { display: inline-block; font: 11.5px var(--mono); padding: 2px 6px; margin: 2px 0; border-radius: 4px; border: 2px solid var(--line); cursor: help; }
+.sq.ok { background: var(--good-bg); border-color: var(--good); color: var(--good); }
+.sq.no { background: var(--panel); border-color: var(--warn); color: var(--warn); }
+.sq.out { background: var(--soft); color: var(--muted); text-decoration: line-through; }
+.sq.an { border-width: 3px; font-weight: 700; }
+details.panel > summary { font-size: 14px; color: var(--ink); }
 .md { font-size: 13.5px; max-width: 900px; } .md p { margin: 4px 0; } .md h3, .md h4, .md h5 { margin: 12px 0 4px; text-transform: none; letter-spacing: 0; color: var(--ink); font-size: 14px; }
 pre.file { max-height: 640px; }
 table.files td { padding: 3px 8px; }
@@ -493,7 +500,7 @@ const time = iso => iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit"
 const date = iso => iso ? new Date(iso).toLocaleString([], { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", timeZoneName: "short" }) : "";
 const mins = s => s ? dur(s) : "–";
 const q = (anchor, tip) => `<a class="q" data-guide="${anchor}" title="${esc(tip || "Explain")}">?</a>`;
-function save() { try { localStorage.setItem("dash2", JSON.stringify({ view: state.view, approach: state.approach, key: state.key, include: state.include, tf: state.tf, ts: state.ts, mv: state.mv, guide: state.guide, noexp: state.noexp, theme: state.theme, rtab: state.rtab, metric: state.metric, gv: state.gv, sc: state.sc })); } catch (e) {} }
+function save() { try { localStorage.setItem("dash2", JSON.stringify({ view: state.view, approach: state.approach, key: state.key, include: state.include, tf: state.tf, ts: state.ts, mv: state.mv, guide: state.guide, noexp: state.noexp, theme: state.theme, rtab: state.rtab, metric: state.metric, gv: state.gv, sc: state.sc, cscope: state.cscope })); } catch (e) {} }
 
 // ---- names that explain themselves -----------------------------------------------------------------------------
 function kindOf(run) {
@@ -578,6 +585,10 @@ async function load(force) {
       state.analyzer = a.ok ? await a.json() : null;
       if (state.analyzer) state.base = state.analyzer.selected;
     }
+    if (state.view === "compare") {
+      const r = await fetch(`/api/compare?scope=${encodeURIComponent(state.cscope || "analysis")}`);
+      state.cmp = r.ok ? await r.json() : null;
+    }
     if (state.key && state.view === "runs") {
       const r = await fetch(`/api/run?key=${encodeURIComponent(state.key)}`);
       state.detail = r.ok ? await r.json() : null;
@@ -591,7 +602,7 @@ async function load(force) {
     lastOk = new Date().toLocaleTimeString();
     const updated = document.getElementById("updated");
     updated.textContent = "Updated " + lastOk; updated.className = "";
-    const sig = JSON.stringify([state.view, state.approach, state.analyzer && state.analyzer.selected, state.key, state.runs, state.placeholders, state.detail, state.tests && state.tests.selected, state.tests && state.tests.counts]);
+    const sig = JSON.stringify([state.view, state.approach, state.analyzer && state.analyzer.selected, state.key, state.runs, state.placeholders, state.cmp, state.detail, state.tests && state.tests.selected, state.tests && state.tests.counts]);
     if (force || sig !== lastSig) { lastSig = sig; render(); }
   } catch (e) {
     const updated = document.getElementById("updated");
@@ -1770,26 +1781,161 @@ function renderMetricsPage() {
 }
 
 // ---- comparison ------------------------------------------------------------------------------------------------
+// ---- comparison: one scope chosen on the page (default: the analysis selection of ADR 006 / scripts/stats.py) ----
+const ACOLOR = { single: "#2f6db5", iterative: "#b36b00", multiagent: "#8a4fc0" };
 function renderCompare() {
-  const c = state.compare || {};
+  const v = state.cmp;
+  if (!v) return `<div class="pagehead"><h1>Refactoring Comparison</h1>${ask("compare")}</div><p class="muted">Loading…</p>`;
+  const c = v.compare, sel = v.selection || {};
+  const scopeBar = `<div class="toolbar"><label>Runs compared: <select id="cscope">${Object.entries(v.scopes).map(([k, l]) => `<option value="${k}" ${v.scope === k ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
+    <span class="scope" style="margin:0"><b>${v.n} of ${v.total} runs</b>. This page has its own choice; "Show" in the top bar does not change it.</span></div>
+    ${v.left_out.length ? `<details><summary>Runs not in this choice (${v.left_out.length}) and why</summary><ul>${v.left_out.map(([id, ap, why]) => `<li><span class="id">${esc(id)}</span> · ${esc(APPROACH[ap] ? APPROACH[ap].abbr : ap)} · ${esc(why)}</li>`).join("")}</ul></details>` : ""}
+    ${v.scope !== "analysis" && ["all", "real", "pilot"].includes(v.scope) ? `<p class="story warn">This choice mixes starting codes or modes; the numbers are kept for reference, the analysis uses "${esc(v.scopes.analysis)}".</p>` : ""}`;
+  return `<div class="pagehead"><h1>Refactoring Comparison</h1>${ask("compare")}<p>The three approaches side by side. By default the runs of the analysis (ADR 006, addendum of 8 December): one run per approach (${esc(Object.values(sel.analysis_runs || {}).join(", "))}), and Single's repeated runs as a measure of run-to-run spread. The comparison is descriptive. ${q("compare", "How to read the comparison")}</p></div>
+    ${scopeBar}${compareOutcomes(v)}${compareQuality(v)}${compareEffort(v)}${compareQualityCost(v)}${compareWhere(v)}${compareWeek7(v)}${compareOld(v)}`;
+}
+
+function compareOutcomes(v) {
+  const c = v.compare;
+  const square = r => { const tip = `${r.run_id}: ${r.status !== "finished" ? r.status : (OUTCOME[r.outcome] || [r.outcome])[0]}${r.analysis ? " (run of the analysis)" : ""}`;
+    return `<span class="sq ${!r.counted ? "out" : r.success ? "ok" : "no"}${r.analysis ? " an" : ""}" title="${esc(tip)}">${esc(r.run_id)}</span>`; };
+  const cols = VIEWS.map(id => { const a = c[id] || {}, rows = a.runs_list || [], counted = rows.filter(r => r.counted);
+    const succ = counted.filter(r => r.success).length, rng = a.analysis ? (counted.length > 1 ? ` · range of ${counted.length} runs` : "") : "";
+    return `<div class="tile"><b style="color:${ACOLOR[id]}">${esc(APPROACH[id].name)}</b><div style="margin:6px 0">${rows.map(square).join(" ") || `<span class="muted">no run</span>`}</div>
+      <p>${rows.length} run${rows.length === 1 ? "" : "s"} · ${counted.length} counted · ${succ} successful${counted.length ? ` (${Math.round(100 * succ / counted.length)} %)` : ""}${a.analysis ? ` · run of the analysis <b>${esc(a.analysis.run_id)}</b>` : ""}${rng}</p></div>`; }).join("");
+  return `<div class="panel"><h2>Runs and outcomes</h2><p class="lead">One box per run: filled = successful, outlined = counted but not successful, grey = not counted (stopped, invalid). The run of the analysis has a thick border.</p><div class="tiles">${cols}</div></div>`;
+}
+
+// one dot plot per metric: the runs of each approach in % improvement, the run of the analysis large and labelled,
+// the min–max of the counted runs as a whisker, the "same" band shaded; each metric has its own labelled scale
+function compareQuality(v) {
+  const c = v.compare, single = (c.single || {}).range || {};
+  const plots = METRICS.map(([m, label, digits]) => {
+    const pts = VIEWS.flatMap(id => ((c[id] || {}).runs_list || []).filter(r => r.improvement_pct && r.improvement_pct[m] !== null && r.improvement_pct[m] !== undefined).map(r => ({ ...r, id, p: r.improvement_pct[m] })));
+    const starts = pts.map(r => (r.start_metrics || {})[m]).filter(x => typeof x === "number");
+    const band = starts.length ? bandPct(m, starts[0]) : 0;
+    if (!pts.length) return `<div class="chart"><div class="ct">${esc(label)}</div><p class="muted">no data</p></div>`;
+    const vals = [0, band, -band, ...pts.map(r => r.p)];
+    const step = niceStep(Math.max(...vals) - Math.min(...vals) || 1, 4);
+    const lo = Math.floor((Math.min(...vals) - step * 0.2) / step) * step, hi = Math.ceil((Math.max(...vals) + step * 0.2) / step) * step;
+    const W = 330, H = 190, L = 44, R = 320, T = 12, B = 160, y = p => T + (hi - p) / (hi - lo) * (B - T);
+    const x = i => L + (i + 0.5) / 3 * (R - L);
+    const ticks = []; for (let t = lo; t <= hi + 1e-9; t += step) ticks.push(t);
+    const grid = ticks.map(t => `<line x1="${L}" x2="${R}" y1="${y(t)}" y2="${y(t)}" stroke="${Math.abs(t) < 1e-9 ? "var(--muted)" : "var(--line)"}"/><text x="${L - 4}" y="${y(t) + 4}" text-anchor="end" class="mut">${Math.abs(t) < 1e-9 ? "0" : sgn(t, step < 1 ? 1 : 0) + " %"}</text>`).join("");
+    const cols = VIEWS.map((id, i) => {
+      const mine = pts.filter(r => r.id === id), counted = mine.filter(r => r.counted), rg = ((c[id] || {}).range || {})[m] || {};
+      const whisker = rg.n > 1 ? `<line x1="${x(i)}" x2="${x(i)}" y1="${y(rg.max)}" y2="${y(rg.min)}" stroke="${ACOLOR[id]}" stroke-width="2" opacity=".5"/>` : "";
+      const dots = mine.map((r, k) => { const xx = x(i) + (r.analysis ? 0 : (k % 2 ? 8 : -8));
+        const tip = `${r.run_id}: ${fmt((r.start_metrics || {})[m], digits)} → ${fmt((r.kept_metrics || {})[m], digits)}, ${pctText(r.p)}${r.counted ? "" : " (not counted)"}${r.success ? "" : r.counted ? " (not successful)" : ""}`;
+        if (!r.counted) return `<text x="${xx}" y="${y(r.p) + 4}" text-anchor="middle" class="mut">×<title>${esc(tip)}</title></text>`;
+        return `<circle cx="${xx}" cy="${y(r.p)}" r="${r.analysis ? 6 : 3.5}" fill="${r.success ? ACOLOR[id] : "var(--panel)"}" stroke="${ACOLOR[id]}" stroke-width="2"><title>${esc(tip)}</title></circle>
+          ${r.analysis ? `<text x="${i === 2 ? xx - 9 : xx + 9}" y="${y(r.p) + 4}" text-anchor="${i === 2 ? "end" : "start"}" class="v">${esc(r.run_id)} ${sgn(r.p, 1)} %</text>` : ""}`; }).join("");
+      return `${whisker}${dots}<text x="${x(i)}" y="${B + 16}" text-anchor="middle" class="mut">${esc(APPROACH[id].abbr)} (n=${counted.length})</text>`;
+    }).join("");
+    // mechanical comparison with Single's range, no verdict about the approaches (ADR 006: descriptive)
+    const sr = single[m] || {}, lines = ["iterative", "multiagent"].map(id => { const an = (c[id] || {}).analysis;
+      if (!an || sr.n < 2 || an.improvement_pct[m] === null) return "";
+      const p = an.improvement_pct[m], where = p > sr.max ? "above" : p < sr.min ? "below" : "inside";
+      return `${esc(an.run_id)}: ${sgn(p, 1)} % — ${where} Single's range (${sgn(sr.min, 1)} … ${sgn(sr.max, 1)} %, n=${sr.n})`; }).filter(Boolean);
+    return `<div class="chart"><div class="ct">${esc(label)}</div><div class="cs">% improvement against the start · up is better · own scale</div>
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)} per approach"><rect x="${L}" y="${y(band)}" width="${R - L}" height="${Math.max(y(-band) - y(band), 1)}" class="band"><title>A change smaller than ${THRESHOLD[m]} counts as the same.</title></rect>${grid}${cols}</svg>
+      ${lines.length ? `<p class="note">${lines.join("<br>")}</p>` : ""}</div>`;
+  }).join("");
+  const table = `<table><tr><th>Metric</th>${VIEWS.map(id => `<th class="num">${esc(APPROACH[id].abbr)}: run of the analysis</th><th class="num">range (n)</th>`).join("")}</tr>
+    ${METRICS.map(([m, label, digits]) => `<tr><td>${esc(label)}</td>${VIEWS.map(id => { const a = c[id] || {}, an = a.analysis, rg = (a.range || {})[m] || {};
+      return `<td class="num">${an ? `${sgn(an.improvement_pct[m], 1)} %<span class="desc">${fmt((an.start_metrics || {})[m], digits)} → ${fmt((an.kept_metrics || {})[m], digits)} (${sgn((an.kept_metrics || {})[m] - (an.start_metrics || {})[m], digits)})</span>` : "–"}</td>
+        <td class="num">${rg.n ? `${sgn(rg.min, 1)} … ${sgn(rg.max, 1)} % (${rg.n})` : "–"}</td>`; }).join("")}</tr>`).join("")}</table>`;
+  return `<div class="panel"><h2>Quality</h2>
+    <p class="lead">Each dot is a run, in percent improvement of its kept code against the start (scripts/stats.py's formula: positive is better for every metric). Large labelled dot: the run of the analysis; whisker: lowest to highest counted run; outlined: not successful; ×: not counted.</p>
+    <div class="clegend">${VIEWS.map(id => `<span><b style="color:${ACOLOR[id]}">●</b> ${esc(APPROACH[id].name)}</span>`).join("")}<span><i class="band"></i> counts as the same</span></div>
+    <div class="charts wide">${plots}</div>${table}</div>`;
+}
+
+function compareEffort(v) {
+  const c = v.compare, cl = v.cost_log || {};
+  const row = (label, fn, tip) => `<tr><td title="${esc(tip || "")}">${label}${tip ? `<span class="desc">${esc(tip)}</span>` : ""}</td>${VIEWS.map(id => `<td class="num">${fn(c[id] || {}, id)}</td>`).join("")}</tr>`;
+  const an = (a, f) => a.analysis ? f(a.analysis) : "–";
+  const single = ((c.single || {}).runs_list || []).filter(r => r.counted);
+  const rng = key => { if (single.length < 2) return "";
+    const vals = single.map(r => r[key] || 0), lo = Math.min(...vals), hi = Math.max(...vals);
+    return ` <span class="muted">(Single range ${key === "usd" ? `$${fmt(lo)}–$${fmt(hi)}` : `${mins(lo)} – ${mins(hi)}`})</span>`; };
+  return `<div class="panel"><h2>Effort ${q("cost", "Time, cost and usage limits")}</h2><p class="lead">Cost is at API list price, a size measure, not a bill.</p><table>
+    <tr><th></th>${VIEWS.map(id => `<th class="num">${esc(APPROACH[id].name)}</th>`).join("")}</tr>
+    ${row("Run of the analysis: cost", (a, id) => an(a, r => "$" + fmt(r.usd)) + (id === "single" ? rng("usd") : ""), FIELD.cost)}
+    ${row("Run of the analysis: Claude time", (a, id) => an(a, r => mins(r.claude_s)) + (id === "single" ? rng("claude_s") : ""), FIELD.time)}
+    ${row("Run of the analysis: duration · waiting", a => an(a, r => `${dur(r.duration_s)} · ${r.wait_s ? dur(r.wait_s) : "–"}`), "Wall-clock time from start to end, and the part spent waiting for the usage window.")}
+    ${row("Spent on the full code, all runs", a => `$${fmt((a.effort || {}).spent_full_code_usd)}<span class="desc">${(a.effort || {}).runs_full_code || 0} runs incl. invalid and stopped</span>`, "Every run of the approach on the full code, also the ones that did not count (mm01, sm01, m01 …).")}
+    ${row("… per successful run", a => (a.effort || {}).cost_per_success_usd ? "$" + fmt(a.effort.cost_per_success_usd) : "–", "Spent on the full code divided by its successful runs.")}
+    ${row("… lost to discarded calls · usage-limit cuts", a => `$${fmt((a.effort || {}).lost_full_code_usd)} · ${(a.effort || {}).limit_cuts_full_code || 0}`, "Calls cut by the usage limit or dropped after a crash, which ran again.")}
+  </table>
+  <details><summary>The runs counted in "spent on the full code"</summary>${VIEWS.map(id => `<p><b>${esc(APPROACH[id].abbr)}</b>: ${((c[id] || {}).effort || {}).runs ? c[id].effort.runs.map(r => `${esc(r.run_id)} $${fmt(r.usd)} (${esc(r.status === "finished" ? r.outcome : r.status)})`).join(", ") : "–"}</p>`).join("")}
+    <p class="note">mm02 has no records (no folder, no cost-log row), so its Analyzer call is not in these sums; ADR 006 gives 99.93 USD for the four Multi-Agent module runs.</p></details>
+  <h3>Whole project (metrics/cost-log.csv)</h3><p>${Object.entries(cl.stages || {}).map(([k, s]) => `${esc(k)} $${fmt(s.usd)} (${s.rows} calls)`).join(" · ")} · <b>total $${fmt(cl.total)}</b></p></div>`;
+}
+
+function compareQualityCost(v) {
+  const c = v.compare;
+  const pts = VIEWS.flatMap(id => ((c[id] || {}).runs_list || []).filter(r => r.counted).map(r => ({ ...r, id })));
+  if (!pts.length) return "";
+  const plots = METRICS.map(([m, label]) => {
+    const ps = pts.filter(r => r.improvement_pct[m] !== null && r.improvement_pct[m] !== undefined);
+    if (!ps.length) return "";
+    const xs = ps.map(r => r.usd || 0), ys = ps.map(r => r.improvement_pct[m]);
+    const x0 = 0, x1 = Math.max(...xs) * 1.1 || 1, ystep = niceStep(Math.max(...ys, 0) - Math.min(...ys, 0) || 1, 3);
+    const y0 = Math.floor(Math.min(...ys, 0) / ystep) * ystep, y1 = Math.ceil(Math.max(...ys, 0) / ystep) * ystep;
+    const W = 300, H = 170, L = 40, R = 290, T = 10, B = 140;
+    const X = u => L + (u - x0) / (x1 - x0) * (R - L), Y = p => T + (y1 - p) / ((y1 - y0) || 1) * (B - T);
+    return `<div class="chart"><div class="ct">${esc(label)}</div><div class="cs">x: cost of the run ($) · y: % improvement</div><svg viewBox="0 0 ${W} ${H}">
+      <line x1="${L}" x2="${R}" y1="${Y(0)}" y2="${Y(0)}" stroke="var(--muted)"/><line x1="${L}" x2="${L}" y1="${T}" y2="${B}" stroke="var(--line)"/>
+      <text x="${L - 4}" y="${Y(y1) + 4}" text-anchor="end" class="mut">${sgn(y1, 0)} %</text><text x="${L - 4}" y="${Y(y0) + 4}" text-anchor="end" class="mut">${sgn(y0, 0)} %</text>
+      <text x="${R}" y="${B + 14}" text-anchor="end" class="mut">$${fmt(x1, 0)}</text><text x="${L}" y="${B + 14}" class="mut">$0</text>
+      ${ps.map(r => `<circle cx="${X(r.usd || 0)}" cy="${Y(r.improvement_pct[m])}" r="${r.analysis ? 5.5 : 3.5}" fill="${r.success ? ACOLOR[r.id] : "var(--panel)"}" stroke="${ACOLOR[r.id]}" stroke-width="2"><title>${esc(r.run_id)}: $${fmt(r.usd)}, ${pctText(r.improvement_pct[m])}</title></circle>`).join("")}</svg></div>`;
+  }).join("");
+  return `<div class="panel"><h2>Quality against cost</h2><p class="lead">Each counted run: its cost and its improvement (the same numbers as results/analysis/week7/stats/quality_cost.csv for the runs of the analysis).</p><div class="charts wide">${plots}</div></div>`;
+}
+
+function compareWhere(v) {
+  const w = v.week7 || {};
+  const tbl = (rows, cols) => rows.length ? `<table><tr>${cols.map(([k, l]) => `<th>${esc(l)}</th>`).join("")}</tr>${rows.map(r => `<tr>${cols.map(([k]) => `<td class="${/change|median|^p|w_plus|friedman/.test(k) ? "num" : ""}">${esc(/^-?\d+\.\d{5,}/.test(r[k] || "") ? (Math.abs(Number(r[k])) < 0.001 && Number(r[k]) !== 0 ? Number(r[k]).toExponential(1) : fmt(Number(r[k]), 3)) : r[k])}</td>`).join("")}</tr>`).join("")}</table>` : `<p class="muted">Not in the committed analysis.</p>`;
+  return `<div class="panel"><h2>Where it changed</h2><p class="lead">From the committed Week 7 analysis (scripts/stats.py). The module-level tests are exploratory: the 29 modules of one system are not independent (ADR 006).</p>
+    <h3>Change per complexity level of the modules</h3>${tbl(w.levels || [], [["run_id", "Run"], ["approach", "Approach"], ["level", "Level"], ["mean_cc_change", "Cyclomatic"], ["mean_cognitive_change", "Cognitive"], ["mi_weighted_change", "MI"], ["duplication_pct_change", "Duplication"]])}
+    <h3>The three runs compared module by module (Friedman)</h3>${tbl(w.module_comparison || [], [["metric", "Metric"], ["runs", "Runs"], ["modules", "Modules"], ["median_change_1", "Median 1"], ["median_change_2", "Median 2"], ["median_change_3", "Median 3"], ["friedman_q", "Q"], ["p", "p"], ["p_method", "Method"]])}
+    <details><summary>Pairs of approaches (Wilcoxon, Holm)</summary>${tbl(w.module_pairs || [], [["metric", "Metric"], ["a", "A"], ["b", "B"], ["modules", "Modules"], ["differ", "Differ"], ["a_better", "A better"], ["b_better", "B better"], ["p", "p"], ["p_holm", "p (Holm)"]])}</details>
+    <details><summary>Each run against its start, over its modules (Wilcoxon)</summary>${tbl(w.wilcoxon_modules || [], [["run_id", "Run"], ["approach", "Approach"], ["metric", "Metric"], ["modules", "Modules"], ["changed", "Changed"], ["w_plus", "W+"], ["p", "p"], ["p_method", "Method"]])}</details></div>`;
+}
+
+function compareWeek7(v) {
+  const w = v.week7 || {};
+  return `<div class="panel"><h2>Committed Week 7 analysis</h2>
+    ${w.mismatch ? `<p class="story warn">The committed analysis was made from other runs of the analysis (${esc(JSON.stringify(w.analysis_runs))}) than the live records give (${esc(JSON.stringify(v.selection.analysis_runs))}); regenerate it with scripts/stats.py.</p>` : `<p class="note">Made from the same runs of the analysis as this page (${esc(Object.values(w.analysis_runs || {}).join(", "))}).</p>`}
+    <p>${w.report ? docLink(w.report, "Statistics report (stats/report.md)") : ""}${(w.other_reports || []).map(p => " · " + docLink(p, p.replace("results/analysis/week7/", ""))).join("")}</p>
+    ${(w.charts || []).length ? `<details><summary>Its ${w.charts.length} charts</summary><div class="charts wide">${w.charts.map(p => `<div class="chart"><div class="ct">${esc(p.split("/").pop())}</div><img src="/api/doc?path=${encodeURIComponent(p)}&raw=1" alt="${esc(p)}" style="width:100%;background:#fff"></div>`).join("")}</div></details>` : ""}</div>`;
+}
+
+// Today's comparison, unchanged, over the chosen runs: kept so nothing anyone read before disappears (M16, M17)
+function compareOld(v) {
+  const c = v.compare;
+  return `<details class="panel"><summary><b>Old view</b> — the comparison as the dashboard showed it before December 2026, over the runs chosen above</summary>
+    <p class="note">It mixes starting codes and modes when the choice does; its "5-hour window used" is not a share of one window for runs with usage-limit cuts; its charts zoom each axis. "Kept result (D15)" counts a run that kept no round as no change.</p>
+    ${renderCompareOld(c)}</details>`;
+}
+function renderCompareOld(c) {
   const row = (label, fn, tip) => `<tr><td${tip ? ` title="${esc(tip)}"` : ""}>${label}${tip ? `<span class="desc">${esc(tip)}</span>` : ""}</td>${VIEWS.map(id => `<td class="num">${fn(c[id] || {})}</td>`).join("")}</tr>`;
   const rate = a => a.valid ? `${a.success} / ${a.valid} (${Math.round(100 * a.success / a.valid)}%)` : "–";
-  const scope = { all: "all runs, including trial runs", real: "study runs only", pilot: "trial runs only" }[state.include];
-  return `<div class="pagehead"><h1>Refactoring Comparison</h1>${ask("compare")}<p>The three approaches side by side, over the finished runs (${scope}; change it with "Show" in the top bar). Only valid runs enter the means. ${q("compare", "How to read the comparison")}</p></div>${scopeLine()}
-  <div class="panel"><table>
+  return `<div><table>
     <tr><th></th>${VIEWS.map(id => `<th class="num">${APPROACH[id].name}</th>`).join("")}</tr>
     ${row("Finished runs (valid)", a => a.runs ? `${a.runs} (${a.valid})` : "0", "Runs that ended; in brackets those that count.")}
     ${row("Successful runs", rate, OUTCOME.success[1])}
     ${["failed", "no_improvement", "no_change", "invalid", "discarded_limit"].map(o => row(OUTCOME[o][0], a => (a.outcomes || {})[o] || 0, OUTCOME[o][1])).join("")}
     <tr><th colspan="4">Mean change of the kept result vs the starting code (valid runs)</th></tr>
-    ${METRICS.map(([m, label, digits, desc, , short]) => row(label, a => delta(m, (a.deltas || {})[m], digits), short)).join("")}
+    ${METRICS.map(([m, label, digits, desc, , short]) => row(label, a => `${delta(m, (a.deltas || {})[m], digits)}${a.deltas_kept && a.deltas_kept[m] !== (a.deltas || {})[m] ? `<span class="desc">kept result (D15): ${a.deltas_kept[m] === null ? "–" : sgn(a.deltas_kept[m], digits)}</span>` : ""}`, short)).join("")}
     <tr><th colspan="4">Effort per valid run</th></tr>
     ${row("Cost (list price)", a => a.usd !== null && a.usd !== undefined ? "$" + fmt(a.usd) : "–", FIELD.cost)}
     ${row("Claude time", a => a.claude_min !== null && a.claude_min !== undefined ? fmt(a.claude_min, 0) + " min" : "–", FIELD.time)}
     ${row("5-hour window used", a => a.window_used !== null && a.window_used !== undefined ? fmt(a.window_used, 0) + " %" : "–", FIELD.window)}
   </table>
   <p class="note">Trial runs (pilot code, scale trials) test the engine and are not comparable with the study runs; choose "Study runs only" for the study results.</p></div>
-  <div class="panel"><h2>Charts</h2><p class="lead">Mean change per approach (valid runs); each chart has its own scale.</p>
+  <div><h3>Charts</h3><p class="lead">Mean change per approach (valid runs); each chart has its own scale.</p>
     <div class="charts">${METRICS.map(([m, label, digits]) => changeChart(m, label, digits, VIEWS.map(id => ({
       label: APPROACH[id].name, short: APPROACH[id].abbr,
       v: ((c[id] || {}).deltas || {})[m] ?? null })))).join("")}
@@ -1969,6 +2115,7 @@ document.addEventListener("input", e => {
 document.addEventListener("change", e => {
   if (e.target.id === "ts") { state.ts = e.target.value; save(); renderTestsBody(); }
   if (e.target.id === "mm") { state.mm = e.target.value; render(); }
+  if (e.target.id === "cscope") { state.cscope = e.target.value; state.cmp = null; save(); render(); load(true); }
   if (e.target.id === "tmod") { state.tmod = e.target.value; state.tall = false; renderTestsBody(); }
   if (e.target.id === "base") { state.base = e.target.value; state.smell = null; load(true); }
   if (e.target.id === "tm") { state.tm = e.target.value; state.testsKey = null; state.open.clear(); load(true); }

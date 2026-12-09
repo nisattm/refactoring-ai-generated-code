@@ -974,6 +974,102 @@ def compare_approaches(summaries: list[dict]) -> dict:
     return table
 
 
+# --- comparison by scope (added keys only: compare_approaches above stays as it is) -------------------------------
+
+SCOPES = {"analysis": "Analysis selection (ADR 006, same rule as scripts/stats.py)", "full": "All runs on the full code",
+          "pilot_code": "Runs on the pilot code", "all": "All runs", "real": "Study runs only",
+          "pilot": "Trial runs only"}
+STATS_DIR = REPO / "results" / "analysis" / "week7" / "stats"
+
+
+def in_scope(scope: str, s: dict, used: set[str]) -> bool:
+    return {"analysis": lambda: s["run_id"] in used, "full": lambda: s["code"]["id"] == "full",
+            "pilot_code": lambda: s["code"]["id"] == "pilot", "all": lambda: True, "real": lambda: not s["group"],
+            "pilot": lambda: bool(s["group"])}[scope]()
+
+
+def run_entry(s: dict, analysis_id: str | None) -> dict:
+    return {"run_id": s["run_id"], "key": s["key"], "role": s["role"], "status": s["status"], "outcome": s["outcome"],
+            "valid": s["valid"], "counted": s["status"] == "finished" and bool(s["valid"]),
+            "success": s["outcome"] == "success", "analysis": s["run_id"] == analysis_id, "mode": s["mode"],
+            "series": s["series"], "improvement_pct": s["improvement_pct"], "deltas": s["deltas"],
+            "kept_metrics": s["kept_metrics"], "kept_source": s["kept_source"], "start_metrics": s["start_metrics"],
+            "usd": s["usd"], "usd_lost": s["usd_lost"], "claude_s": s["claude_s"], "duration_s": s["duration_s"],
+            "wait_s": s["wait_s"], "limit_cuts": s["limit_cuts"], "repetition": s["repetition"]}
+
+
+def cost_log_totals() -> dict:
+    """metrics/cost-log.csv by stage (generation, checks, pilots, the three approaches) and in total."""
+    stages: dict[str, dict] = {}
+    for row in read_csv_rows(REPO / "metrics" / "cost-log.csv"):
+        entry = stages.setdefault(row.get("stage") or "?", {"usd": 0.0, "rows": 0})
+        try:
+            entry["usd"] += float(row.get("usd") or 0)
+        except ValueError:
+            pass
+        entry["rows"] += 1
+    return {"stages": {k: {"usd": round(v["usd"], 4), "rows": v["rows"]} for k, v in stages.items()},
+            "total": round(sum(v["usd"] for v in stages.values()), 4), "source": "metrics/cost-log.csv"}
+
+
+def week7_files(analysis_runs: dict) -> dict:
+    """The committed Week 7 analysis (scripts/stats.py output): its tables, report, charts, and whether it was made
+    from the same runs of the analysis as the live selection."""
+    label = {"Single": "single", "Iterative": "iterative", "Multi-Agent": "multiagent"}
+    committed = {label.get(r["approach"], r["approach"]): r["analysis_run"]
+                 for r in read_csv_rows(STATS_DIR / "descriptive.csv") if r.get("analysis_run")}
+    rel = lambda p: p.relative_to(REPO).as_posix()  # noqa: E731
+    return {"report": rel(STATS_DIR / "report.md") if (STATS_DIR / "report.md").is_file() else None,
+            "charts": [rel(p) for p in sorted((STATS_DIR / "charts").glob("*.svg"))],
+            "other_reports": [rel(p) for p in (STATS_DIR.parent / "functional" / "report.md",
+                                               STATS_DIR.parent / "stats-pilot" / "report.md") if p.is_file()],
+            "analysis_runs": committed, "mismatch": bool(committed) and committed != analysis_runs,
+            "levels": read_csv_rows(STATS_DIR / "levels.csv"),
+            "module_comparison": read_csv_rows(STATS_DIR / "module_comparison.csv"),
+            "module_pairs": read_csv_rows(STATS_DIR / "module_comparison_pairs.csv"),
+            "wilcoxon_modules": read_csv_rows(STATS_DIR / "wilcoxon_modules.csv"),
+            "quality_cost": read_csv_rows(STATS_DIR / "quality_cost.csv")}
+
+
+def compare_view(summaries: list[dict], selection: dict, scope: str) -> dict:
+    scope = scope if scope in SCOPES else "analysis"
+    used = set(selection["used"])
+    chosen = [s for s in summaries if in_scope(scope, s, used)]
+    table = compare_approaches(chosen)               # today's numbers for the "Old view", unchanged
+    for approach in APPROACHES:
+        aid = selection["analysis_runs"].get(approach)
+        rows = [run_entry(s, aid) for s in sorted(chosen, key=lambda s: s["run_id"]) if s["approach"] == approach]
+        counted = [r for r in rows if r["counted"]]
+        rng = {}
+        for m in PRIMARY:
+            vals = [r["improvement_pct"][m] for r in counted if r["improvement_pct"].get(m) is not None]
+            rng[m] = {"min": min(vals), "max": max(vals), "n": len(vals)} if vals else {"min": None, "max": None, "n": 0}
+        kept = [r for r in counted if r["kept_metrics"]]
+        mean = lambda v: round(sum(v) / len(v), 4) if v else None  # noqa: E731
+        # D15: the change of the kept result (a run that kept no round changed nothing), next to today's mean
+        deltas_kept = {m: mean([r["kept_metrics"][m] - r["start_metrics"][m] for r in kept
+                                if r["kept_metrics"].get(m) is not None and r["start_metrics"].get(m) is not None])
+                       for m in PRIMARY}
+        full = [s for s in summaries if s["approach"] == approach and s["code"]["id"] == "full"]
+        spent = round(sum(s["usd"] or 0 for s in full), 4)
+        successes = sum(1 for s in full if s["outcome"] == "success")
+        table[approach].update({
+            "runs_list": rows, "range": rng, "analysis": next((r for r in rows if r["analysis"]), None),
+            "deltas_kept": deltas_kept,
+            "effort": {"spent_full_code_usd": spent, "runs_full_code": len(full), "successful_full_code": successes,
+                       "cost_per_success_usd": round(spent / successes, 4) if successes else None,
+                       "limit_cuts_full_code": sum(s["limit_cuts"] for s in full),
+                       "lost_full_code_usd": round(sum(s["usd_lost"] or 0 for s in full), 4),
+                       "runs": [{"run_id": s["run_id"], "usd": s["usd"], "status": s["status"], "outcome": s["outcome"],
+                                 "valid": s["valid"]} for s in sorted(full, key=lambda s: s["run_id"])]},
+        })
+    return {"scope": scope, "label": SCOPES[scope], "scopes": SCOPES, "n": len(chosen), "total": len(summaries),
+            "left_out": [[s["run_id"], s["approach"], s["role"]["reason"] or s["role"]["label"]]
+                         for s in summaries if not in_scope(scope, s, used)],
+            "compare": table, "selection": selection, "cost_log": cost_log_totals(),
+            "week7": week7_files(selection["analysis_runs"])}
+
+
 def lock_info(lock: Path) -> dict | None:
     try:
         text = lock.read_text(encoding="utf-8")
@@ -1223,6 +1319,15 @@ class Dashboard:
         folder = find_runs(self.root).get(key)
         return tests_view(folder, measurement, self.cases_dir) if folder else None
 
+    def compare(self, scope: str) -> dict:
+        """The comparison of the approaches over one scope of runs (default: the analysis selection)."""
+        found = find_runs(self.root)
+        lock = lock_info(self.lock)
+        roles, selection, _, links = self.context(found)
+        summaries = [self.place(mark_stopped(s, lock, folder), roles, links)
+                     for key, folder in found.items() if (s := summary(key, folder))]
+        return compare_view(summaries, selection, scope)
+
     def notes(self, key: str) -> dict | None:
         """The run's hand-written notes, the Week 7 reports that name it, and every file of its folder."""
         folder = find_runs(self.root).get(key)
@@ -1286,6 +1391,9 @@ def handler_for(board: Dashboard):
                     self.send(404, b'{"error": "unknown run"}', "application/json")
                 else:
                     self.send(200, json.dumps(data).encode("utf-8"), "application/json")
+            elif url.path == "/api/compare":
+                data = board.compare((query.get("scope") or ["analysis"])[0])
+                self.send(200, json.dumps(data).encode("utf-8"), "application/json")
             elif url.path in ("/api/notes", "/api/file", "/api/doc"):
                 key, path = (query.get("key") or [""])[0], (query.get("path") or [""])[0]
                 raw = (query.get("raw") or [""])[0] == "1"
@@ -1297,8 +1405,12 @@ def handler_for(board: Dashboard):
                     # the whole file, to read or save; never rendered by the page
                     name = PurePosixPath(data["path"]).name.replace('"', "")
                     body = data["text"].encode("utf-8")
+                    svg = name.lower().endswith(".svg") and url.path == "/api/doc"
                     self.send_response(200)
-                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    # a committed chart is shown as an image; it may not run scripts or load anything
+                    self.send_header("Content-Type", "image/svg+xml" if svg else "text/plain; charset=utf-8")
+                    if svg:
+                        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
                     self.send_header("Content-Disposition", f'inline; filename="{name}"')
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
