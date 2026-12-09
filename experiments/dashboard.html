@@ -667,26 +667,44 @@ function renderItem(run, depth = 0) {
 }
 
 // ---- one run ---------------------------------------------------------------------------------------------------
+// "Module 18 · Interlibrary loans (complex)": one way to write a module everywhere
+function moduleLabel(d, no, withLevel = true) {
+  const m = ((d && d.modules) || []).find(x => x.no === no) || {};
+  return `Module ${no}${m.name ? " · " + m.name : ""}${withLevel && m.level ? ` (${m.level})` : ""}`;
+}
+// What happened to the run besides Claude's work: usage-limit cuts, crashes, restarts (mode-independent)
+function eventsSentence(d) {
+  const h = d.history || {}, cuts = h.limit_cuts || [], crashes = h.resumed_after_crash || [], net = h.network_retries || [];
+  const parts = [];
+  if (cuts.length) parts.push(`The usage limit cut the run ${cuts.length === 1 ? "once" : cuts.length + " times"} (${cuts.map(c => c.module !== undefined && c.module !== null ? "module " + c.module : "whole run").join(", ")})${d.mode === "modules" ? "; each time the module started again from its clean state after the wait" : ""}${d.wait_s ? ` (${dur(d.wait_s)} of waiting)` : ""}.`);
+  if (crashes.length) parts.push(`The engine stopped ${crashes.length === 1 ? "once" : crashes.length + " times"} and the run was resumed (${crashes.map(c => `module ${c.module}, attempt ${c.attempt}`).join("; ")}); the cut-off attempt ran again.`);
+  if (net.length) parts.push(`The API server could not be reached ${net.length} time(s); the attempt started again.`);
+  return parts.length ? " " + parts.join(" ") : "";
+}
 function story(d) {
   const out = d.outcome, rep = repeatOf(d);
   const repeated = state.runs.find(r => r.approach === d.approach && r.run_id !== d.run_id && repeatOf(r) && repeatOf(r).run_id === d.run_id);
   const again = ((d.relations || {}).redone_as || []).length ? d.relations.redone_as : (repeated ? [repeated.run_id] : []);
   const tail = again.length ? ` It was started again as ${again.map(esc).join(", ")}.` : "";
   const head = rep ? `This run repeats ${esc(rep.run_id)}, which did not count. ` : "";
-  if (d.status === "running") return [`${head}The run is in progress: ${esc(d.current)}`, ""];
-  if (d.status === "stopped") return [`${head}The run stopped before it finished: ${esc(d.stop_reason || "")}. It has no result and does not count.${tail}`, "warn"];
-  if (d.status === "limit_cut" || out === "discarded_limit") return [`${head}The Claude account reached its usage limit before Claude finished, so the run does not count.${tail}`, "warn"];
-  if (out === "invalid") return [`${head}This run does not count because of a technical problem, not because of Claude's code: ${esc((d.reasons || [])[0] || "")}.${tail}`, "bad"];
+  const extra = esc(eventsSentence(d)), modular = d.mode === "modules";
+  const how = modular && d.module_results ? `Claude refactored the code module by module (${esc(moduleLine(d))}). ` : "";
+  if (d.status === "running") return [`${head}The run is in progress: ${esc(d.current)}${extra}`, ""];
+  if (d.status === "stopped") return [`${head}The run stopped before it finished: ${esc(d.stop_reason || "")}. ${how}It has no result and does not count.${extra}${tail}`, "warn"];
+  if (d.status === "limit_cut" || out === "discarded_limit") return [`${head}The Claude account reached its usage limit before Claude finished, so the run does not count.${extra}${tail}`, "warn"];
+  if (out === "invalid") return [`${head}This run does not count because of a technical problem, not because of Claude's code: ${esc((d.reasons || [])[0] || "")}.${extra}${tail}`, "bad"];
   const lastFacts = (d.final || {}).best || (d.final || {}).last || (d.final || {}).round1;
   const statusOf = Object.values(d.metric_status || {}).some(Boolean) ? d.metric_status
     : Object.fromEntries(Object.entries((lastFacts || {}).metrics || {}).map(([m, v]) => [m, v && v.status]));
   const changed = Object.entries(statusOf || {}).filter(([, s]) => s === "improved").map(([m]) => (METRICS.find(x => x[0] === m) || [, m])[1].toLowerCase());
   const worse = Object.entries(statusOf || {}).filter(([, s]) => s === "worse").map(([m]) => (METRICS.find(x => x[0] === m) || [, m])[1].toLowerCase());
   const tests = d.regressions ? `${d.regressions} test(s) that passed at the start now fail` : "every test that passed at the start still passes";
-  if (out === "success") return [`${head}Claude refactored the code and ${tests}. Improved: ${changed.join(", ") || "–"}${worse.length ? "; worse: " + worse.join(", ") : ""}. The result counts as a successful refactoring.`, "good"];
-  if (out === "no_improvement") return [`${head}Nothing broke (${tests}), but the code did not improve by our rule${worse.length ? ": " + worse.join(", ") + " got worse" : ""}. The starting code stays the best result.`, "warn"];
-  if (out === "no_change") return [`${head}Claude did not change the application code.`, ""];
-  if (out === "failed") return [`${head}The refactoring broke something: ${esc((d.reasons || []).join("; ") || tests)}.`, "bad"];
+  const where = modular ? " in the final check of the whole project" : "";
+  if (out === "success") return [`${head}${how}${modular ? "In the final check of the whole project" : "Claude refactored the code and"} ${tests}. Improved: ${changed.join(", ") || "–"}${worse.length ? "; worse: " + worse.join(", ") : ""}. The result counts as a successful refactoring.${extra}`, "good"];
+  // module mode keeps the code of every passed module: the final code is the result even when the rule is not met (D14)
+  if (out === "no_improvement") return [`${head}${how}Nothing broke (${tests}${where}), but the code did not improve by our rule${worse.length ? ": " + worse.join(", ") + " got worse" : ""}. ${modular ? "The final code, built from the passed modules, is the result; it does not meet the success rule." : "The starting code stays the best result."}${extra}`, "warn"];
+  if (out === "no_change") return [`${head}${how}Claude did not change the application code.${extra}`, ""];
+  if (out === "failed") return [`${head}${how}The refactoring broke something${where}: ${esc((d.reasons || []).join("; ") || tests)}.${extra}`, "bad"];
   return [head, ""];
 }
 
@@ -695,35 +713,66 @@ function renderDetail() {
   if (!d || d.key !== state.key) return `<div class="panel"><p class="muted">Loading…</p></div>`;
   const w = d.window || {}, kind = seriesOf(d), code = codeOf(d), [text, tone] = story(d);
   const field = (label, tip, value, note = "") => `<div><span><span class="${tip ? "hint" : ""}" title="${esc(tip || "")}">${label}</span></span><b>${value}</b>${note ? `<em>${note}</em>` : ""}</div>`;
+  // Multi-Agent: whole-project runs have run-level role data; module runs have it per module call (summed here)
+  const ma = (d.modules || []).flatMap(m => m.attempts.flatMap(a => a.ma || []));
+  const sum = key => ma.reduce((s, x) => s + (Number(x[key]) || 0), 0);
+  const verdicts = ma.flatMap(x => x.reviewer_verdicts || []);
+  const shellN = ma.reduce((s, x) => s + Object.values(x.read_only_shell_by_role || {}).reduce((a, b) => a + b, 0), 0);
   const roles = d.roles ? [
     field("Subagent calls", FIELD.subagents, Object.entries(d.roles.subagent_calls || {}).map(([r, n]) => `${esc(r)} ${n}`).join(" · ") || "none"),
     field("Test command runs", FIELD.testruns, `${d.roles.test_runs}${d.budget ? " of " + d.budget.test_runs : ""}`),
     field("Blocked attempts", FIELD.blocked, (d.roles.blocked || []).length),
-    field("Read-only shell commands", FIELD.shell, (d.roles.read_only_shell || []).length)].join("") : "";
+    field("Read-only shell commands", FIELD.shell, (d.roles.read_only_shell || []).length)].join("") : ma.length ? [
+    field("Subagent calls", FIELD.subagents, `refactoring ${sum("refactoring_calls")} · reviewer ${sum("reviewer_calls")}${d.analyzer_call ? " · analyzer 1 call" : ""}`, `summed over ${ma.length} module calls`),
+    field("Reviewer verdicts", "What the Reviewer answered after each Refactoring change; a REJECT sends the module back to Refactoring (at most 3 times per module attempt).",
+          `${verdicts.filter(v => v === "APPROVE").length} approve · ${verdicts.filter(v => v === "REJECT").length} reject${verdicts.filter(v => v !== "APPROVE" && v !== "REJECT").length ? ` · ${verdicts.filter(v => v !== "APPROVE" && v !== "REJECT").length} unreadable` : ""}`,
+          `${sum("returns")} module(s) sent back`),
+    field("Test command runs", FIELD.testruns, `${sum("test_runs")}`, d.budget ? `budget ${d.budget.test_runs} per ${d.budget.per || "run"}` : ""),
+    field("Blocked attempts", FIELD.blocked, ma.reduce((s, x) => s + (x.blocked || []).length, 0) + ((d.analyzer_call || {}).blocked || []).length),
+    field("Read-only shell commands", FIELD.shell, shellN)].join("") : "";
+  const counted = d.status === "finished" && d.valid !== false;
+  const disc = d.calls_discarded || [], causes = [...new Set((d.calls_detail || []).filter(c => c.discarded).map(c => c.discarded.by))];
+  const csv = (d.csv_rows || []).slice(-1)[0] || {}, measure = Number(csv.measure_s) || null;
+  const lost = d.usd_lost || 0;
+  const wnote = [w.used !== null && w.used !== undefined ? `this run used ${fmt(w.used, 0)} points` : "",
+    d.limit_cuts || (d.duration_s || 0) > 5 * 3600 ? `the run spans more than one 5-hour window${d.limit_cuts ? ` (${d.limit_cuts} usage-limit cut${d.limit_cuts > 1 ? "s" : ""})` : ""}, so the difference is not the share it used` : ""].filter(Boolean).join("; ");
+  const banner = counted ? "" : `<div class="story warn"><b>${d.status === "running" ? "Still running" : "Not counted"}:</b> ${esc(d.status === "running" ? "the run has not finished yet" : d.status === "stopped" ? "the run stopped before its final check" : (d.reasons || [])[0] || d.outcome || d.status)}.
+    The numbers below are ${d.last_measured ? "the last measured state" : "what was recorded"}${d.progress ? ` (${d.progress.reached} of ${d.progress.of} modules reached)` : ""}, not a result.</div>`;
+  const settings = Object.entries(d.settings || {}).map(([k, v]) => `<tr><td class="id">${esc(k)}</td><td>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</td></tr>`).join("");
   let html = `<div class="panel">
     <div class="title"><span class="name" title="${esc(idTip(d))}">${esc(APPROACH[d.approach].name)} · ${esc(runName(d))}</span>${badge(d)}
-      <span class="chip" title="${esc(kind.tip)}">${esc(kind.one)}</span>${roleChip(d)}</div>
-    <div class="subtitle">${esc(code.label)}${d.tests_modules ? `, tests of modules ${esc(d.tests_modules)}` : ""} · ${esc(kind.tip)}</div>
+      <span class="chip" title="${esc(kind.tip)}">${esc(kind.one)}</span>${roleChip(d)}
+      ${(d.relations || {}).redo_of ? `<span class="chip" title="This run started again after ${esc(d.relations.redo_of)}">redo of ${esc(d.relations.redo_of)}</span>` : ""}
+      ${((d.relations || {}).redone_as || []).map(x => `<span class="chip" title="This run was started again as ${esc(x)}">redone as ${esc(x)}</span>`).join("")}</div>
+    <div class="subtitle">${d.mode === "modules" ? "Module by module" : "Whole project"} · ${esc(code.label)}${d.tests_modules ? `, tests of modules ${esc(d.tests_modules)}` : ""} · ${esc(kind.tip)}</div>
+    ${banner}
     ${text ? `<div class="story ${tone}">${text} ${q("outcomes", "What the outcomes mean")}</div>` : ""}
     <div class="meta">
       ${field("Started", FIELD.started, esc(date(d.started_at)))}
+      ${field("Finished", "When the engine wrote the end of the run.", d.finished_at ? esc(date(d.finished_at)) : "–", d.duration_s ? `duration ${dur(d.duration_s)}` : "")}
       ${field("Start code", FIELD.code, esc(code.label), esc(/^[0-9a-f]{40}$/.test(d.start_ref || "") ? d.start_sha : d.start_ref))}
-      ${field(d.approach === "single" ? "Claude calls" : "Calls / rounds", FIELD.calls, d.approach === "single" ? d.calls : `${d.calls} / ${d.rounds} (${d.accepted} kept)`)}
+      ${field("Claude calls", FIELD.calls, `${d.calls}${disc.length ? ` + ${disc.length} discarded` : ""}`, disc.length ? `discarded: ${disc.map(n => "#" + n).join(", ")} (${causes.join(", ")}); not counted in the calls, counted in time and cost` : "")}
+      ${d.mode === "modules" ? field("Modules", "Modules in the processing order and how each ended.", esc(moduleLine(d)), `${d.rounds} module checks, ${d.accepted} kept`)
+        : d.approach !== "single" ? field("Rounds", FIELD.calls, `${d.rounds} (${d.accepted} kept)`) : ""}
       ${field("Claude time", FIELD.time, mins(d.claude_s))}
-      ${field("Cost (list price)", FIELD.cost, d.usd ? "$" + fmt(d.usd) : "–", "size measure, not a bill")}
-      ${field("5-hour usage window", FIELD.window, `${fmt(w.start, 0)}% → ${w.end === null || w.end === undefined ? "–" : fmt(w.end, 0) + "%"}`, w.used !== null && w.used !== undefined ? `this run used ${fmt(w.used, 0)} points` : "")}
-      ${field("Account", FIELD.account, esc(d.account))}
+      ${field("Measuring time", "Time the engine spent measuring the code (tests and analyzer), from runs.csv.", measure ? dur(measure) : "–")}
+      ${field("Waiting time", "Time the run waited for the 5-hour usage window to reopen after a usage-limit cut.", d.wait_s ? dur(d.wait_s) : "–", d.limit_cuts ? `${d.limit_cuts} usage-limit cut${d.limit_cuts > 1 ? "s" : ""}` : "")}
+      ${field("Cost (list price)", FIELD.cost, d.usd ? "$" + fmt(d.usd) + (lost ? ` <span class="muted">= $${fmt(d.usd - lost)} kept + $${fmt(lost)} lost to discarded calls</span>` : "") : "–", "size measure, not a bill")}
+      ${field("5-hour usage window", FIELD.window, `${fmt(w.start, 0)}% → ${w.end === null || w.end === undefined ? "–" : fmt(w.end, 0) + "%"}`, wnote)}
+      ${field("Account", FIELD.account, esc(d.account), (d.history || {}).accounts_used && d.history.accounts_used.length > 1 ? "accounts used: " + esc(d.history.accounts_used.join(", ")) : "")}
       ${field("Model", FIELD.model, `${esc(d.model)} · ${esc(d.effort)}`)}
+      ${d.repetition ? field("Repetition", FIELD.repetition, esc(d.repetition) + (counted ? "" : " (run not counted)")) : ""}
       ${roles}
     </div>
-    ${d.stop_reason && d.status === "finished" ? `<p class="note">Stopped because: ${esc(d.stop_reason)}</p>` : ""}
+    ${d.stop_reason ? `<p class="note"><b>Why it ended:</b> ${esc(d.stop_reason)}</p>` : ""}
+    ${settings ? `<details><summary>Run settings (as recorded in run.json)</summary><table>${settings}</table></details>` : ""}
   </div>`;
   const nTests = state.tests && state.tests.cases ? state.tests.cases.filter(c => !["passed", "fixed", "skipped"].includes(c.status)).length : 0;
   const tabs = [["overview", "Overview"], ["tests", `Tests${nTests ? ` <span class="tn bad">${nTests}</span>` : ""}`],
                 ["rounds", d.approach === "single" ? "Calls & timeline" : "Rounds, calls & timeline"]];
   html += `<div class="rtabs">${tabs.map(([id, l]) => `<button data-rtab="${id}" class="${state.rtab === id ? "on" : ""}">${l}</button>`).join("")}</div>`;
   html += renderLive(d);
-  if (state.rtab === "overview") html += renderProblems(d) + renderChanges(d) + renderMetrics(d) + progressCharts(d);
+  if (state.rtab === "overview") html += renderResult(d) + renderProblems(d) + renderChanges(d) + renderMetrics(d) + progressCharts(d);
   else if (state.rtab === "tests") html += renderTests(d);
   else html += renderRounds(d) + renderCalls(d) + renderTimeline(d);
   return html;
@@ -743,31 +792,77 @@ function renderLive(d) {
 }
 
 const caseLink = x => `<a class="case" data-case="${esc(x.case)}" title="Show this test">${esc(x.case)}</a>${x.module ? " (module " + esc(x.module) + ")" : ""}`;
+// The final check: outcome, the rule, the tests that broke (every approach, with module and test set), the API and
+// compare.py's warnings
+function renderResult(d) {
+  const f = d.final || {}, best = f.best || f.last || f.round1;
+  if (!best) return "";
+  const sets = best.regressions_by_set || {}, onlySet = Object.entries(sets).filter(([, n]) => n > 0);
+  const setName = onlySet.length === 1 ? SETNAME[onlySet[0][0]] : "";
+  const regs = (best.regressions || []).map(x => `<li>${caseLink({ case: x.case })}${x.module ? " · " + esc(/^\d+$/.test(x.module) ? moduleLabel(d, Number(x.module), false) : "module " + x.module) : ""}${setName ? " · " + esc(setName) : ""}</li>`).join("");
+  const counts = Object.entries(sets).map(([s, n]) => `${n} in the ${(SETNAME[s] || s).toLowerCase()}`).join(", ");
+  const api = best.openapi ? (best.openapi.changed ? `<span class="bad">changed</span>` : `<span class="good">unchanged</span>`) : best.api_changed ? `<span class="bad">changed</span>` : best.api_changed === false ? `<span class="good">unchanged</span>` : "–";
+  return `<div class="panel"><h2>Result ${q("success", "The success rule")}</h2>
+    <p class="lead">${d.mode === "modules" ? "Final check of the whole project, after all modules" : "Final check"}: all feedback and held-out tests, their repetitions and compare.py.</p>
+    <div class="meta">
+      <div><span>Success rule</span><b>${best.run_successful ? `<span class="good">met</span>` : `<span class="bad">not met</span>`}</b>${(best.reasons || []).length ? `<em>${esc(best.reasons.join("; "))}</em>` : ""}</div>
+      <div><span>Tests broken by the refactoring</span><b>${(best.regressions || []).length}</b>${counts ? `<em>${esc(counts)}</em>` : ""}</div>
+      <div><span>REST API (OpenAPI schema)</span><b>${api}</b></div>
+    </div>
+    ${regs ? `<h3>Broken tests</h3><ul>${regs}</ul>` : ""}
+    ${(best.warnings || []).length ? `<p class="note">compare.py warnings: ${best.warnings.map(esc).join("; ")}</p>` : ""}</div>`;
+}
+
 function renderProblems(d) {
-  const items = [];
+  const items = [], byModule = {};
+  const modular = d.mode === "modules";
   if (d.status === "finished" && d.valid === false) items.push(...d.reasons.map(r => `Run does not count: ${esc(r)}`));
-  const reverts = d.approach !== "single";
-  const dropped = d.approach === "multiagent" ? " → round not kept" : " → round undone";
+  const reverts = d.approach !== "single" || modular;
+  const dropped = modular ? " → attempt failed its module check" : d.approach === "multiagent" ? " → round not kept" : " → round undone";
   if (d.outcome === "failed" && !reverts) items.push(...d.reasons.map(r => `Run failed: ${esc(r)}`));
-  (d.calls_detail || []).forEach(c => (c.invalid || []).forEach(r => items.push(`Call ${c.number}: ${esc(r)}`)));
-  const notes = (d.roles && d.roles.blocked || []).map(b => esc(b));
+  (d.calls_detail || []).forEach(c => (c.invalid || []).forEach(r => items.push(`Call ${c.number}${c.module ? " (" + esc(moduleLabel(d, c.module, false)) + (c.attempt ? ", attempt " + c.attempt : "") + ")" : ""}: ${esc(r)}`)));
+  // module mode: every problem goes under its module, with the attempt (A14)
+  const put = (r, text) => modular && r.module !== null && r.module !== undefined
+    ? (byModule[r.module] = byModule[r.module] || []).push(`attempt ${r.attempt} (check ${r.round}): ${text}`) : items.push(text);
   (d.rounds_detail || []).forEach(r => {
-    if (r.regressions.length) items.push(`${reverts ? "Round " + r.round + ": " : ""}${r.regressions.length} test(s) broke – ` +
-      r.regressions.map(caseLink).join(", ") + (reverts && r.accepted === false ? dropped : ""));
-    if (r.api_changed) items.push(`Round ${r.round}: the REST API changed (${esc(r.api_change_kind || "unclassified")})${reverts && r.accepted === false ? dropped : ""}`);
-    (r.problems || []).forEach(p => items.push(`Round ${r.round}: ${esc(p)}`));
+    const pre = !modular && reverts ? "Round " + r.round + ": " : "";
+    if (r.regressions.length) put(r, `${pre}${r.regressions.length} test(s) broke – ` + r.regressions.map(caseLink).join(", ") + (reverts && r.accepted === false ? dropped : ""));
+    if (r.api_changed) put(r, `${modular ? "" : "Round " + r.round + ": "}the REST API changed (${esc(r.api_change_kind || "unclassified")})${reverts && r.accepted === false ? dropped : ""}`);
+    (r.problems || []).forEach(p => put(r, `${modular ? "" : "Round " + r.round + ": "}${esc(p)}`));
+    if (modular && r.accepted === false && !r.regressions.length && !r.api_changed && !(r.problems || []).length)
+      put(r, `failed its module check: ${esc((r.stopper_reasons || r.accept_reasons || []).join("; ") || "no reason recorded")}`);
   });
   const seen = new Set();
   Object.values(d.final || {}).forEach(f => {
     if (seen.has(f.round)) return; seen.add(f.round);
-    if (reverts && (f.regressions || []).length) items.push(`Final check of round ${f.round} (feedback and held-out tests): ` + f.regressions.map(caseLink).join(", "));
+    if (reverts && (f.regressions || []).length) items.push(`${modular ? "Final check of the whole project" : "Final check of round " + f.round} (feedback and held-out tests): ` + f.regressions.map(caseLink).join(", "));
   });
   if (d.outcome === "failed" && reverts) items.push(...d.reasons.map(r => `Run failed: ${esc(r)}`));
-  const blockedBox = notes.length ? `<div class="panel"><h2>Blocked attempts ${q("validity", "What counts as blocked")}</h2>
+  const END = { skipped: "skipped after 3 attempts", unfinished: "unfinished (the run stopped in this module)", passed: "passed", no_change: "no change" };
+  const groups = Object.entries(byModule).sort((a, b) => ((d.modules || []).find(m => m.no == a[0]) || {}).position - ((d.modules || []).find(m => m.no == b[0]) || {}).position)
+    .map(([no, list]) => { const m = (d.modules || []).find(x => x.no == no) || {};
+      const end = m.result === "passed" && m.attempts && m.attempts.length > 1 ? "passed after a retry" : END[m.result] || m.result || "";
+      return `<li><b>${esc(moduleLabel(d, Number(no)))}</b> — <span class="${m.result === "passed" ? "good" : "bad"}">${esc(end)}</span><ul>${[...new Set(list)].map(i => `<li>${i}</li>`).join("")}</ul></li>`; });
+  // modules that ended without a recorded problem line (skipped by the Analyzer, unfinished) are still named
+  (d.modules || []).filter(m => ["skipped", "unfinished"].includes(m.result) && !byModule[m.no])
+    .forEach(m => groups.push(`<li><b>${esc(moduleLabel(d, m.no))}</b> — <span class="bad">${esc(END[m.result])}</span></li>`));
+  if (!items.length && !groups.length) return renderBlocked(d);
+  return `<div class="problem"><h2>Where it went wrong</h2><p class="lead">Click a test ID to see the test and its error below.${modular ? " Problems are listed under their module, in processing order." : ""}</p>
+    <ul>${[...new Set(items)].map(i => `<li>${i}</li>`).join("")}${groups.join("")}</ul></div>` + renderBlocked(d);
+}
+
+// Everything Claude was refused, and the read-only shell commands it ran (counted only, not a problem)
+function renderBlocked(d) {
+  const notes = (d.roles && d.roles.blocked || []).map(b => esc(b));
+  (d.modules || []).forEach(m => m.attempts.forEach(a => (a.ma || []).forEach(x => (x.blocked || []).forEach(b =>
+    notes.push(`${esc(moduleLabel(d, m.no, false))}, attempt ${a.attempt}: ${esc(typeof b === "string" ? b : JSON.stringify(b))}`)))));
+  ((d.analyzer_call || {}).blocked || []).forEach(b => notes.push(`Analyzer call: ${esc(typeof b === "string" ? b : JSON.stringify(b))}`));
+  const shell = (d.roles && d.roles.read_only_shell || []).map(esc);
+  if (!notes.length && !shell.length) return "";
+  return `<div class="panel"><h2>Blocked attempts ${q("validity", "What counts as blocked")}</h2>
     <p class="lead">Claude tried to use something the rules do not allow; the attempt was refused and counted. The run stays valid.</p>
-    <ul>${notes.map(n => `<li>${n}</li>`).join("")}</ul></div>` : "";
-  if (!items.length) return blockedBox;
-  return `<div class="problem"><h2>Where it went wrong</h2><p class="lead">Click a test ID to see the test and its error below.</p><ul>${[...new Set(items)].map(i => `<li>${i}</li>`).join("")}</ul></div>` + blockedBox;
+    ${notes.length ? `<ul>${notes.map(n => `<li>${n}</li>`).join("")}</ul>` : `<p class="muted">None.</p>`}
+    ${shell.length ? `<h3>Read-only shell commands</h3><p class="note">${esc(FIELD.shell)}</p><ul>${shell.map(s => `<li><code>${s}</code></li>`).join("")}</ul>` : ""}</div>`;
 }
 
 function renderChanges(d) {
@@ -790,9 +885,14 @@ function renderChanges(d) {
     .sort((a, b) => Math.abs(b[1].after - b[1].before) - Math.abs(a[1].after - a[1].before))
     .map(([id, v]) => `<tr><td>${esc(SMELLS[id] || id)} <span class="id">${esc(id)}</span></td><td class="num">${v.before}</td><td class="num">${v.after}</td>
       <td class="num">${v.after === v.before ? `<span class="muted">0</span>` : `<span class="${v.after < v.before ? "good" : "bad"}">${v.after > v.before ? "+" : ""}${v.after - v.before}</span>`}</td></tr>`).join("");
-  const names = (list, n) => list.slice(0, 12).map(x => `<span class="id">${esc(x.replace(/^(function|class) /, ""))}</span>`).join(", ") + (n > 12 ? ` and ${n - 12} more` : "");
+  // the first 12 names in the text, every other name one click away (nothing is cut)
+  const one = x => `<span class="id">${esc(x.replace(/^(function|class) /, ""))}</span>`;
+  const names = (list, n) => list.slice(0, 12).map(one).join(", ") + (list.length > 12
+    ? ` <details style="display:inline"><summary>and ${list.length - 12} more</summary>${list.slice(12).map(one).join(", ")}</details>` : n > list.length ? ` and ${n - list.length} more` : "");
+  const notKept = d.mode === "modules" ? "The last version Claude produced (it was not kept)." : "The last version Claude produced (it was not kept, so the starting code remains the result).";
   return `<div class="panel"><h2>What the refactoring changed ${q("metrics", "What the metrics mean")}</h2>
-    <p class="lead">${ch.kept ? "The kept result compared with the starting code." : "The last version Claude produced (it was not kept, so the starting code remains the result)."}</p>
+    <p class="lead">${ch.kept ? "The kept result compared with the starting code." : notKept}</p>
+    ${ch.source ? `<p class="note">Source of these numbers: ${esc(ch.source)}.</p>` : ""}
     <div class="facts">
       <div class="fact"><b>${size.files_changed ?? "–"}</b><span>files changed${size.files_added ? ` · ${size.files_added} new` : ""}${size.files_removed ? ` · ${size.files_removed} removed` : ""}</span></div>
       <div class="fact"><b><span class="good">+${size.lines_added ?? 0}</span> <span class="bad">−${size.lines_removed ?? 0}</span></b><span>lines added / removed</span></div>
