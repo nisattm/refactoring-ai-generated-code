@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import ast
 import csv
+import datetime as dt
 import json
 import os
 import re
@@ -294,6 +295,7 @@ def summary(key: str, folder: Path) -> dict | None:
         "best_metrics": {m: (best.get("primary", {}).get(m) or {}).get("after") for m in PRIMARY},
         "deltas": deltas, "metric_status": status, "current": events[-1]["text"] if events else "",
         "regressions": best.get("regressions"), "tests_modules": record.get("tests_modules"),
+        "last_event_at": events[-1].get("at") if events else None,
     }
 
 
@@ -583,17 +585,43 @@ def lock_info(lock: Path) -> dict | None:
     return {"what": fields.get("what", ""), "start": fields.get("start", "")}
 
 
-ENGINE_GONE = "the engine is no longer running (stopped by hand or crashed), so it could not write the end of the run"
+QUIET_S = 5 * 3600   # longer than any silence of a live engine: a Claude call (--call-timeout 4 h) and a wait
 
 
-def mark_stopped(data: dict, lock: dict | None) -> dict:
-    """A run whose run.json still says ``running`` but whose engine no longer holds ``.run.lock`` was stopped from
-    outside (by hand or a crash) and will not finish: it is shown as ``stopped``. The engine names the run as the last
-    word of the lock's ``what`` (``run_modules.py multiagent mm01``)."""
-    if data.get("status") == "running" and (not lock or lock["what"].split()[-1:] != [data["run_id"]]):
-        data.update({"status": "stopped", "stop_reason": data.get("stop_reason") or ENGINE_GONE})
-        if "live" in data:
-            data["live"] = None
+def last_sign_of_life(data: dict, folder: Path) -> dt.datetime | None:
+    """The newest thing the engine wrote: its last event in run.json, or the stream of a Claude call (the engine
+    writes no event while a call runs, but Claude Code writes its stream)."""
+    times = []
+    if data.get("last_event_at"):
+        try:
+            times.append(dt.datetime.fromisoformat(data["last_event_at"]))
+        except ValueError:
+            pass
+    for stream in folder.glob("calls/*/stream.jsonl"):
+        try:
+            times.append(dt.datetime.fromtimestamp(stream.stat().st_mtime, dt.timezone.utc))
+        except OSError:
+            pass
+    return max(times) if times else None
+
+
+def mark_stopped(data: dict, lock: dict | None, folder: Path, now: dt.datetime | None = None) -> dict:
+    """A run whose run.json still says ``running`` but whose engine was stopped from outside (by hand or a crash) will
+    not finish: it is shown as ``stopped``. The engine is taken as alive while ``.run.lock`` names the run (last word
+    of ``what``: ``run_modules.py multiagent mm01``) or while it wrote something in the last ``QUIET_S``; the lock
+    alone is not enough, because the engine frees it during every Claude call and every wait (W13)."""
+    if data.get("status") != "running" or (lock and lock["what"].split()[-1:] == [data["run_id"]]):
+        return data
+    last = last_sign_of_life(data, folder)
+    now = now or dt.datetime.now(dt.timezone.utc)
+    if last is not None and (now - last).total_seconds() <= QUIET_S:
+        return data
+    since = f"since {last.astimezone().strftime('%Y-%m-%d %H:%M')} " if last else ""
+    data.update({"status": "stopped", "stop_reason": data.get("stop_reason") or (
+        f"the engine has written nothing {since}(more than {QUIET_S // 3600} h), so it was stopped by hand or crashed "
+        "and could not write the end of the run")})
+    if "live" in data:
+        data["live"] = None
     return data
 
 
@@ -606,7 +634,7 @@ class Dashboard:
     def runs(self, include: str) -> dict:
         found = find_runs(self.root)
         lock = lock_info(self.lock)
-        summaries = [mark_stopped(s, lock) for key, folder in found.items() if (s := summary(key, folder))]
+        summaries = [mark_stopped(s, lock, folder) for key, folder in found.items() if (s := summary(key, folder))]
         if include == "real":
             summaries = [s for s in summaries if not s["group"]]
         elif include == "pilot":
@@ -618,7 +646,7 @@ class Dashboard:
     def run(self, key: str) -> dict | None:
         folder = find_runs(self.root).get(key)
         data = detail(key, folder) if folder else None
-        return mark_stopped(data, lock_info(self.lock)) if data else None
+        return mark_stopped(data, lock_info(self.lock), folder) if data else None
 
     def analyzer(self, baseline_id: str | None) -> dict:
         return analyzer_view(self.root, baseline_id)

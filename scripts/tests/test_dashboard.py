@@ -90,6 +90,8 @@ def test_running_run_without_its_engine_is_stopped(tmp_path, monkeypatch):
     record.update({"status": "running", "calls": record["calls"][:1]})
     record["events"].append({"at": "2026-11-21T16:00:00+03:00", "text": "call 2 (round-n) started"})
     (folder / "run.json").write_text(json.dumps(record))
+    for stream in folder.glob("calls/*/stream.jsonl"):
+        stream.unlink()                                                     # only the last event is a sign of life
     lock = tmp_path / ".run.lock"
     board = dashboard.Dashboard(root, lock)
 
@@ -97,15 +99,26 @@ def test_running_run_without_its_engine_is_stopped(tmp_path, monkeypatch):
         listed = {s["key"]: s for s in board.runs("real")["runs"]}["iterative/i01"]
         return listed["status"], board.run("iterative/i01")
 
-    status, one = shown()                                                   # no lock: the engine is gone
+    status, one = shown()                       # no lock and nothing written since 21 November: the engine is gone
     assert status == "stopped" and one["status"] == "stopped" and one["live"] is None
-    assert one["stop_reason"] == dashboard.ENGINE_GONE
+    assert "has written nothing since 2026-11-21" in one["stop_reason"]
     lock.write_text("who=x\nwhat=run_single.py s09\nstart=2026-11-21T13:00:00Z\npid=1\n")
     assert shown()[0] == "stopped"                                          # the lock is held by another run
     lock.write_text("who=x\nwhat=run_iterative.py i01\nstart=2026-11-21T13:00:00Z\npid=1\n")
     status, one = shown()
-    assert status == "running" and one["live"]["call"] == 2                 # its engine still runs
+    assert status == "running" and one["live"]["call"] == 2                 # its engine holds the lock
     assert json.loads((folder / "run.json").read_text())["status"] == "running"   # the record is not changed
+
+    # W13: the engine frees the lock during every Claude call; a run that wrote something lately is still running
+    data = {"status": "running", "run_id": "i01", "last_event_at": "2026-11-21T16:00:00+03:00", "live": {}}
+    at = dashboard.dt.datetime.fromisoformat("2026-11-21T16:00:00+03:00")
+    quiet = dashboard.dt.timedelta(seconds=dashboard.QUIET_S)
+    assert dashboard.mark_stopped(dict(data), None, folder, at + quiet)["status"] == "running"
+    late = dashboard.mark_stopped(dict(data), None, folder, at + quiet + dashboard.dt.timedelta(minutes=1))
+    assert late["status"] == "stopped" and late["live"] is None
+    stream = folder / "calls" / "call-2" / "stream.jsonl"                   # a call writes its stream, not events
+    stream.write_text("{}\n")
+    assert dashboard.mark_stopped(dict(data), None, folder)["status"] == "running"
 
 
 def test_compare_counts_only_finished_runs(tmp_path, monkeypatch):
