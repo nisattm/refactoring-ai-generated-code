@@ -229,6 +229,7 @@ svg.strip text.mut, .chart svg text.mut { fill: var(--muted); font-size: 11.5px;
 .charts.wide { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 th .desc { display: block; font-weight: 400; }
 .timeline.tall { max-height: 640px; }
+tr.selrow td { background: var(--accent-bg); }
 .sq { display: inline-block; font: 11.5px var(--mono); padding: 2px 6px; margin: 2px 0; border-radius: 4px; border: 2px solid var(--line); cursor: help; }
 .sq.ok { background: var(--good-bg); border-color: var(--good); color: var(--good); }
 .sq.no { background: var(--panel); border-color: var(--warn); color: var(--warn); }
@@ -630,9 +631,9 @@ const scopeLine = () => `<p class="scope">Showing: <b>${SCOPE[state.include] || 
 function render() {
   renderNav();
   const main = document.getElementById("main");
-  if (state.view === "compare") { main.innerHTML = renderCompare(); return; }
-  if (state.view === "metrics") { main.innerHTML = renderMetricsPage(); return; }
-  if (state.view === "analyzer") { main.innerHTML = renderAnalyzer(); return; }
+  if (state.view === "compare") { main.innerHTML = viewerPanel() + renderCompare(); return; }
+  if (state.view === "metrics") { main.innerHTML = viewerPanel() + renderMetricsPage(); return; }
+  if (state.view === "analyzer") { main.innerHTML = viewerPanel() + renderAnalyzer(); return; }
   const a = APPROACH[state.approach];
   const tabs = `<div class="atabs">${VIEWS.map(id => `<button data-approach="${id}" class="${state.approach === id ? "on" : ""}">
       <b>${APPROACH[id].name}</b> <span class="n">${state.runs.filter(r => r.approach === id).length}</span><small>${APPROACH[id].short}</small></button>`).join("")}</div>`;
@@ -1373,9 +1374,20 @@ function mdBlock(text) {
 }
 
 // ---- Notes & files tab: what people wrote about the run, its history, the reports that name it, every file -------
+// the file viewer: in the Notes & files tab of a run, or at the top of any other page
+function viewerPanel() {
+  const v = state.fileView;
+  if (!v) return "";
+  const raw = v.kind === "doc" ? `/api/doc?path=${encodeURIComponent(v.path)}&raw=1` : `/api/file?key=${encodeURIComponent(state.key)}&path=${encodeURIComponent(v.path)}&raw=1`;
+  return `<div class="panel" id="viewer"><h2>${esc(v.path)} <span class="viewtoggle"><button data-closefile="1">Close ✕</button></span></h2>
+    ${!v.data ? `<p class="muted">Loading…</p>` : v.data.error ? `<p class="bad">${esc(v.data.error)}</p>` : `
+      <p class="note">${Number(v.data.size).toLocaleString()} bytes${v.data.truncated ? ` · the first ${(200000).toLocaleString()} bytes are shown` : ""} · <a target="_blank" href="${raw}">open the full file</a></p>
+      ${/\.md$/i.test(v.path) ? mdBlock(v.data.text) : /\.svg$/i.test(v.path) && v.kind === "doc" ? `<img src="${raw}" alt="${esc(v.path)}" style="max-width:100%;background:#fff">` : `<pre class="file">${esc(v.data.text)}</pre>`}`}</div>`;
+}
 async function openFile(kind, path) {
   state.fileView = { kind, path, data: null };
-  state.rtab = "notes"; render();
+  if (state.view === "runs" && kind === "run") state.rtab = "notes";
+  render();
   const url = kind === "doc" ? `/api/doc?path=${encodeURIComponent(path)}` : `/api/file?key=${encodeURIComponent(state.key)}&path=${encodeURIComponent(path)}`;
   const r = await fetch(url);
   state.fileView.data = r.ok ? await r.json() : { error: "This file cannot be opened here." };
@@ -1390,12 +1402,7 @@ function renderNotes(d) {
         .then(j => { state.notes = { key: d.key, data: j || { notes: [], reports: [], files: [] } }; state.notesLoading = false; render(); }); }
     return `<div class="panel"><p class="muted">Loading…</p></div>`;
   }
-  const v = state.fileView, h = d.history || {};
-  const viewer = v ? `<div class="panel" id="viewer"><h2>${esc(v.path)} <span class="viewtoggle"><button data-closefile="1">Close ✕</button></span></h2>
-    ${!v.data ? `<p class="muted">Loading…</p>` : v.data.error ? `<p class="bad">${esc(v.data.error)}</p>` : `
-      <p class="note">${Number(v.data.size).toLocaleString()} bytes${v.data.truncated ? ` · the first ${(200000).toLocaleString()} bytes are shown` : ""} ·
-        <a target="_blank" href="${v.kind === "doc" ? `/api/doc?path=${encodeURIComponent(v.path)}&raw=1` : `/api/file?key=${encodeURIComponent(state.key)}&path=${encodeURIComponent(v.path)}&raw=1`}">open the full file</a></p>
-      ${/\.md$/i.test(v.path) ? mdBlock(v.data.text) : `<pre class="file">${esc(v.data.text)}</pre>`}`}</div>` : "";
+  const h = d.history || {}, viewer = viewerPanel();
   const notes = (n.notes || []).map(x => `<details open><summary><b>${esc(x.path)}</b></summary>${mdBlock(x.text)}</details>`).join("")
     + (h.note ? `<details open><summary><b>run.json: note</b></summary><p>${esc(h.note)}</p></details>` : "")
     + ((h.notes || []).length ? `<details open><summary><b>run.json: notes</b></summary><ul>${h.notes.map(x => `<li>${esc(typeof x === "string" ? x : JSON.stringify(x))}</li>`).join("")}</ul></details>` : "");
@@ -1655,10 +1662,11 @@ function renderGrowth(a) {
     ${sizes.map(([l, p, f]) => { const m = Math.max(p || 0, f || 0, 1); return `<div class="grow2"><span>${l}</span><div>
       <div class="gb"><i style="width:${(p || 0) / m * 100}%;background:#8aa7c4"></i><b>${(p ?? 0).toLocaleString()}</b></div>
       <div class="gb"><i style="width:${(f || 0) / m * 100}%;background:var(--accent)"></i><b>${(f ?? 0).toLocaleString()} <em>×${p ? (f / p).toFixed(1) : "–"}</em></b></div></div></div>`; }).join("")}</div>`;
-  const qualCharts = `<div class="charts">${METRICS.map(([m, label, digits]) => {
-    const p = P.primary[m], f = F.primary[m], worse = HIGHER.has(m) ? f < p : f > p;
-    return metricChart(m, label, digits, [{ label: "Pilot code", short: "Pilot", v: p }, { label: "Full code", short: "Full", v: f, status: worse ? "worse" : "improved" }]);
-  }).join("")}</div>`;
+  const qualCharts = `<div class="gchart"><div class="glegend"><span><i style="background:#8aa7c4"></i>Pilot code</span><span><i style="background:var(--accent)"></i>Full code</span></div>
+    ${METRICS.map(([m, label, digits]) => { const p = P.primary[m], f = F.primary[m], mx = Math.max(p || 0, f || 0, 1e-9);
+      return `<div class="grow2"><span>${label}<span class="mdesc">${HIGHER.has(m) ? "higher" : "lower"} is better · axis from 0</span></span><div>
+        <div class="gb"><i style="width:${(p || 0) / mx * 100}%;background:#8aa7c4"></i><b>${fmt(p, digits)}</b></div>
+        <div class="gb"><i style="width:${(f || 0) / mx * 100}%;background:var(--accent)"></i><b>${fmt(f, digits)}</b></div></div></div>`; }).join("")}</div>`;
   return `<div class="panel"><h2>From the pilot code to the full code ${toggle}</h2>
     <p class="lead2">We first tested everything on an early, smaller version of the generated system (the <b>pilot code</b>, ${P.modules} modules). The real experiment uses the finished system (the <b>full code</b>, ${F.modules} modules), which is <b>${x} times bigger</b>. Its code quality is also worse at the start, which leaves more room for refactoring.</p>
     <div class="grow"><div><span>Pilot code</span><b>${P.sloc.toLocaleString()}</b><em>lines</em></div><span class="arrow big">→</span><div><span>Full code</span><b>${F.sloc.toLocaleString()}</b><em>lines · ×${x}</em></div></div>
@@ -1666,7 +1674,7 @@ function renderGrowth(a) {
       ${row("Lines of code", P.sloc, F.sloc)}${row("Files", P.files, F.files)}${row("Modules", P.modules, F.modules)}${row("Functions", P.functions, F.functions)}
       ${row("Classes", P.classes, F.classes)}${row("Copy-pasted blocks", P.clones, F.clones)}${row("Test cases", P.tests, F.tests, 0, "feedback and held-out")}</table>
     <table><tr><th>Quality at the start</th><th class="num">Pilot</th><th class="num">Full</th><th class="num">Change</th></tr>${metricRows}</table></div>` : ""}
-    ${mode !== "table" ? `<h3>Size</h3>${sizeChart}<h3>Quality at the start</h3><p class="note" style="margin-top:0">First bar: pilot code; second bar: full code. Red = the full code starts worse.</p>${qualCharts}` : ""}
+    ${mode !== "table" ? `<h3>Size</h3>${sizeChart}<h3>Quality at the start</h3><p class="note" style="margin-top:0">First bar: pilot code; second bar: full code. Both bars start at zero; they are two different programs, so no colour means better or worse here (the table says which starts worse).</p>${qualCharts}` : ""}
     <p class="note">Red means the full code starts worse on that metric. A run on the pilot code and a run on the full code are therefore not compared by raw values, only by their change.</p></div>`;
 }
 
@@ -1676,8 +1684,9 @@ function renderAnalyzer() {
   if (!a || !a.selected) return head + `<p class="empty">${a ? "No measurement of the starting code found." : "Loading…"}</p>`;
   const opts = a.baselines.map(b => `<option value="${esc(b.id)}" ${b.id === a.selected ? "selected" : ""}>${esc(baseName(b))} (${esc(b.label)}, ${b.sloc ? b.sloc.toLocaleString() + " lines" : "?"})</option>`).join("");
   const sz = a.size || {}, p = a.primary || {};
-  const steps = [["📄", "Reads the code", "only the application code (lms/)"], ["🧮", "Runs 7 free tools", "Radon, complexipy, jscpd, Ruff, Pylint …"],
-                 ["📏", "Computes 5 metrics", "complexity, readability, maintainability, duplication, smells"], ["🧪", "Runs the tests", "what works before refactoring"],
+  const tools = Object.keys(a.tools || {});
+  const steps = [["📄", "Reads the code", "only the application code (lms/)"], ["🧮", `Runs ${tools.length || "its"} tools`, tools.join(", ") || "Radon, complexipy, jscpd, Ruff, Pylint …"],
+                 ["📏", "Computes 5 metrics", "cyclomatic complexity, cognitive complexity, maintainability index, duplication, code smells"], ["🧪", "Runs the tests", "what works before refactoring"],
                  ["📋", "Writes a report", "the numbers on this page"]];
   const metricTiles = METRICS.map(([m, label, digits]) => `<div class="fact" style="border-top:3px solid ${METRIC_GUIDE[m].color}"><b>${fmt(p[m], digits)}</b><span>${label}</span>
     <span class="desc" style="display:block">${METRIC_GUIDE[m].question}</span></div>`).join("");
@@ -1690,44 +1699,72 @@ function renderAnalyzer() {
   const whereList = pick ? `<div class="panel"><h2>Where: ${esc(SMELLS[pick] || pick)} <span class="id">${pick}</span></h2>
       <p class="lead">${where.length} place(s). File, function and line in the starting code.</p>
       <table><tr><th>File</th><th>Function or class</th><th class="num">Line</th><th>Detail</th><th>Module</th></tr>
-      ${where.slice(0, 200).map(x => `<tr><td class="id">${esc(x.path)}</td><td>${esc(x.unit || "–")}</td><td class="num">${esc(x.line)}</td><td class="muted">${esc(x.rule)}</td><td>${esc(x.module_name)}</td></tr>`).join("")}</table>
-      ${where.length > 200 ? `<p class="note">First 200 shown.</p>` : ""}</div>` : "";
+      ${where.slice(0, state.sall ? where.length : 200).map(x => `<tr><td class="id">${esc(x.path)}</td><td>${esc(x.unit || "–")}</td><td class="num">${esc(x.line)}</td><td class="muted" title="${esc(((a.smell_types || []).find(t => t.id === pick) || {}).tool || "")}">${esc(x.rule)}</td><td>${esc(x.module_name)}</td></tr>`).join("")}</table>
+      ${where.length > 200 && !state.sall ? `<p class="note">200 of ${where.length} shown. <a href="#" data-sall="1">Show all</a></p>` : ""}</div>` : "";
   const byDensity = state.modsort === "density";
   const mods = (a.modules || []).slice().sort((x, y) => byDensity ? Number(y.smells_per_ksloc) - Number(x.smells_per_ksloc) : Number(x.module_no) - Number(y.module_no));
   const worst = Math.max(...mods.map(m => Number(m.smells_per_ksloc) || 0), 1);
   const top3 = new Set((a.modules || []).slice().sort((x, y) => Number(y.smells_per_ksloc) - Number(x.smells_per_ksloc)).slice(0, 3).map(m => m.module_no));
-  const modRows = mods.map(m => `<tr><td>${esc(m.module_no)}. ${esc(m.module_name)}${top3.has(m.module_no) ? ` <span class="pill s-regression" title="One of the three modules with the most smells for their size">needs most work</span>` : ""}<span class="mdesc">${esc(m.level)} module · ${esc(m.files)} files</span></td>
+  // processing order of the module runs from this code (ADR 006 M-a) and each module's change in those runs
+  const posOf = no => { const i = (a.order || []).indexOf(Number(no)); return i < 0 ? "–" : i + 1; };
+  const analysisIds = new Set((state.runs || []).filter(r => r.role && r.role.kind === "analysis").map(r => r.run_id));
+  const changedIn = no => { const list = (a.module_changes || {})[String(no)] || [];
+    const show = list.filter(x => !analysisIds.size || analysisIds.has(x.run_id)); const rest = list.length - show.length;
+    return list.length ? `<span title="${esc(list.map(x => `${x.run_id}: mean CC ${sgn(x.mean_cc, 2)}, smells ${sgn(x.smell_count, 0)}, MI ${sgn(x.mi_weighted, 1)}`).join("\n"))}">${show.map(x => `${esc(x.run_id)} ${sgn(x.mean_cc, 2)}`).join(" · ")}${rest ? ` <span class="muted">+${rest} runs</span>` : ""}</span>` : "–"; };
+  const modRows = mods.map(m => `<tr><td>${esc(m.module_no)}. ${esc(m.module_name)}${top3.has(m.module_no) ? ` <span class="pill s-regression" title="One of the three modules with the most smells for their size">needs most work</span>` : ""}<span class="mdesc">${esc(m.files)} files</span></td>
+    <td><span class="chip" title="Complexity level of the module in the dataset design (simple, medium, complex); a label, not a measurement">${esc(m.level)}</span></td><td class="num" title="Place in the processing order of the module runs (fewest dependents first)">${posOf(m.module_no)}</td>
     <td class="num">${Number(m.sloc).toLocaleString()}</td><td class="num">${fmt(m.mean_cc, 2)}</td><td class="num">${fmt(m.mi_weighted, 1)}</td>
     <td class="num">${fmt(m.duplication_pct, 2)}</td><td class="num">${esc(m.smells)}</td>
-    <td style="width:22%"><div class="hbar"><i style="width:${(Number(m.smells_per_ksloc) || 0) / worst * 100}%"></i></div><span class="mdesc">${fmt(m.smells_per_ksloc, 1)} per 1,000 lines</span></td></tr>`).join("");
-  const tests = Object.entries(a.tests || {}).sort().map(([set, c]) => `<div class="fact"><b>${c.passed || 0} / ${c.total}</b><span>${esc(SETNAME[set] || set)} pass at the start</span></div>`).join("");
+    <td style="width:18%"><div class="hbar"><i style="width:${(Number(m.smells_per_ksloc) || 0) / worst * 100}%"></i></div><span class="mdesc">${fmt(m.smells_per_ksloc, 1)} per 1,000 lines</span></td>
+    <td style="font-size:12px">${changedIn(m.module_no)}</td></tr>`).join("");
+  const tests = Object.entries(a.tests || {}).sort().map(([set, c]) => `<div class="fact"><b>${c.passed || 0} / ${c.total}</b><span>${esc(SETNAME[set] || set)} pass at the start${((a.characterization || {})[set]) ? `; of which ${a.characterization[set]} characterization tests` : ""}</span></div>`).join("");
   const failing = (a.failing || []).map(f => `<li><span class="id">${esc(f.case)}</span> ${esc(f.area || "")}: ${md(f.expected || "")} <span class="muted">(${esc(f.set === "heldout" ? "held-out" : f.set)}, ${esc(f.result)})</span></li>`).join("");
-  return head + `<div class="toolbar"><label class="muted">Starting code</label><select id="base">${opts}</select></div>
+  // every measured starting code, and which runs started from it (C18); the one the runs used is chosen first
+  const codes = `<div class="panel"><h2>Starting codes</h2><p class="lead">The code the runs refactor, measured before any run. Click one to see it below.</p>
+    <table><tr><th>Starting code</th><th>Measurement</th><th>Commit</th><th class="num">Lines</th><th class="num">Modules</th><th class="num">Feedback / held-out tests</th><th>Runs that started from it</th></tr>
+    ${a.baselines.map(b => `<tr class="case-row${b.id === a.selected ? " selrow" : ""}" data-base="${esc(b.id)}"><td><b>${esc(baseName(b))}</b>${b.trial ? `<span class="desc">trial measurement</span>` : ""}</td>
+      <td class="id">${esc(b.id.replace("results/baseline/", ""))}</td><td class="id">${esc(b.code_sha)}</td><td class="num">${b.sloc ? b.sloc.toLocaleString() : "–"}</td><td class="num">${b.modules || "–"}</td>
+      <td class="num">${b.tests ? `${b.tests.feedback} / ${b.tests.heldout}` : "–"}${b.characterization && (b.characterization.feedback || b.characterization.heldout) ? `<span class="desc">of which ${b.characterization.feedback} + ${b.characterization.heldout} characterization</span>` : ""}</td>
+      <td style="font-size:12px">${(b.runs || []).length ? `${b.runs.length}: ${b.runs.map(esc).join(", ")}` : `<span class="muted">none</span>`}</td></tr>`).join("")}</table></div>`;
+  const smellTypes = (a.smell_types || []).filter(t => t.status !== "counted").map(t => `<li><span class="id">${t.id}</span> ${esc(t.name)} — ${t.status === "metric" ? `measured as the Duplication metric (${fmt((a.primary || {}).duplication_pct, 2)} %), not in the smell count` : esc(t.tool)}</li>`).join("");
+  const zero = (a.smell_types || []).filter(t => t.status === "counted" && !t.count).map(t => t.id);
+  return head + codes + `<div class="toolbar"><label class="muted">Starting code shown</label><select id="base">${opts}</select></div>
     <div class="flow" aria-label="How the analyzer works">${steps.map(([i, t, d], n) => `${n ? `<span class="arrow" aria-hidden="true">→</span>` : ""}<div class="fstep"><span class="fi">${i}</span><b>${t}</b><span>${esc(d)}</span></div>`).join("")}</div>
     <p class="flownote">The same five steps run on the starting code and again on every refactoring result, so the two can be compared.</p>
-    ${renderGrowth(a)}
+    <details class="panel"><summary><b>Why there is also a pilot code</b> — from the pilot code to the full code</summary>${renderGrowth(a)}</details>
     <div class="panel"><h2>The starting code in numbers</h2><p class="lead">Measured ${esc(date(a.measured_at))} · commit ${esc((a.code_sha || "").slice(0, 12))}.</p>
       <div class="facts"><div class="fact"><b>${(sz.sloc || 0).toLocaleString()}</b><span>lines of code (${(sz.files || 0)} files)</span></div>
         <div class="fact"><b>${(sz.cc_units || 0).toLocaleString()}</b><span>functions</span></div><div class="fact"><b>${sz.classes ?? "–"}</b><span>classes</span></div>
         <div class="fact"><b>${sz.clones ?? "–"}</b><span>copy-pasted blocks</span></div></div>
       <h3>The five metrics at the start ${q("metrics", "What they mean")}</h3><div class="facts">${metricTiles}</div></div>
     <div class="panel"><h2>Code smells at the start</h2><p class="lead">${a.smells_total} findings of ${counts.filter(c => c[1]).length} types. Click a type to see where they are.${(a.not_measured || []).length ? ` ${a.not_measured.length} more types of the list cannot be measured reliably and are left out.` : ""}</p>
-      <div class="sbars">${smellBars}</div></div>
+      <div class="sbars">${smellBars}</div>
+      ${zero.length ? `<p class="note">${zero.join(", ")}: 0 at the start; a refactoring that introduces one still counts it.</p>` : ""}
+      ${smellTypes ? `<details><summary>The other ${(a.smell_types || []).filter(t => t.status !== "counted").length} of the 23 types in docs/smell-catalog.md and why they are not counted</summary><ul>${smellTypes}</ul></details>` : ""}</div>
     ${whereList}
-    <div class="panel"><h2>Modules <span class="viewtoggle"><button data-modsort="number" class="${byDensity ? "" : "on"}">By number</button><button data-modsort="density" class="${byDensity ? "on" : ""}">Most problems first</button></span></h2>
+    <div class="panel"><h2>Modules <span class="viewtoggle"><button data-modsort="number" class="${byDensity ? "" : "on"}">By module number</button><button data-modsort="density" class="${byDensity ? "on" : ""}">By smell density</button></span></h2>
       <div class="howto"><b>How to read this table</b>
         <p>The library system is built from ${mods.length} modules (loans, members, fees …). Each row is one module of the starting code.</p>
         <ul><li><b>Lines</b>: how big the module is.</li>
-          <li><b>Complexity</b>: average paths per function, <span class="good">lower is better</span>; above about 5 a module's functions branch a lot.</li>
+          <li><b>Level</b>: the module's complexity level in the study design (simple, medium, complex); a label, not a measurement. <b>Order</b>: its place in the processing order of the module runs.</li>
+          <li><b>Cyclomatic complexity</b>: average paths per function, <span class="good">lower is better</span>; above about 5 a module's functions branch a lot.</li>
+          <li><b>Changed in runs</b>: the change of the module's own cyclomatic complexity in the final code of each counted run from this code (the runs of the analysis first; all runs and metrics in the tooltip).</li>
           <li><b>Maintainability</b>: 0–100 score, <span class="good">higher is better</span>.</li>
           <li><b>Duplication %</b>: share of copy-pasted code, <span class="good">lower is better</span>.</li>
           <li><b>Smell density</b>: code smells per 1,000 lines. It is fair between big and small modules, so the longest bars show where the code has the most problems for its size. These modules are where refactoring can help most; the three worst are marked.</li></ul>
         <p class="muted">Example: the API layer has the most smells in total (it is also by far the biggest module), but not the highest density.</p></div>
-      <table><tr><th>Module</th><th class="num">Lines</th><th class="num">Complexity</th><th class="num">Maintainability</th><th class="num">Duplication %</th><th class="num">Smells</th><th>Smell density</th></tr>${modRows}</table></div>
+      <table><tr><th>Module</th><th>Level</th><th class="num">Order</th><th class="num">Lines</th><th class="num">Cyclomatic complexity</th><th class="num">Maintainability</th><th class="num">Duplication %</th><th class="num">Smells</th><th>Smell density</th><th>Changed in runs (mean CC)</th></tr>${modRows}</table></div>
     <div class="panel"><h2>Tests at the start</h2><p class="lead">Which tests already pass before any refactoring. A refactoring must keep all of these passing.</p>
       <div class="facts">${tests}</div>${failing ? `<h3>Already failing at the start (bugs of the generated code)</h3><ul>${failing}</ul>` : ""}</div>
+    ${a.coverage ? `<div class="panel"><h2>Test coverage at the start</h2><p class="lead">${esc(a.coverage.scope || "")}</p><div class="facts">
+      <div class="fact"><b>${fmt(a.coverage.statement_coverage_pct, 1)} %</b><span>statements (${(a.coverage.covered_statements || 0).toLocaleString()} of ${(a.coverage.statements || 0).toLocaleString()})</span></div>
+      <div class="fact"><b>${fmt(a.coverage.branch_coverage_pct, 1)} %</b><span>branches (${(a.coverage.covered_branches || 0).toLocaleString()} of ${(a.coverage.branches || 0).toLocaleString()})</span></div>
+      <div class="fact"><b>${fmt(a.coverage.combined_coverage_pct, 1)} %</b><span>combined</span></div></div>
+      <p class="note">Unstable (flaky) tests left out of the comparison: ${(a.flaky || []).length ? a.flaky.map(esc).join(", ") : "none"}.</p></div>` : ""}
     <div class="panel"><h2>Tools and versions</h2><p class="lead">The same versions measure every result.</p>
-      <div class="facts">${Object.entries(a.tools || {}).map(([t, v]) => `<div class="fact"><b style="font-size:15px">${esc(t)}</b><span>${esc(v)}</span></div>`).join("")}</div></div>`;
+      <div class="facts">${Object.entries(a.tools || {}).map(([t, v]) => `<div class="fact"><b style="font-size:15px">${esc(t)}</b><span>${esc(v)}</span></div>`).join("")}</div></div>
+    ${(a.files || []).length ? `<div class="panel"><h2>Files of this measurement <span class="n">${a.files.length}</span></h2><p class="lead">Everything the analyzer wrote for this starting code; a click opens a file.</p>
+      <table class="files">${a.files.map(f => `<tr><td>${docLink(f.path, f.path.split("/").pop())}</td><td class="num">${f.size.toLocaleString()} B</td></tr>`).join("")}</table></div>` : ""}`;
 }
 
 // ---- metrics page: one metric at a time, across all runs ---------------------------------------------------------
@@ -1746,37 +1783,54 @@ function renderMetricsPage() {
   const m = METRICS.some(x => x[0] === state.metric) ? state.metric : METRICS[0][0];
   const [, label, digits] = METRICS.find(x => x[0] === m);
   const chips = METRICS.map(([id, l]) => `<button data-metric="${id}" class="${id === m ? "on" : ""}" style="--c:${METRIC_GUIDE[id].color}">${METRIC_GUIDE[id].icon} ${l}</button>`).join("");
-  // one row per finished run that has a result: start → result and the change in percent (comparable across codes)
-  const rows = state.runs.filter(r => r.status === "finished" && typeof (r.start_metrics || {})[m] === "number").map(r => {
-    const start = r.start_metrics[m];
-    const kept = typeof (r.best_metrics || {})[m] === "number" ? r.best_metrics[m] : (r.valid ? start : null);
-    return { r, start, after: kept, pct: kept === null || !start ? null : 100 * (kept - start) / Math.abs(start), status: (r.metric_status || {})[m] };
-  });
-  const maxAbs = Math.max(1, ...rows.map(x => Math.abs(x.pct || 0)));
+  // one row per run with a start value: the kept result (D15: its source is named) or, for a run that does not count,
+  // its last measured state in grey; the bar is % improvement on one labelled axis (positive = better, stats.py)
+  const unit = m === "duplication_pct" ? " points" : "";
+  const rows = state.runs.filter(r => typeof (r.start_metrics || {})[m] === "number").map(r => {
+    const start = r.start_metrics[m], kept = (r.kept_metrics || {})[m], last = ((r.last_measured || {}).metrics || {})[m];
+    const counted = typeof kept === "number", after = counted ? kept : typeof last === "number" ? last : null;
+    return { r, start, after, counted, imp: improvement(m, start, after), raw: after === null || !start ? null : 100 * (after - start) / Math.abs(start),
+             status: counted ? (r.metric_status || {})[m] : null };
+  }).filter(x => x.r.status === "finished" || x.after !== null);
+  const imps = rows.map(x => x.imp).filter(v => v !== null);
+  const step = niceStep(Math.max(...imps.map(Math.abs), 1) * 2, 4), M = Math.ceil(Math.max(...imps.map(Math.abs), step / 2) / step) * step;
   const bar = x => {
-    if (x.pct === null) return `<span class="muted">${x.r.valid === false ? "run did not count" : "no result"}</span>`;
-    const good = HIGHER.has(m) ? x.pct > 0 : x.pct < 0, w = Math.abs(x.pct) / maxAbs * 50;
-    const tone = x.status === "same" || Math.abs(x.pct) < 1e-9 ? "var(--muted)" : good ? "var(--good)" : "var(--bad)";
-    return `<div class="dbar"><span class="zero"></span><i style="width:${w}%;${x.pct < 0 ? `right:50%` : `left:50%`};background:${tone}"></i></div>`;
+    if (x.imp === null) return `<span class="muted">${x.r.valid === false ? "run did not count" : "no result"}</span>`;
+    const w = Math.abs(x.imp) / M * 50, tone = !x.counted ? "var(--muted)" : x.status === "same" ? "var(--muted)" : x.imp > 0 ? "var(--good)" : "var(--bad)";
+    return `<div class="dbar" title="${esc(pctText(x.imp))}"><span class="zero"></span><i style="width:${w}%;${x.imp < 0 ? `right:50%` : `left:50%`};background:${tone}${x.counted ? "" : ";opacity:.5"}"></i></div>
+      <span class="desc" style="text-align:${x.imp < 0 ? "left" : "right"}">${sgn(x.imp, 1)} %</span>`;
   };
+  const head = `<tr><td></td><td></td><td></td><td></td><td class="mut" style="font-size:11px;color:var(--muted)">
+    <div style="display:flex;justify-content:space-between"><span>${sgn(-M, 0)} % · worse</span><span>0</span><span>better · ${sgn(M, 0)} %</span></div></td></tr>`;
   const groups = VIEWS.map(id => {
-    const list = rows.filter(x => x.r.approach === id);
-    if (!list.length) return "";
-    return `<tr class="grp"><td colspan="5">${APPROACH[id].name}</td></tr>` + list.map(x => `<tr>
-      <td><span title="${esc(idTip(x.r))}">${esc(runName(x.r))}</span><span class="desc">${esc(seriesOf(x.r).one)} · ${esc(codeOf(x.r).label)}</span></td>
-      <td class="num">${fmt(x.start, digits)}</td><td class="num">${x.after === null ? "–" : fmt(x.after, digits)}</td>
-      <td class="num">${x.pct === null ? "–" : `<span class="${x.status === "improved" ? "good" : x.status === "worse" ? "bad" : "muted"}">${sgn(x.pct, 1)} %</span>`}</td>
-      <td style="width:34%">${bar(x)}</td></tr>`).join("");
+    const mine = rows.filter(x => x.r.approach === id);
+    if (!mine.length) return "";
+    return `<tr class="grp"><td colspan="5">${APPROACH[id].name}</td></tr>` + SERIES_ORDER.map(s => {
+      const list = mine.filter(x => (x.r.series || "other") === s).sort((a, b) => a.r.run_id.localeCompare(b.r.run_id, undefined, { numeric: true }));
+      return list.length ? `<tr><td colspan="5" class="muted" style="font-size:12px">${esc(SERIES[s].label)}</td></tr>` + list.map(x => `<tr class="${x.counted ? "" : "muted"}">
+        <td><span title="${esc(idTip(x.r))}">${esc(runName(x.r))}</span><span class="desc">${esc(seriesOf(x.r).one)} · ${esc(codeOf(x.r).label)}${x.r.role && x.r.role.kind === "analysis" ? " · ★ run of the analysis" : ""}</span></td>
+        <td class="num">${fmt(x.start, digits)}</td>
+        <td class="num" title="${esc(x.counted ? "Kept result: " + (x.r.kept_source || "") : "")}">${x.after === null ? "–" : fmt(x.after, digits)}${x.counted ? "" : `<span class="desc">last measured${x.r.last_measured ? ` (${x.r.last_measured.module !== null && x.r.last_measured.module !== undefined ? "module " + x.r.last_measured.module + ", check " + x.r.last_measured.round : "round " + x.r.last_measured.round}), run not counted` : ""}</span>`}</td>
+        <td class="num">${x.after === null ? "–" : `<span class="${x.status === "improved" ? "good" : x.status === "worse" ? "bad" : "muted"}">${sgn(x.after - x.start, digits)}${unit}</span><span class="desc">${sgn(x.raw, 1)} % of the start</span>`}</td>
+        <td style="width:30%">${bar(x)}</td></tr>`).join("") : "";
+    }).join("");
   }).join("");
+  // per approach: the mean as before (valid finished runs, absolute) next to the mean % improvement of its counted rows
   const c = state.compare || {};
+  const avgRows = VIEWS.map(id => { const list = rows.filter(x => x.r.approach === id && x.counted && x.imp !== null);
+    const mean = list.length ? list.reduce((s, x) => s + x.imp, 0) / list.length : null;
+    return `<tr><td>${esc(APPROACH[id].name)}</td><td class="num">${list.length}</td><td class="num">${delta(m, ((c[id] || {}).deltas || {})[m], digits)}${unit}</td>
+      <td class="num">${mean === null ? "–" : sgn(mean, 1) + " %"}</td></tr>`; }).join("");
   const means = changeChart(m, label, digits, VIEWS.map(id => ({ label: APPROACH[id].name, short: APPROACH[id].abbr, v: ((c[id] || {}).deltas || {})[m] ?? null })));
   return `<div class="pagehead"><h1>Metrics</h1>${ask("metrics")}<p>Pick a metric to see what it means and how it changed in every run.</p></div>${scopeLine()}
     <div class="mchips">${chips}</div>
     <div class="mgrid"><div>${metricCard(m)}</div>
-      <div><div class="panel"><h2>Average change per approach</h2><p class="lead">Valid runs only; a run that kept no change counts as 0.</p><div class="charts" style="grid-template-columns:1fr">${means}</div></div></div></div>
+      <div><div class="panel"><h2>Average change per approach</h2><p class="lead">Valid runs only; a run that kept no change counts as 0. Runs shown: ${esc(SCOPE[state.include] || "")} — the Comparison page has the analysis selection.</p>
+        <table><tr><th>Approach</th><th class="num">n</th><th class="num">Mean change</th><th class="num">Mean % improvement</th></tr>${avgRows}</table>
+        <details><summary>As a chart (as before)</summary><div class="charts" style="grid-template-columns:1fr">${means}</div></details></div></div></div>
     <div class="panel"><h2>${esc(label)} in every run</h2>
-      <p class="lead">Value in the starting code, value of the kept result, and the change in percent. The bar shows the change: right of the line is up, left is down; green is better, red is worse.</p>
-      ${rows.length ? `<table><tr><th>Run</th><th class="num">Start</th><th class="num">Result</th><th class="num">Change</th><th></th></tr>${groups}</table>` : `<p class="muted">No finished run yet.</p>`}
+      <p class="lead">Value in the starting code, the kept result (grey: the last measured state of a run that does not count), the change in the metric's unit and in percent of the start, and the bar: % improvement on one axis, right is better.</p>
+      ${rows.length ? `<table><tr><th>Run</th><th class="num">Start</th><th class="num">Kept result</th><th class="num">Change</th><th>% improvement</th></tr>${head}${groups}</table>` : `<p class="muted">No finished run yet.</p>`}
       <p class="note">Runs on the pilot code and on the full code start from different values, so compare the percent change, not the raw numbers.</p></div>`;
 }
 
@@ -2069,6 +2123,9 @@ document.addEventListener("click", e => {
   if (se) { state.sc = state.sc || {}; state.sc[se.dataset.series] = !state.sc[se.dataset.series]; save(); render(); return; }
   const gvb = e.target.closest("[data-gv]");
   if (gvb) { state.gv = gvb.dataset.gv; save(); render(); return; }
+  const bs = e.target.closest("[data-base]");
+  if (bs) { state.base = bs.dataset.base; state.smell = null; state.sall = false; load(true); return; }
+  if (e.target.closest("[data-sall]")) { e.preventDefault(); state.sall = true; render(); return; }
   const ms = e.target.closest("[data-modsort]");
   if (ms) { state.modsort = ms.dataset.modsort; render(); return; }
   const sm = e.target.closest("[data-smell]");

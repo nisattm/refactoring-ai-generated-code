@@ -369,6 +369,20 @@ def test_comparison_by_scope_keeps_the_old_numbers():
     assert dashboard.compare_view(runs, selection, "real")["n"] == 5 and dashboard.compare_view(runs, selection, "?")["scope"] == "analysis"
 
 
+def test_analyzer_defaults_to_the_code_the_runs_used(tmp_path):
+    root = tmp_path / "experiments"
+    write_module_run(root, baseline="results/baseline/final/v0-ai-baseline-ct")
+    view = dashboard.analyzer_view(root, None)
+    assert view["selected"] == "results/baseline/final/v0-ai-baseline-ct" and view["runs_from_here"] == ["mm09"]
+    chosen = next(b for b in view["baselines"] if b["id"] == view["selected"])
+    assert chosen["characterization"] == {"feedback": 30, "heldout": 28}               # 905 / 795 with the 58
+    assert any(b["trial"] for b in view["baselines"])                                  # trial baselines selectable
+    types = {t["id"]: t["status"] for t in view["smell_types"]}
+    assert len(types) == 23 and types["S06"] == "metric" and types["S01"] == "counted" and types["S04"] == "not_measured"
+    assert view["order"] == [9, 14, 10, 17, 23] and view["smells_total"] == len(view["smells"])   # nothing cut
+    assert dashboard.Dashboard.doc(view["files"][0]["path"]) is not None                # its files can be opened
+
+
 def write_record(root: Path, approach: str, run_id: str, **fields) -> None:
     folder = root / approach / run_id
     folder.mkdir(parents=True)

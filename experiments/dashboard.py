@@ -875,26 +875,51 @@ def read_csv_rows(path: Path, limit: int = 100_000) -> list[dict]:
 
 
 def baselines(root: Path) -> list[dict]:
-    """The measurements of the starting code: the final baselines and every baseline a run used, newest code first."""
+    """The measurements of the starting code: the final baselines, the trial baselines and every baseline a run used,
+    with the runs that started from each."""
     found: dict[str, Path] = {}
-    final = REPO / "results" / "baseline" / "final"
-    for summary_file in sorted(final.glob("*/summary.json")) if final.is_dir() else []:
-        found[summary_file.parent.as_posix()] = summary_file.parent
+    for kind in ("final", "trial"):
+        base = REPO / "results" / "baseline" / kind
+        for summary_file in sorted(base.glob("*/summary.json")) if base.is_dir() else []:
+            found[summary_file.parent.resolve().as_posix()] = summary_file.parent
+    used: dict[str, list[str]] = {}
     for folder in find_runs(root).values():
         record = read_json(folder / "run.json") or {}
         path = repo_path(record.get("baseline"))
         if path and (path / "summary.json").is_file():
-            found.setdefault(path.as_posix(), path)
+            found.setdefault(path.resolve().as_posix(), path)
+            used.setdefault(path.resolve().as_posix(), []).append(record.get("run_id"))
     out = []
-    for path in found.values():
+    for key, path in found.items():
         summary = read_json(path / "summary.json") or {}
         try:
-            name = path.relative_to(REPO).as_posix()
+            name = path.resolve().relative_to(REPO.resolve()).as_posix()
         except ValueError:
             name = path.as_posix()
+        rows = read_csv_rows(path / "tests.csv")
+        tests = {s: sum(1 for r in rows if r.get("set") == s) for s in SETS}
+        chars = {s: sum(1 for r in rows if r.get("set") == s and r.get("type") == "Characterization") for s in SETS}
+        modules = [r for r in read_csv_rows(path / "modules.csv") if r.get("status", "generated") == "generated"]
         out.append({"id": name, "label": summary.get("label") or path.name, "code_sha": (summary.get("code_sha") or "")[:12],
-                    "sloc": (summary.get("secondary") or {}).get("sloc"), "final": "/final/" in f"/{name}/"})
-    return sorted(out, key=lambda b: (not b["final"], b["label"]))
+                    "sloc": (summary.get("secondary") or {}).get("sloc"), "final": "/final/" in f"/{name}/",
+                    "trial": "/trial/" in f"/{name}/", "modules": len(modules), "tests": tests, "characterization": chars,
+                    "runs": sorted(used.get(key, [])), "measured_at": summary.get("started_at")})
+    return sorted(out, key=lambda b: (not b["final"], b["trial"], b["label"]))
+
+
+def smell_types(counts: dict, not_measured: list) -> list[dict]:
+    """All 23 smell types of docs/smell-catalog.md with their status in this measurement: counted (with the count),
+    measured as its own metric (S06, duplication) or not measured, with the tool or the reason from the catalog."""
+    out = []
+    for line in read_text(REPO / "docs" / "smell-catalog.md", 400_000).splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if len(cells) >= 6 and re.fullmatch(r"S\d\d", cells[0]) and not any(o["id"] == cells[0] for o in out):
+            sid = cells[0]
+            status = ("counted" if sid in (counts or {}) else "metric" if sid == "S06"
+                      else "not_measured" if sid in (not_measured or []) else "other")
+            out.append({"id": sid, "name": cells[1], "category": cells[2], "level": cells[3],
+                        "tool": re.sub(r"\*\*|`", "", cells[5]), "status": status, "count": (counts or {}).get(sid)})
+    return out
 
 
 def baseline_facts(baseline_id: str) -> dict:
@@ -922,7 +947,9 @@ def analyzer_view(root: Path, baseline_id: str | None) -> dict:
     """What the code quality analyzer measured on a starting code: size, the five metrics, smells by type and where
     they are, every module, the tests at the start and the tool versions."""
     options = baselines(root)
-    chosen = next((b for b in options if b["id"] == baseline_id), options[0] if options else None)
+    # by default the starting code the most runs used (the full code with characterization tests), not the first one
+    usual = max(options, key=lambda b: (len(b["runs"]), b["final"]), default=None)
+    chosen = next((b for b in options if b["id"] == baseline_id), usual)
     if not chosen:
         return {"baselines": [], "selected": None}
     path = (REPO / chosen["id"]).resolve() if not Path(chosen["id"]).is_absolute() else Path(chosen["id"])
@@ -943,12 +970,43 @@ def analyzer_view(root: Path, baseline_id: str | None) -> dict:
                                         "mean_cognitive", "mi_weighted", "smells", "smells_per_ksloc",
                                         "duplication_pct")}
                for row in read_csv_rows(path / "modules.csv") if row.get("status", "generated") == "generated"]
+    # the processing order of the module runs from this code, and each module's change in those runs (final code)
+    order, changes = [], {}
+    runs = find_runs(root)
+    for rid in chosen["runs"]:
+        folder = next((f for f in runs.values() if f.name == rid), None)
+        record = read_json(folder / "run.json") if folder else None
+        if not record or record.get("mode") != "modules":
+            continue
+        order = order or record.get("order") or []
+        if record.get("status") != "finished" or not record.get("valid"):
+            continue
+        final = (record.get("final") or {}).get("best") or {}
+        after = module_rows(folder / rel_folder(final.get("folder")) / "analysis" / "modules.csv") if final.get("folder") else {}
+        for no, row in after.items():
+            before = next((m for m in modules if m["module_no"] == str(no)), None)
+            if before:
+                own_b, own_a = own_metrics({**before, "smells": before.get("smells")}), own_metrics(row)
+                changes.setdefault(str(no), []).append({"run_id": rid, **{m: (own_a[m] - own_b[m]) if own_a.get(m) is not None
+                                                        and own_b.get(m) is not None else None for m in PRIMARY}})
+    def shown(p: Path) -> str:
+        try:
+            return p.resolve().relative_to(REPO.resolve()).as_posix()
+        except ValueError:            # a baseline outside the repository (tests): its absolute path
+            return p.as_posix()
+    files = sorted(({"path": shown(p), "size": p.stat().st_size} for p in path.iterdir() if p.is_file()),
+                   key=lambda f: f["path"]) if path.is_dir() else []
     return {"baselines": options, "selected": chosen["id"], "label": summary.get("label"), "growth": growth(options),
             "code_sha": summary.get("code_sha"), "measured_at": summary.get("started_at"),
             "primary": summary.get("primary"), "smell_counts": summary.get("smell_counts"),
             "size": {k: sec.get(k) for k in ("files", "sloc", "loc", "cc_units", "classes", "clones")},
             "not_measured": sec.get("not_measured"), "tools": summary.get("tool_versions"),
-            "modules": modules, "smells": smells[:2000], "smells_total": len(smells), "tests": tests, "failing": failing}
+            "modules": modules, "smells": smells, "smells_total": len(smells), "tests": tests, "failing": failing,
+            "smell_types": smell_types(summary.get("smell_counts") or {}, sec.get("not_measured") or []),
+            "characterization": chosen["characterization"], "runs_from_here": chosen["runs"],
+            "coverage": {k: v for k, v in (read_json(path / "coverage_summary.json") or {}).items() if k != "by_package"} or None,
+            "flaky": [line for line in read_text(path / "flaky.txt", 200_000).splitlines() if line.strip() and not line.startswith("#")],
+            "order": order, "module_changes": changes, "files": files}
 
 
 def compare_approaches(summaries: list[dict]) -> dict:
@@ -1208,7 +1266,7 @@ def placeholders(table: dict[str, dict], found_ids: set[str]) -> list[dict]:
 
 PREVIEW_BYTES = 200_000
 DOC_ROOTS = ("results/analysis/week7/", "results/check/week7/", "results/experiments/", "docs/decisions/",
-             "metrics/cost-log.csv")
+             "metrics/cost-log.csv", "results/baseline/")
 DOC_KINDS = {".md", ".csv", ".json", ".txt", ".svg", ".log", ".patch", ".diff"}
 
 
