@@ -226,6 +226,8 @@ svg.strip text.ml { fill: var(--ink); font-weight: 600; } svg.strip text.v { fil
 svg.strip text.mut, .chart svg text.mut { fill: var(--muted); font-size: 11.5px; }
 .chart svg text.bad { fill: var(--bad); font-size: 14px; }
 .charts.wide { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+th .desc { display: block; font-weight: 400; }
+.mtable td.num { white-space: nowrap; }
 .viewtoggle { display: inline-flex; gap: 4px; margin-left: auto; }
 .viewtoggle button { font: inherit; font-size: 12px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); padding: 2px 10px; border-radius: 12px; cursor: pointer; }
 .viewtoggle button.on { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
@@ -461,7 +463,7 @@ try { const saved = JSON.parse(localStorage.getItem("dash2") || "{}"); Object.as
 if (VIEWS.includes(state.view)) { state.approach = state.view; state.view = "runs"; }
 if (!["metrics", "analyzer", "runs", "compare"].includes(state.view)) state.view = "runs";
 if (!VIEWS.includes(state.approach)) state.approach = "single";
-if (!["overview", "tests", "rounds"].includes(state.rtab)) state.rtab = "overview";
+if (!["overview", "tests", "modules", "rounds"].includes(state.rtab)) state.rtab = "overview";
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const md = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>");
@@ -768,13 +770,18 @@ function renderDetail() {
     ${settings ? `<details><summary>Run settings (as recorded in run.json)</summary><table>${settings}</table></details>` : ""}
   </div>`;
   const nTests = state.tests && state.tests.cases ? state.tests.cases.filter(c => !["passed", "fixed", "skipped"].includes(c.status)).length : 0;
+  // module mode: a Modules tab (the module checks are in it, also as a flat list); whole project: the Rounds tab
+  const modular = d.mode === "modules" && (d.modules || []).length;
+  const tab = modular ? state.rtab : state.rtab === "modules" ? "rounds" : state.rtab;
   const tabs = [["overview", "Overview"], ["tests", `Tests${nTests ? ` <span class="tn bad">${nTests}</span>` : ""}`],
-                ["rounds", d.approach === "single" ? "Calls & timeline" : "Rounds, calls & timeline"]];
-  html += `<div class="rtabs">${tabs.map(([id, l]) => `<button data-rtab="${id}" class="${state.rtab === id ? "on" : ""}">${l}</button>`).join("")}</div>`;
+                ...(modular ? [["modules", `Modules <span class="n">${d.modules.length}</span>`], ["rounds", "Calls & timeline"]]
+                            : [["rounds", (d.rounds_detail || []).length ? "Rounds, calls & timeline" : "Calls & timeline"]])];
+  html += `<div class="rtabs">${tabs.map(([id, l]) => `<button data-rtab="${id}" class="${tab === id ? "on" : ""}">${l}</button>`).join("")}</div>`;
   html += renderLive(d);
-  if (state.rtab === "overview") html += renderResult(d) + renderProblems(d) + renderChanges(d) + renderMetrics(d) + progressCharts(d);
-  else if (state.rtab === "tests") html += renderTests(d);
-  else html += renderRounds(d) + renderCalls(d) + renderTimeline(d);
+  if (tab === "overview") html += renderResult(d) + renderProblems(d) + renderChanges(d) + renderMetrics(d) + progressCharts(d);
+  else if (tab === "tests") html += renderTests(d);
+  else if (tab === "modules") html += renderModules(d);
+  else html += (modular ? "" : renderRounds(d)) + renderCalls(d) + renderTimeline(d);
   return html;
 }
 
@@ -1247,25 +1254,150 @@ function showCase(id) {
 }
 
 // ---- rounds, calls, timeline -------------------------------------------------------------------------------------
-function renderRounds(d) {
-  if (!(d.rounds_detail || []).length || d.approach === "single") return "";
+function renderRounds(d, flat = false) {
+  if (!(d.rounds_detail || []).length) return "";
+  const modular = d.mode === "modules";
   const rows = d.rounds_detail.map(r => {
-    const verdict = r.accepted === true ? `<span class="good">kept</span>` : r.accepted === false ? `<span class="bad">${d.approach === "multiagent" ? "not kept" : "undone"}</span>` : "–";
+    const verdict = r.accepted === true ? `<span class="good">kept</span>` : r.accepted === false ? `<span class="bad">${modular ? "failed" : d.approach === "multiagent" ? "not kept" : "undone"}</span>` : "–";
     // one column per metric: the change of the whole project against the start at this check (a running total)
     const changes = METRICS.map(([m, , digits]) => { const v = r.metrics[m]; return `<td class="num">${v ? delta(m, v.delta, digits, v.status) : "–"}</td>`; }).join("");
-    const why = r.accepted === false ? esc((r.accept_reasons || []).join("; ")) : "";
+    // module mode decides on the module check only (tests, analyzer, API); the metric rule is recorded, not applied (D17)
+    const why = r.accepted === false ? esc(((modular ? r.stopper_reasons : r.accept_reasons) || []).join("; ")) : "";
+    const rule = modular && (r.accept_reasons || []).length ? `<div class="note muted" title="ADR 006, M-d: in module mode the metrics do not decide">metric rule (recorded, did not decide): ${esc(r.accept_reasons.join("; "))}</div>` : "";
     const name = r.module !== null && r.module !== undefined
       ? `${r.round}<span class="desc" style="display:block" title="${esc(r.tag || "")}">${esc(r.label)}</span>` : `<span title="${esc(r.tag || "")}">${r.round}</span>`;
-    return `<tr><td>${name}</td><td>${r.source ? esc(r.source) : "call " + r.call}</td><td>${verdict}${why ? `<div class="note">${why}</div>` : ""}</td>
+    return `<tr><td>${name}</td><td>${r.source ? esc(r.source) : "call " + r.call}</td><td>${verdict}${why ? `<div class="note">${why}</div>` : ""}${rule}</td>
       <td class="num">${r.regressions.length ? `<span class="bad">${r.regressions.length}</span>` : 0}</td>${changes}<td class="num">${mins(r.wall_s)}</td></tr>
       ${r.feedback ? `<tr><td></td><td colspan="${5 + METRICS.length}"><details><summary>Test feedback Claude received after this round</summary><pre>${esc(r.feedback)}</pre></details></td></tr>` : ""}`;
   }).join("");
-  const lead = d.approach === "multiagent"
+  const lead = modular
+    ? "One row per module check, in the order they ran: the tests of the module and of the modules that import it, the analyzer and the API check. A check is kept when no test broke and the API is unchanged; the metrics are recorded but do not decide (ADR 006, M-d)."
+    : d.approach === "multiagent"
     ? "Code saved and measured each time the orchestrator ran the tests; the best round is kept."
+    : d.approach === "single" ? "One call and one measured round; the round is kept when nothing broke and no metric got worse."
     : "One round per Claude call that changed code; a round that makes things worse is undone.";
-  return `<div class="panel"><h2>Rounds ${q("rounds", "Rounds and the keep rule")}</h2><p class="lead">${lead} The metric columns are the change of the whole project against the start at that point (a running total).</p><table>
-    <tr><th>Round</th><th>${d.approach === "multiagent" ? "From" : "Call"}</th><th>Decision</th><th class="num">Tests broken</th>${METRICS.map(([m, label, , desc]) => `<th class="num" title="${esc(desc)}">${esc(label)}</th>`).join("")}<th class="num">Measuring time</th></tr>
+  return `<div class="${flat ? "" : "panel"}">${flat ? "" : `<h2>Rounds ${q("rounds", "Rounds and the keep rule")}</h2>`}<p class="lead">${lead} The metric columns are the change of the whole project against the start at that point (a running total).</p><table>
+    <tr><th>${modular ? "Check" : "Round"}</th><th>${d.approach === "multiagent" && !modular ? "From" : "Call"}</th><th>Decision</th><th class="num">Tests broken</th>${METRICS.map(([m, label, , desc]) => `<th class="num" title="${esc(desc)}">${esc(label)}</th>`).join("")}<th class="num">Measuring time</th></tr>
     ${rows}</table></div>`;
+}
+
+// ---- Modules tab (module mode): run → module → attempt → round / module call ----------------------------------
+const RESULT = { passed: ["passed", "good"], no_change: ["no change", "muted"], skipped: ["skipped after 3 attempts", "bad"],
+                 unfinished: ["unfinished", "bad"], not_reached: ["not reached", "muted"] };
+const SKIP = { analyzer_none: "the Analyzer found nothing to improve, so there was no call", analyzer_missing: "the Analyzer wrote no usable findings for it, so there was no call" };
+const filePath = p => `<span class="id" title="File of this run on disk">${esc(p)}</span>`;
+function renderModules(d) {
+  const mods = d.modules || [], N = mods.length;
+  const metric = METRICS.some(x => x[0] === state.mm) ? state.mm : "mean_cc";
+  const [, mlabel, mdigits] = METRICS.find(x => x[0] === metric);
+  const calls = Object.fromEntries((d.calls_detail || []).map(c => [c.number, c]));
+  // the effect of an attempt: the whole project at its check minus the whole project at the previous kept check
+  const total = a => a.check ? a.check.metrics_total : null, effect = {};
+  let prev = d.start_metrics || {};
+  (d.rounds_detail || []).filter(r => r.module !== null && r.module !== undefined).forEach(r => {
+    const tot = Object.fromEntries(METRICS.map(([m]) => [m, ((r.metrics || {})[m] || {}).after]));
+    effect[r.module + "-" + r.attempt] = Object.fromEntries(METRICS.map(([m]) => [m, typeof tot[m] === "number" && typeof prev[m] === "number" ? tot[m] - prev[m] : null]));
+    if (r.accepted === true) prev = tot;
+  });
+  const counts = d.module_results || {};
+  const head = `<p class="lead">The ${N} modules in the order they were processed (fewest dependents first, ADR 006 M-a). Every module got a new session; a module that failed its check started again from its clean state, at most 3 attempts. Click a row for its attempts${d.approach === "iterative" ? ", rounds" : d.approach === "multiagent" ? ", Refactoring and Reviewer calls" : ""} and files.</p>
+    <p><b>${esc(moduleLine(d))}</b></p>`;
+  const picker = `<label class="toolbar" style="margin:6px 0">Metric in the table: <select id="mm">${METRICS.map(([m, l]) => `<option value="${m}" ${m === metric ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
+    <span class="muted" style="font-size:12px">all five are in the opened row and in the tooltips</span></label>`;
+  const rows = mods.map(m => {
+    // the row shows the attempt whose code was kept; a module without one (skipped, unfinished) shows its attempts only
+    // when the row is opened, so a failed attempt never reads as the module's effect
+    const keptA = m.attempts.find(a => a.passed) || null;
+    const [rword, rcls] = RESULT[m.result] || [m.result, ""];
+    const word = m.result === "passed" && m.attempts.length > 1 ? "passed after a retry" : rword;
+    const dots = m.attempts.map(a => `<span class="${a.passed ? "good" : "bad"}" title="Attempt ${a.attempt}: ${a.passed ? "passed" : "failed"}">${a.passed ? "●" : "○"}</span>`).join("") + `<span class="muted">${"·".repeat(Math.max(0, 3 - m.attempts.length))}</span>`;
+    const eff = keptA ? (effect[m.no + "-" + keptA.attempt] || {}) : {};
+    const tot = keptA ? total(keptA) : null;
+    const own = m.module_metrics || {};
+    const effTip = METRICS.map(([x, l, dg]) => `${l}: ${eff[x] === null || eff[x] === undefined ? "–" : sgn(eff[x], dg)}`).join("\n");
+    const ownTip = METRICS.map(([x, l, dg]) => `${l}: ${fmt((own.start || {})[x], dg)} → ${fmt((own.final || {})[x], dg)}`).join("\n");
+    const mine = (d.calls_detail || []).filter(c => c.module === m.no);
+    const usd = mine.reduce((s, c) => s + (c.usd || 0), 0), secs = mine.reduce((s, c) => s + (c.wall_s || 0), 0);
+    const ma = m.attempts.flatMap(a => a.ma || []);
+    const extra = d.approach === "iterative" ? (() => { const rs = m.attempts.flatMap(a => a.rounds || []); return rs.length ? `${rs.filter(r => r.accepted).length} kept / ${rs.length} rounds` : "–"; })()
+      : d.approach === "multiagent" ? (ma.length ? `${ma.flatMap(x => x.reviewer_verdicts || []).map(v => v === "APPROVE" ? "✓" : v === "REJECT" ? "✗" : "?").join("")} · ${ma.reduce((s, x) => s + (x.returns || 0), 0)} returned · ${ma.reduce((s, x) => s + (x.test_runs || 0), 0)} test runs` : "–") : "";
+    const t = m.tests || {};
+    return `<tr class="case-row" data-mopen="${m.no}"><td class="num">${m.position}</td>
+      <td><b>${esc(moduleLabel(d, m.no, false))}</b> ${m.level ? `<span class="chip" title="Complexity level of the module in the dataset (simple, medium, complex): a label of the study design, not a measurement">${esc(m.level)}</span>` : ""}
+        <span class="desc">${t.cases !== undefined ? `${t.cases} module tests · ${esc(t.source || "")}${(t.modules || []).length ? " · modules " + t.modules.join(", ") : ""}${t.note ? " · " + esc(t.note) : ""}` : ""}</span></td>
+      <td><span class="${rcls}">${esc(word)}</span>${m.skip_kind ? `<span class="desc">${esc(SKIP[m.skip_kind] || m.skip_kind)}</span>` : ""}</td>
+      <td style="letter-spacing:2px">${m.attempts.length ? dots : "–"}</td>
+      <td class="num">${keptA && keptA.check && keptA.check.diff_lines !== null && keptA.check.diff_lines !== undefined ? keptA.check.diff_lines : "–"}</td>
+      <td class="num" title="${esc(effTip)}">${eff[metric] === null || eff[metric] === undefined ? "–" : delta(metric, eff[metric], mdigits)}</td>
+      <td class="num">${tot ? `${fmt(tot[metric], mdigits)} <span class="muted">(${pctText(improvement(metric, (d.start_metrics || {})[metric], tot[metric]))})</span>` : "–"}</td>
+      <td class="num" title="${esc(ownTip)}">${fmt((own.start || {})[metric], mdigits)} → ${fmt((own.final || {})[metric], mdigits)}</td>
+      <td class="num">${mine.length || "–"}</td><td class="num">${usd ? "$" + fmt(usd) : "–"}</td><td class="num">${secs ? mins(secs) : "–"}</td>
+      ${d.approach !== "single" ? `<td>${extra}</td>` : ""}</tr>
+      ${state.mopen && state.mopen.has(m.no) ? `<tr><td></td><td colspan="${d.approach !== "single" ? 11 : 10}">${moduleDetail(d, m, calls, effect)}</td></tr>` : ""}`;
+  }).join("");
+  const table = `<table class="mtable"><tr><th class="num" title="Place in the processing order">#</th><th>Module</th><th>Result</th><th title="● passed · ○ failed · · not needed">Attempts</th>
+    <th class="num" title="Lines of the diff of the kept attempt">Diff lines</th>
+    <th class="num" title="Change of the whole project caused by this module: its check minus the previous kept check">Effect on the project<span class="desc">${esc(mlabel)}</span></th>
+    <th class="num" title="The whole project at this module's check, against the start (a running total)">Project after this module<span class="desc">vs start</span></th>
+    <th class="num" title="The module's own metric in the starting code and in the final code (analyzer modules.csv)">Module itself<span class="desc">start → final</span></th>
+    <th class="num">Calls</th><th class="num">Cost</th><th class="num">Claude time</th>${d.approach === "iterative" ? "<th>Rounds</th>" : d.approach === "multiagent" ? `<th title="Reviewer verdicts: ✓ approve, ✗ reject (sent back), ? unreadable">Reviewer</th>` : ""}</tr>${rows}</table>`;
+  const flat = state.mflat;
+  return `${renderAnalyzerCall(d)}<div class="panel"><h2>Modules ${q("rounds", "Module checks and attempts")}
+      <span class="viewtoggle"><button data-mflat="0" class="${flat ? "" : "on"}">By module</button><button data-mflat="1" class="${flat ? "on" : ""}">All module checks (flat)</button></span></h2>
+    ${head}${flat ? renderRounds(d, true) : picker + table}</div>`;
+}
+
+function moduleDetail(d, m, calls, effect) {
+  const findings = (((d.analyzer_call || {}).modules) || []).find(x => x.no === m.no);
+  const parts = [];
+  if (m.findings_file || findings) parts.push(`<p class="note">Analyzer findings: ${findings ? esc(findings.status) + (findings.lines !== undefined ? `, ${findings.lines} lines` : "") : ""}${m.findings_file ? " · " + filePath(m.findings_file) : ""}</p>`);
+  if (m.paths) parts.push(`<p class="note">Files of the module: ${m.paths.map(filePath).join(", ")}</p>`);
+  if (!m.attempts.length) parts.push(`<p class="muted">${m.result === "not_reached" ? "The run stopped before it reached this module." : "No attempt was made."}</p>`);
+  m.attempts.forEach(a => {
+    const c = a.check || {}, eff = effect[m.no + "-" + a.attempt] || {};
+    const metricRows = METRICS.map(([x, l, dg]) => `<tr><td>${esc(l)}</td><td class="num">${fmt((c.metrics_total || {})[x], dg)} <span class="muted">(${pctText(improvement(x, (d.start_metrics || {})[x], (c.metrics_total || {})[x]))})</span></td>
+      <td class="num">${eff[x] === null || eff[x] === undefined ? "–" : delta(x, eff[x], dg)}</td><td class="num">${fmt(((m.module_metrics || {}).start || {})[x], dg)} → ${fmt((c.metrics_own || {})[x], dg)}</td></tr>`).join("");
+    const callList = (a.calls || []).map(n => { const k = calls[n] || {}; return `#${n} ${esc(k.role_label || k.kind || "")} · ${mins(k.wall_s)} · ${k.usd ? "$" + fmt(k.usd) : "–"}${k.discarded ? ` · <span class="bad">discarded (${esc(k.discarded.by)})</span>` : ""}`; }).join("<br>");
+    const rounds = (a.rounds || []).map(r => `<tr><td>${r.round}</td><td>#${r.call}</td><td>${r.accepted ? `<span class="good">kept</span>` : `<span class="bad">undone</span>`}${(r.reasons || []).length ? `<div class="note">${esc(r.reasons.join("; "))}</div>` : ""}
+        ${r.metric_rule ? `<div class="note muted" title="ADR 006, M-d">metric rule (recorded, did not decide): ${r.metric_rule.accepted ? "would keep" : "would undo"}${(r.metric_rule.reasons || []).length ? " — " + esc(r.metric_rule.reasons.join("; ")) : ""}</div>` : ""}</td>
+        <td class="num">${r.regressions ?? "–"}</td><td class="num">${mins(r.wall_s)}</td>
+        <td>${r.feedback && r.feedback.text ? `<details><summary>${r.feedback_lines ?? ""} lines of feedback</summary><pre>${esc(r.feedback.text)}${r.feedback.truncated ? "\n… (longer on disk)" : ""}</pre></details>` : `<span class="muted">no feedback (nothing broke)</span>`}</td></tr>`).join("");
+    const ma = (a.ma || []).map(x => `<div class="casebox" style="margin-top:6px"><dl>
+        <dt>Module call</dt><dd>#${x.call} · ${esc(x.status || "")} · ${mins(x.wall_s)} · ${x.usd ? "$" + fmt(x.usd) : "–"}${x.interrupted_by_limit && Object.keys(x.interrupted_by_limit).length ? ` · interrupted by the limit: ${esc(JSON.stringify(x.interrupted_by_limit))}` : ""}</dd>
+        <dt>Refactoring / Reviewer</dt><dd>${x.refactoring_calls ?? "–"} refactoring call(s), ${x.reviewer_calls ?? "–"} reviewer call(s); verdicts ${esc((x.reviewer_verdicts || []).join(", ") || "–")}; sent back ${x.returns ?? 0} time(s)</dd>
+        <dt>Findings</dt><dd>${esc(x.findings_status || "–")}${x.findings_read === false ? " (not read)" : ""}</dd>
+        <dt>Test runs</dt><dd>${x.test_runs ?? 0}${(x.test_snapshots || []).map(s => `<br>run ${s.run}: ${esc(s.status)}${(s.new_failures || []).length ? `, new failures ${s.new_failures.map(cid => caseLink({ case: cid })).join(", ")}` : ", no new failure"}${s.feedback_file ? " · " + filePath(s.feedback_file) : ""}`).join("")}</dd>
+        <dt>Reads outside the module</dt><dd>${Object.entries(x.outside_module_reads || {}).map(([role, v]) => `${esc(role)} ${v.count}: ${esc((v.targets || []).join(", "))}`).join("<br>") || "none"}</dd>
+        <dt>Usage by role</dt><dd>${Object.entries(x.usage_by_role || {}).map(([role, v]) => `${esc(role)}: ${esc(Object.entries(v).map(([k, n]) => k + " " + n).join(", "))}`).join("<br>") || "–"}</dd>
+        <dt>Blocked · read-only shell</dt><dd>${(x.blocked || []).length ? esc(JSON.stringify(x.blocked)) : "none"} · ${esc(JSON.stringify(x.read_only_shell_by_role || {}))}</dd>
+        <dt>Tokens</dt><dd>${esc(Object.entries(x.tokens || {}).map(([k, n]) => k.replace("_tokens", "") + " " + Number(n).toLocaleString()).join(", "))}</dd></dl></div>`).join("");
+    parts.push(`<h3>Attempt ${a.attempt} of 3 — <span class="${a.passed ? "good" : "bad"}">${a.passed ? "passed its module check" : "failed its module check"}</span></h3>
+      ${(c.stopper_reasons || a.reasons || []).length ? `<p class="note">Why: ${esc((c.stopper_reasons || a.reasons).join("; "))}</p>` : ""}
+      <div class="meta"><div><span>Calls</span><b style="font-weight:400">${callList || "–"}</b></div>
+        <div><span>Changed outside the module (undone, M-b)</span><b>${a.outside_module_changes ?? 0}</b></div>
+        <div><span>Diff lines</span><b>${c.diff_lines ?? "–"}</b></div><div><span>Check</span><b>${c.index ?? "–"}${c.accepted === true ? " · kept" : c.accepted === false ? " · not kept" : ""}</b><em>${esc((c.code_sha || "").slice(0, 12))}${a.tag ? " · tag " + esc(a.tag) : ""}</em></div></div>
+      ${c.metrics_total ? `<table><tr><th>Metric</th><th class="num">Whole project at this check</th><th class="num">Effect of this attempt</th><th class="num">Module itself: start → this attempt</th></tr>${metricRows}</table>` : ""}
+      ${Object.keys(a.files || {}).length ? `<p class="note">Files: ${Object.entries(a.files).map(([k, p]) => `${{ retry: "retry note (sent to the next attempt)", feedback: "test feedback", openapi_diff: "API differences", diff_patch: "diff" }[k] || k}: ${filePath(p)}`).join(" · ")}</p>` : ""}
+      ${rounds ? `<table><tr><th>Round</th><th>Call</th><th>Decision</th><th class="num">Tests broken</th><th class="num">Time</th><th>Feedback Claude got</th></tr>${rounds}</table>` : ""}${ma}`);
+  });
+  return `<div class="casebox">${parts.join("")}</div>`;
+}
+
+// Multi-Agent module mode: the one Analyzer call that wrote the findings for every module
+function renderAnalyzerCall(d) {
+  const a = d.analyzer_call;
+  if (!a) return "";
+  const own = (d.calls_detail || []).filter(c => /^Analyzer/.test(c.role_label || ""));
+  const statuses = {};
+  (a.modules || []).forEach(m => { statuses[m.status] = (statuses[m.status] || 0) + 1; });
+  return `<div class="panel"><h2>Analyzer call</h2><p class="lead">Before the modules, one Analyzer call read the whole code and wrote a findings section for every module; the Refactoring subagent of each module saw only its own section.</p>
+    <div class="meta">${own.map(c => `<div><span>${esc(c.role_label)} #${c.number}</span><b>${mins(c.wall_s)} · ${c.usd ? "$" + fmt(c.usd) : "–"}</b></div>`).join("")}
+      <div><span>Findings per module</span><b>${esc(Object.entries(statuses).map(([s, n]) => `${n} ${s}`).join(", ") || "–")}</b></div>
+      <div><span>Modules skipped</span><b>${esc(Object.entries(a.analyzer_skip_counts || {}).map(([k, n]) => `${k} ${n}`).join(", ") || "–")}</b></div>
+      <div><span>Retries</span><b>${(a.retries || []).length}</b>${(a.retries || []).length ? `<em>${esc(JSON.stringify(a.retries))}</em>` : ""}</div>
+      <div><span>Blocked · unexpected</span><b>${(a.blocked || []).length} · ${(a.unexpected || []).length}</b></div></div>
+    ${Object.keys(a.usage_by_role || {}).length ? `<p class="note">Usage by role: ${esc(Object.entries(a.usage_by_role).map(([r, v]) => r + " " + JSON.stringify(v)).join("; "))}</p>` : ""}
+    ${(a.analyzer_skips || []).length ? `<p class="note">Skipped: ${a.analyzer_skips.map(s => esc(`module ${s.module} (${s.reason}${s.note ? ": " + s.note : ""})`)).join("; ")}</p>` : ""}</div>`;
 }
 
 function renderCalls(d) {
@@ -1609,9 +1741,14 @@ document.addEventListener("click", e => {
   const v = e.target.closest("[data-view]");
   if (v) { e.preventDefault(); state.view = v.dataset.view; state.key = null; state.detail = null; state.tests = null; state.tm = null; save(); render(); load(true); return; }
   const item = e.target.closest("[data-key]");
-  if (item) { state.key = item.dataset.key; state.detail = null; state.tests = null; state.tm = null; state.tq = ""; state.open.clear(); save(); render(); load(true); return; }
+  if (item) { state.key = item.dataset.key; state.detail = null; state.tests = null; state.tm = null; state.tq = ""; state.open.clear(); state.mopen = new Set(); save(); render(); load(true); return; }
   const c = e.target.closest("[data-case]");
   if (c) { e.preventDefault(); showCase(c.dataset.case); return; }
+  const mo = e.target.closest("[data-mopen]");
+  if (mo && !e.target.closest("a, summary, select")) { const no = Number(mo.dataset.mopen); state.mopen = state.mopen || new Set();
+    state.mopen.has(no) ? state.mopen.delete(no) : state.mopen.add(no); render(); return; }
+  const mf = e.target.closest("[data-mflat]");
+  if (mf) { state.mflat = mf.dataset.mflat === "1"; render(); return; }
   const rt = e.target.closest("[data-rtab]");
   if (rt) { state.rtab = rt.dataset.rtab; save(); render(); return; }
   const mt = e.target.closest("[data-metric]");
@@ -1629,6 +1766,7 @@ document.addEventListener("input", e => {
 });
 document.addEventListener("change", e => {
   if (e.target.id === "ts") { state.ts = e.target.value; save(); renderTestsBody(); }
+  if (e.target.id === "mm") { state.mm = e.target.value; render(); }
   if (e.target.id === "base") { state.base = e.target.value; state.smell = null; load(true); }
   if (e.target.id === "tm") { state.tm = e.target.value; state.testsKey = null; state.open.clear(); load(true); }
 });
