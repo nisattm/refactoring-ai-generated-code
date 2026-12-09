@@ -50,7 +50,11 @@ Some problems do not cause a compile error and still pass the tests, but the cod
 
 - **Sampling by requirement (added 29 October).** About 40,000 lines cannot be scored by hand. Refactoring may split, merge or rename code, so units are sampled by **behavior**, not by name: from each of the 14 modules, 3 requirement IDs are drawn at random with a fixed, recorded seed. For each requirement, the scored code is the application code executed by that requirement's tests (found with coverage.py dynamic contexts), in the baseline and in every result. This gives a mapping that survives refactoring.
 - Two team members score independently and blind (they do not know which approach produced the code); agreement is reported with Cohen's kappa.
-- Optional LLM judge with the same rubric. In Wang et al. (2025), LLM-as-a-judge correlated with human scores at 68.51 (Pearson) for code generation (Abstract), so it complements but does not replace human raters. Claude judging Claude's own output may be biased; a different model should be considered.
+- Optional LLM judge with the same rubric. In Wang et al. (2025), LLM-as-a-judge correlated with human scores at 68.51 (Pearson) for code generation (Abstract), so it complements but does not replace human raters. Claude judging Claude's own output may be biased.
+- **Two layers (decided 8 December 2026, [`decisions/006`](decisions/006-week7-module-mode.md), addendum of that day).** With 29 modules the sample above is 29 × 3 = 87 requirements; with the starting code and one run per approach (sm02, im01, mm03) that is 348 units, too many to score by hand. Every unit is cut to the requirement's own module (`rubric.py units --own-module`).
+  - *Human raters:* Fatima and Işıl, blind and independent; they read the code themselves and ask no AI tool. Both simple modules, 4 medium and 4 complex modules at random, 1 requirement each, drawn from inside the 87 (`rubric.py human`): 10 requirements × 4 versions = 40 units. Agreement: Cohen's kappa. The total number of lines per rater is given before scoring starts.
+  - *LLM judge:* all 348 units, the same rubric, **Claude Opus 5.5** in Claude Code, no tools, one call per requirement with its four units under their random codes (`rubric.py judge`; the model, the prompt and its hash are recorded). The code was written by Claude Sonnet 5.5, so the judge is from the same family: no other vendor's model is used, and this stays a threat to validity. Agreement with the human raters is measured on the 40 shared units (the human package is a part of the judge's package under the same codes, `rubric.py subset`). The judge's scores are reported next to the human scores, not without them.
+  - İlay prepares the packages and holds the key, so she does not score.
 
 ## 2. Thresholds
 
@@ -97,13 +101,17 @@ Test results are additionally reported per case type (Normal, Boundary, Error, P
 
 ## 5. Statistical analysis
 
-- **Unit of analysis:** one run = one approach applied once to the same baseline. The number of runs per approach is set after the pilot, because Claude Code Pro usage limits are not published (see [`decisions/002`](decisions/002-single-lms-claude-code.md)).
-- **Comparing the three approaches:** Kruskal-Wallis test per metric; if significant, pairwise Mann-Whitney U tests with Holm correction.
-- **Effect size:** Cliff's delta.
-- **Uncertainty:** 95% bootstrap confidence intervals of the median.
-- **Before vs. after within an approach:** Wilcoxon signed-rank test on module-level values (baseline vs. result).
-- **Quality–cost trade-off (Week 8):** primary metric change plotted against tokens and time per successful refactoring.
-- **Limitation:** with one project, the sample size per approach equals the number of runs. With few runs, tests have little power, so effect sizes and descriptive results are reported first. Module-level values are not independent observations (modules depend on each other and are refactored together); this is stated as a limitation.
+**Plan of 8 December 2026: one run per approach** ([`decisions/006`](decisions/006-week7-module-mode.md), addendum of that day; [`scripts/stats.py`](../scripts/stats.py); output in [`results/analysis/week7/stats/`](../results/analysis/week7/stats/report.md)).
+
+- **Runs of the analysis:** each approach is represented by its first valid main run (lowest repetition number among the valid main runs started from `v0-ai-baseline` with the prompts of M-e and M-f): Single sm02, Iterative im01, Multi-Agent mm03. The other valid main runs of an approach (Single sm03–sm05) give the range of a repeated run.
+- **Run level (descriptive):** for every primary metric change and every cost measure, the value of each run of the analysis next to the range of its approach. Run-level tests (Kruskal-Wallis, pairwise Mann-Whitney U with Holm, Cliff's delta, bootstrap interval of the median) are made only when every approach has at least `--min-runs` runs (default 5); with one run per approach they are not made.
+- **Module level (exploratory):** the change of each of the 29 modules is a paired observation of the three approaches. Friedman test over the three approaches (modules as blocks, tie-corrected statistic, chi-square p; `module_comparison.csv`), then Wilcoxon signed-rank tests of each pair with the Holm correction over the three pairs of a metric, with the number of modules in which each approach did better (`module_comparison_pairs.csv`).
+- **Before vs. after within a run:** Wilcoxon signed-rank test on module-level values (baseline vs. result), exploratory.
+- **Per complexity level:** the change of each run per level (simple, medium, complex; the simple level has two modules and is descriptive only).
+- **Quality–cost trade-off:** improvement of each primary metric in percent against the cost (USD at list price) and the Claude time of every run; no combined score.
+- **Limitations:** one project and one run per approach: a difference between approaches cannot be tested on the run level, and the run-to-run spread of Iterative and Multi-Agent is unknown (only Single's is measured). Module-level values are not independent observations (modules depend on each other and are refactored in one run), so module-level p-values are not confirmatory.
+
+**Earlier plan (until 8 December 2026).** One run = one observation; five runs per approach (ADR 006, K5). Kruskal-Wallis test per metric; if significant, pairwise Mann-Whitney U tests with Holm correction; Cliff's delta as effect size; 95 % bootstrap confidence intervals of the median. `stats.py` still applies it when every approach has `--min-runs` runs.
 
 ## 6. Functional correctness
 
