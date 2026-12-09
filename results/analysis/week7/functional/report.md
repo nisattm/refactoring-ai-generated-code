@@ -12,16 +12,28 @@ Selection: start `v0-ai-baseline`, mode `modules`, valid runs only.
 | iterative | 1 | 1 of 1 | 0 | 0 (0–0) | 0 | 1 of 1 |
 | multiagent | 1 | 1 of 1 | 0 | 0 (0–0) | 0 | 1 of 1 |
 
+## Per case type
+
+Cases passing at the start and at the end of each run of the analysis, by case type (`type` in `tests.csv`); in brackets the confirmed regressions of that type. Single range: passing cases over all Single runs (minimum–maximum).
+
+| Type | Cases | Start | sm02 (single) | im01 (iterative) | mm03 (multiagent) | Single range |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Normal | 898 | 897 | 897 | 897 | 897 | 897–897 |
+| Boundary | 264 | 264 | 264 | 264 | 264 | 264–264 |
+| Error | 469 | 469 | 469 | 469 | 469 | 468–469 |
+| Scenario | 11 | 11 | 11 | 11 | 11 | 11–11 |
+| Characterization | 58 | 58 | 58 | 58 | 58 | 58–58 |
+
 ## Per run
 
 | Run | Approach | Outcome | Modules passed / unchanged / skipped | Feedback before → after | Held-out before → after | Confirmed | Unconfirmed | Flaky excluded |
 | --- | --- | --- | --- | --- | --- | ---: | ---: | ---: |
-| sm02 | single | success | 29 / 0 / 0 | 905 → 905 | 794 → 794 | 0 | 0 | 0 |
+| **sm02** (analysis) | single | success | 29 / 0 / 0 | 905 → 905 | 794 → 794 | 0 | 0 | 0 |
 | sm03 | single | success | 29 / 0 / 0 | 905 → 905 | 794 → 794 | 0 | 0 | 0 |
 | sm04 | single | success | 29 / 0 / 0 | 905 → 905 | 794 → 794 | 0 | 0 | 0 |
 | sm05 | single | failed | 29 / 0 / 0 | 905 → 905 | 794 → 793 | 1 | 0 | 0 |
-| im01 | iterative | success | 29 / 0 / 0 | 905 → 905 | 794 → 794 | 0 | 0 | 0 |
-| mm03 | multiagent | success | 29 / 0 / 0 | 905 → 905 | 794 → 794 | 0 | 0 | 0 |
+| **im01** (analysis) | iterative | success | 29 / 0 / 0 | 905 → 905 | 794 → 794 | 0 | 0 | 0 |
+| **mm03** (analysis) | multiagent | success | 29 / 0 / 0 | 905 → 905 | 794 → 794 | 0 | 0 | 0 |
 
 ## Regressions
 
