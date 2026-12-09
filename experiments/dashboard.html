@@ -1858,6 +1858,7 @@ function renderPipeline(main) {
   if (main.querySelector("#pipeline-frame")) return;
   main.innerHTML = `<div class="pagehead"><h1>Pipeline</h1>${ask("pipeline")}<p>From the dataset to the report: click a box to open it, filter by approach, or play the step-by-step walkthrough. <a href="/graph" target="_blank">Open it full screen in a new tab</a>.</p></div>
     <iframe id="pipeline-frame" src="/graph" title="Pipeline graph of the experiment" class="pipeline"></iframe>`;
+  main.querySelector("#pipeline-frame").addEventListener("load", syncFrameTheme);
 }
 
 // ---- Start here: the experiment in one page, the result, a map of every run, what is running now -----------------
@@ -2331,6 +2332,14 @@ function applyTheme() {
   const t = THEMES.includes(state.theme) ? state.theme : "auto";
   if (t === "auto") document.documentElement.removeAttribute("data-theme"); else document.documentElement.setAttribute("data-theme", t);
   document.getElementById("theme").textContent = THEME_LABEL[t];
+  syncFrameTheme();
+}
+// the pipeline graph in its frame follows the dashboard's theme, not only the computer's (it reads data-theme too)
+function syncFrameTheme() {
+  const f = document.getElementById("pipeline-frame"), root = f && f.contentDocument && f.contentDocument.documentElement;
+  if (!root) return;
+  const t = THEMES.includes(state.theme) ? state.theme : "auto";
+  if (t === "auto") root.removeAttribute("data-theme"); else root.setAttribute("data-theme", t);
 }
 document.getElementById("theme").addEventListener("click", () => {
   state.theme = THEMES[(THEMES.indexOf(state.theme || "auto") + 1) % THEMES.length]; save(); applyTheme();
