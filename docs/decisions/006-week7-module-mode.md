@@ -169,3 +169,15 @@ Each approach is represented by its **first valid main run** (rule: the lowest r
 8. **Different accounts and computers.** Single ran on exp-1, Iterative on exp-2 and Multi-Agent on nisa-max, each on its own computer with its own build of the Docker image. Model (claude-sonnet-5-5), effort (high) and Claude Code version (2.1.308) are the same in all three. The number of usage-limit cuts depends on the account.
 9. **The shell rule changed between runs** (#207, see above).
 10. **The LLM judge is from the family of the model that wrote the code** (Claude Opus 5.5 judging code of Claude Sonnet 5.5); a judge of another vendor needs an account the team does not have. Its scores are reported next to the human scores and are not used without them.
+
+## Addendum (2026-12-09): rubric scored by the LLM judge only
+
+**Decision (Nisa, 9 December 2026).** The human layer of the rubric (addendum of 8 December) is dropped: the raters do not have the time to read the 40 units (7,199 lines each) themselves. The rubric is scored **only by the LLM judge**, Claude Opus 5.5, through `scripts/rubric.py judge` (no tools, empty working folder, coded package, model and prompt recorded), on all 348 units. Scores are not given in a chat or by hand-run sessions outside the script, so every score has the same prompt, model and record.
+
+- **Consistency of the judge instead of agreement of raters.** The 40 units of the human sample (`rubric.py human` and `subset`, as recorded) are scored a second time by the judge in separate calls (`rubric.py judge` on the subset package, into its own output folder). Cohen's kappa between the two passes (`rubric.py kappa`) is reported as the **judge's self-consistency**. It is not inter-rater reliability and is not called so.
+- **Reporting.** Rubric results are reported as "scores of an LLM judge (Claude Opus 5.5)", never as human scores. No human score exists, so the judge's agreement with human raters is not measured.
+- Fatima and Işıl have no rubric task. İlay runs the judge and keeps the key as before.
+
+### Additional threats to validity (rubric)
+
+11. **No human scores.** The design and logic rubric rests on one LLM judge only. Its scores are not checked against human raters, and the judge is from the family of the model that wrote the code (threat 10). The rubric result is therefore the weakest result of the study and is reported as such.
