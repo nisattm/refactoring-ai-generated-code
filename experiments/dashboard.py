@@ -296,7 +296,136 @@ def summary(key: str, folder: Path) -> dict | None:
         "deltas": deltas, "metric_status": status, "current": events[-1]["text"] if events else "",
         "regressions": best.get("regressions"), "tests_modules": record.get("tests_modules"),
         "last_event_at": events[-1].get("at") if events else None,
+        **structure(record, folder),
     }
+
+
+# --- what kind of run, how far it got, what it kept (fields added for the clearer page; none replaces another) ---
+
+CODES = {"v0-ai-baseline": ("full", "Full code"), "ce03f54": ("pilot", "Pilot code")}
+
+
+def code_of(record: dict) -> dict:
+    """The starting code: the full code (tag v0-ai-baseline, 29 modules) or the pilot code (commit ce03f54)."""
+    ref, sha = record.get("start_ref") or "", record.get("start_sha") or ""
+    found = CODES.get(ref) or next((v for k, v in CODES.items() if sha.startswith(k)), (None, None))
+    return {"id": found[0], "label": found[1] or f"Code {sha[:12] or ref or '?'}", "ref": ref, "sha": sha[:12]}
+
+
+def series_of(code_id: str | None, mode: str) -> str:
+    """Main runs (full code, module by module, ADR 006), whole-project runs on the full code (Weeks 5-6), pilot runs.
+    From the code and the mode, not the folder: scale-s01 lies in the pilot folder but starts from the full code."""
+    if code_id == "pilot":
+        return "pilot"
+    if code_id == "full":
+        return "main" if mode == "modules" else "whole_project"
+    return "other"
+
+
+def module_progress(record: dict) -> dict:
+    """Module mode: results per module in the processing order. ``module_results`` of run.json is kept as written;
+    this also counts the modules passed after a retry, the unfinished one and those never reached (mm01, sm01)."""
+    order, modules = record.get("order") or [], record.get("modules") or []
+    results = {"passed": 0, "passed_after_retry": 0, "no_change": 0, "skipped": 0, "unfinished": 0,
+               "not_reached": max(len(order) - len(modules), 0)}
+    for module in modules:
+        result = module.get("result")
+        if result in ("passed", "no_change", "skipped"):
+            results[result] += 1
+            if result == "passed" and len(module.get("attempts") or []) > 1:
+                results["passed_after_retry"] += 1
+        else:
+            results["unfinished"] += 1
+    return {"modules_total": len(order), "module_results": results,
+            "progress": {"reached": len(modules), "of": len(order)}}
+
+
+def discarded_calls(record: dict) -> list[int]:
+    """Calls cut by the usage limit (their attempt started again) or dropped with a crashed attempt."""
+    numbers = {c.get("number") for c in record.get("calls", []) if c.get("status") == "limit"}
+    for cut in (record.get("limit_cuts") or []) + (record.get("network_retries") or []):
+        numbers.update(cut.get("discarded_calls") or [])
+    return sorted(n for n in numbers if isinstance(n, int))
+
+
+def duration_s(record: dict) -> float | None:
+    try:
+        start = dt.datetime.fromisoformat(record["started_at"])
+        return round((dt.datetime.fromisoformat(record["finished_at"]) - start).total_seconds(), 1)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def kept(record: dict, mode: str) -> tuple[dict | None, str | None]:
+    """The metrics of the code the run kept and where they come from (D15). Module mode: the final code, i.e. the last
+    accepted module check (ADR 006 M-d). Whole project: the best round, or the starting code when no round was kept."""
+    if record.get("status") != "finished" or record.get("valid") is False:
+        return None, None
+    best = {m: ((record.get("best_facts") or {}).get("primary", {}).get(m) or {}).get("after") for m in PRIMARY}
+    if mode == "modules":
+        return (best, "final code (module mode)") if any(v is not None for v in best.values()) else (None, None)
+    if not any(r.get("accepted") is True for r in record.get("rounds", [])):
+        start = record.get("baseline_primary") or {}
+        return {m: start.get(m) for m in PRIMARY}, "start: no round kept"
+    return best, f"best round {record.get('best_round')}"
+
+
+def improvement_pct(start: dict, after: dict | None) -> dict:
+    """Percent improvement against the start, positive is better (MI sign flipped): scripts/stats.py's formula."""
+    out = {}
+    for m in PRIMARY:
+        s, a = start.get(m), (after or {}).get(m)
+        if not isinstance(s, (int, float)) or not isinstance(a, (int, float)) or s == 0:
+            out[m] = None
+            continue
+        change = (a - s) / s * 100
+        out[m] = round(change if m in HIGHER_IS_BETTER else -change, 2) + 0.0   # + 0.0: no "-0.0"
+    return out
+
+
+def last_measured(record: dict) -> dict | None:
+    """The newest measured state of a run that did not end with a counted result (running, stopped, invalid)."""
+    if record.get("status") == "finished" and record.get("valid") is not False:
+        return None
+    for r in reversed(record.get("rounds", [])):
+        primary = (r.get("facts") or {}).get("primary")
+        if primary:
+            return {"round": r.get("round"), "module": r.get("module"), "attempt": r.get("attempt"),
+                    "accepted": r.get("accepted"), "metrics": {m: (primary.get(m) or {}).get("after") for m in PRIMARY}}
+    return None
+
+
+def csv_rows(folder: Path, run_id: str) -> list[dict]:
+    """Every row of this run in the runs.csv beside its approach folder (m01c has two: invalid, then rejudged)."""
+    path = folder.parent.parent / "runs.csv"
+    try:
+        with path.open(newline="", encoding="utf-8") as handle:
+            return [row for row in csv.DictReader(handle) if row.get("run_id") == run_id]
+    except OSError:
+        return []
+
+
+def structure(record: dict, folder: Path) -> dict:
+    mode = "modules" if record.get("mode") == "modules" else "whole_project"
+    code = code_of(record)
+    numbers = discarded_calls(record)
+    kept_metrics, kept_source = kept(record, mode)
+    out = {
+        "mode": mode, "code": code, "series": series_of(code["id"], mode),
+        "repetition": record.get("repetition") or None,
+        "modules_total": None, "module_results": None, "progress": None,
+        "duration_s": duration_s(record), "wait_s": record.get("wait_s"),
+        "limit_cuts": len(record.get("limit_cuts") or []), "calls_discarded": numbers,
+        "usd_lost": round(sum(c.get("usd_diff") or 0 for c in record.get("calls", []) if c.get("number") in numbers), 4),
+        "kept_metrics": kept_metrics, "kept_source": kept_source,
+        "improvement_pct": improvement_pct(record.get("baseline_primary") or {}, kept_metrics),
+        "last_measured": last_measured(record),
+        "csv_rows": csv_rows(folder, record["run_id"]),
+        "has_notes": any(folder.glob("*.md")) or bool(record.get("note") or record.get("notes")),
+    }
+    if mode == "modules":
+        out.update(module_progress(record))
+    return out
 
 
 def detail(key: str, folder: Path) -> dict | None:

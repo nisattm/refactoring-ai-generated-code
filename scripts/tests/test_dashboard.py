@@ -121,6 +121,108 @@ def test_running_run_without_its_engine_is_stopped(tmp_path, monkeypatch):
     assert dashboard.mark_stopped(dict(data), None, folder)["status"] == "running"
 
 
+# The keys the API returned before the fields for the clearer page were added: none may disappear (plan, PR 1).
+SUMMARY_KEYS = {"accepted", "account", "approach", "best_metrics", "calls", "claude_s", "current", "deltas",
+                "finished_at", "group", "key", "metric_status", "outcome", "reasons", "regressions", "rounds", "run_id",
+                "start_metrics", "start_ref", "start_sha", "started_at", "status", "tests_modules", "usd", "valid",
+                "window"}
+DETAIL_KEYS = SUMMARY_KEYS | {"best_round", "best_tag", "budget", "calls_detail", "changes", "effort", "events", "final",
+                              "live", "model", "roles", "rounds_detail", "stop_reason"}
+COMPARE_KEYS = {"claude_min", "deltas", "outcomes", "runs", "success", "usd", "valid", "window_used"}
+
+
+def test_no_api_key_disappears(tmp_path, monkeypatch):
+    root = make_runs(tmp_path, monkeypatch)
+    board = dashboard.Dashboard(root, tmp_path / ".run.lock")
+    data = board.runs("all")
+    assert {"compare", "lock", "root", "runs"} <= set(data)
+    for listed in data["runs"]:
+        assert SUMMARY_KEYS <= set(listed), SUMMARY_KEYS - set(listed)
+        assert DETAIL_KEYS <= set(board.run(listed["key"])), DETAIL_KEYS - set(board.run(listed["key"]))
+    for approach in dashboard.APPROACHES:
+        assert COMPARE_KEYS <= set(data["compare"][approach])
+    write_module_run(root)
+    assert SUMMARY_KEYS <= set(board.run("multiagent/mm09")) and DETAIL_KEYS <= set(board.run("multiagent/mm09"))
+
+
+def metrics(**after):
+    return {"primary": {m: {"after": v} for m, v in after.items()}}
+
+
+START = {"mean_cc": 3.0, "mean_cognitive": 2.0, "mi_weighted": 40.0, "duplication_pct": 3.0, "smell_count": 360}
+
+
+def write_module_run(root: Path, **changes) -> Path:
+    """A hand-written module-mode Multi-Agent record (shape of run_modules.py): module 9 passed, module 14 passed
+    after a retry, module 10 skipped after 3 attempts, module 17 unfinished, module 23 not reached; one call cut by the
+    usage limit."""
+    folder = root / "multiagent" / "mm09"
+    folder.mkdir(parents=True, exist_ok=True)
+    attempt = lambda n, ok: {"attempt": n, "calls": [n], "passed": ok, "reasons": [] if ok else ["openapi"]}  # noqa: E731
+    record = {
+        "approach": "multiagent", "run_id": "mm09", "repetition": "2", "mode": "modules", "order": [9, 14, 10, 17, 23],
+        "max_attempts": 3, "start_ref": "v0-ai-baseline", "start_sha": "3bd14129262d562e9f66eb899737119ce7d6c586",
+        "started_at": "2026-12-06T16:00:00+03:00", "finished_at": "2026-12-07T04:30:00+03:00",
+        "status": "finished", "outcome": "success", "valid": True, "baseline_primary": START,
+        "best_facts": metrics(mean_cc=2.4, mean_cognitive=1.5, mi_weighted=42.0, duplication_pct=1.5, smell_count=354),
+        "modules": [
+            {"no": 9, "name": "Search", "attempts": [attempt(1, True)], "result": "passed"},
+            {"no": 14, "name": "API layer", "attempts": [attempt(1, False), attempt(2, True)], "result": "passed"},
+            {"no": 10, "name": "Notifications", "attempts": [attempt(k, False) for k in (1, 2, 3)], "result": "skipped"},
+            {"no": 17, "name": "Digital resources", "attempts": [attempt(1, False)]}],
+        "rounds": [{"round": 1, "module": 9, "attempt": 1, "accepted": True,
+                    "facts": metrics(mean_cc=2.9, mean_cognitive=1.9, mi_weighted=40.5, duplication_pct=2.9,
+                                     smell_count=358)}],
+        "calls": [{"number": 1, "kind": "analyzer-prep", "status": "finished", "usd_diff": 7.5, "wall_s": 1800},
+                  {"number": 2, "kind": "multiagent-m09-a1", "status": "limit", "usd_diff": 4.0, "wall_s": 5400},
+                  {"number": 3, "kind": "multiagent-m09-a1", "status": "finished", "usd_diff": 2.0, "wall_s": 600}],
+        "limit_cuts": [{"module": 9, "kind": "five_hour", "discarded_calls": [2]}], "wait_s": 3600.0, "pauses": 1,
+        "events": [{"at": "2026-12-07T04:30:00+03:00", "text": "final check: success"}],
+        **changes}
+    (folder / "run.json").write_text(json.dumps(record))
+    return folder
+
+
+def test_module_run_structure(tmp_path):
+    folder = write_module_run(tmp_path)
+    (tmp_path / "runs.csv").write_text("run_id,approach,repetition,note\nmm09,multiagent,2,first\nmm09,multiagent,2,"
+                                       "rejudged\nsm09,single,1,\n")
+    s = dashboard.summary("multiagent/mm09", folder)
+    assert (s["mode"], s["series"], s["repetition"]) == ("modules", "main", "2")
+    assert s["code"] == {"id": "full", "label": "Full code", "ref": "v0-ai-baseline", "sha": "3bd14129262d"}
+    assert s["modules_total"] == 5 and s["progress"] == {"reached": 4, "of": 5}
+    assert s["module_results"] == {"passed": 2, "passed_after_retry": 1, "no_change": 0, "skipped": 1,
+                                   "unfinished": 1, "not_reached": 1}
+    assert s["duration_s"] == 12.5 * 3600 and s["wait_s"] == 3600.0 and s["limit_cuts"] == 1
+    assert s["calls_discarded"] == [2] and s["usd_lost"] == 4.0
+    assert s["kept_source"] == "final code (module mode)" and s["kept_metrics"]["smell_count"] == 354
+    assert s["improvement_pct"] == {"mean_cc": 20.0, "mean_cognitive": 25.0, "mi_weighted": 5.0,
+                                    "duplication_pct": 50.0, "smell_count": 1.67}
+    assert s["last_measured"] is None
+    assert [r["note"] for r in s["csv_rows"]] == ["first", "rejudged"]                # every row of the run
+    assert s["has_notes"] is False
+    (folder / "NOTE.md").write_text("stopped by hand")
+    assert dashboard.summary("multiagent/mm09", folder)["has_notes"] is True
+
+
+def test_kept_result_and_last_measured(tmp_path):
+    stopped = dashboard.summary("multiagent/mm09", write_module_run(
+        tmp_path, status="running", outcome=None, valid=None, finished_at=None, best_facts=None))
+    assert stopped["kept_metrics"] is None and stopped["duration_s"] is None
+    assert stopped["last_measured"] == {"round": 1, "module": 9, "attempt": 1, "accepted": True, "metrics": {
+        "mean_cc": 2.9, "mean_cognitive": 1.9, "mi_weighted": 40.5, "duplication_pct": 2.9, "smell_count": 358}}
+    # whole project, no round kept: the starting code is the result, not the measured round (D15)
+    whole = dashboard.summary("multiagent/mm09", write_module_run(
+        tmp_path, mode=None, order=None, modules=None, outcome="no_improvement",
+        rounds=[{"round": 1, "accepted": False, "facts": metrics(smell_count=361)}],
+        best_facts=metrics(smell_count=361)))
+    assert (whole["mode"], whole["series"], whole["module_results"]) == ("whole_project", "whole_project", None)
+    assert whole["kept_source"] == "start: no round kept" and whole["kept_metrics"] == START
+    assert whole["improvement_pct"]["smell_count"] == 0.0 and whole["best_metrics"]["smell_count"] == 361
+    pilot = dashboard.summary("multiagent/mm09", write_module_run(tmp_path, start_ref="ce03f54", start_sha="ce03f54ab"))
+    assert pilot["series"] == "pilot" and pilot["code"]["label"] == "Pilot code"
+
+
 def test_compare_counts_only_finished_runs(tmp_path, monkeypatch):
     root = make_runs(tmp_path, monkeypatch)
     board = dashboard.Dashboard(root, tmp_path / ".run.lock")
