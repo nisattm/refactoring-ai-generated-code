@@ -329,8 +329,9 @@ def test_notes_and_files_stay_inside_their_folder(tmp_path):
         pass                                                                        # no symlinks on this system
     assert board.file("unknown/run", "NOTE.md") is None
     assert board.doc("docs/decisions/006-week7-module-mode.md")["path"] == "docs/decisions/006-week7-module-mode.md"
+    assert dashboard.Dashboard.doc("docs/metrics.md")["path"] == "docs/metrics.md"     # the Guide links to the docs
     for bad in ("README.md", "experiments/dashboard.py", "results/analysis/week7/../../../README.md",
-                "docs/decisions/../plan.md", "results/experiments/../../experiments/common.py"):
+                "docs/../README.md", "results/experiments/../../experiments/common.py", "docs/decisions/../../.git/config"):
         assert dashboard.Dashboard.doc(bad) is None, bad
 
 

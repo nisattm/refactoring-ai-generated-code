@@ -1265,7 +1265,7 @@ def placeholders(table: dict[str, dict], found_ids: set[str]) -> list[dict]:
 # --- notes, reports and files of a run (read-only; every path is checked to stay inside its folder) ----------------
 
 PREVIEW_BYTES = 200_000
-DOC_ROOTS = ("results/analysis/week7/", "results/check/week7/", "results/experiments/", "docs/decisions/",
+DOC_ROOTS = ("results/analysis/week7/", "results/check/week7/", "results/experiments/", "docs/",
              "metrics/cost-log.csv", "results/baseline/")
 DOC_KINDS = {".md", ".csv", ".json", ".txt", ".svg", ".log", ".patch", ".diff"}
 
@@ -1386,6 +1386,25 @@ class Dashboard:
                      for key, folder in found.items() if (s := summary(key, folder))]
         return compare_view(summaries, selection, scope)
 
+    def glossary(self) -> dict:
+        """For the Guide: which module the tests of each test-ID prefix belong to (T-LOAN → module 5), counted in the
+        starting code the most runs used, and the 29 modules with their level."""
+        options = baselines(self.root)
+        usual = max(options, key=lambda b: (len(b["runs"]), b["final"]), default=None)
+        path = repo_path(usual["id"]) if usual else None
+        prefixes: dict[str, dict] = {}
+        for row in read_csv_rows(path / "tests.csv") if path else []:
+            parts = (row.get("case") or "").split("-")
+            if len(parts) > 2:
+                entry = prefixes.setdefault(parts[1], {"prefix": parts[1], "cases": 0, "modules": {}})
+                entry["cases"] += 1
+                module = row.get("module") or "?"
+                entry["modules"][module] = entry["modules"].get(module, 0) + 1
+        modules = [{"no": r.get("module_no"), "name": r.get("module_name"), "level": r.get("level")}
+                   for r in (read_csv_rows(path / "modules.csv") if path else []) if r.get("status", "generated") == "generated"]
+        return {"baseline": usual["id"] if usual else None, "prefixes": sorted(prefixes.values(), key=lambda p: p["prefix"]),
+                "modules": modules}
+
     def notes(self, key: str) -> dict | None:
         """The run's hand-written notes, the Week 7 reports that name it, and every file of its folder."""
         folder = find_runs(self.root).get(key)
@@ -1449,6 +1468,8 @@ def handler_for(board: Dashboard):
                     self.send(404, b'{"error": "unknown run"}', "application/json")
                 else:
                     self.send(200, json.dumps(data).encode("utf-8"), "application/json")
+            elif url.path == "/api/glossary":
+                self.send(200, json.dumps(board.glossary()).encode("utf-8"), "application/json")
             elif url.path == "/api/compare":
                 data = board.compare((query.get("scope") or ["analysis"])[0])
                 self.send(200, json.dumps(data).encode("utf-8"), "application/json")

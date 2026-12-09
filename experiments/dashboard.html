@@ -229,6 +229,9 @@ svg.strip text.mut, .chart svg text.mut { fill: var(--muted); font-size: 11.5px;
 .charts.wide { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 th .desc { display: block; font-weight: 400; }
 .timeline.tall { max-height: 640px; }
+pre.tree { background: var(--soft); font-size: 12.5px; line-height: 1.5; }
+table.map td { vertical-align: top; } .chain { margin: 2px 0; } a.sq { text-decoration: none; cursor: pointer; }
+.q { width: 20px; height: 20px; font-size: 12px; }
 tr.selrow td { background: var(--accent-bg); }
 .sq { display: inline-block; font: 11.5px var(--mono); padding: 2px 6px; margin: 2px 0; border-radius: 4px; border: 2px solid var(--line); cursor: help; }
 .sq.ok { background: var(--good-bg); border-color: var(--good); color: var(--good); }
@@ -481,9 +484,11 @@ const FIELD = {
 
 let state = { view: "single", key: null, include: "all", runs: [], compare: {}, detail: null,
               tests: null, testsKey: null, tm: null, tf: "problems", ts: "all", tq: "", tall: false, open: new Set() };
-try { const saved = JSON.parse(localStorage.getItem("dash2") || "{}"); Object.assign(state, saved, { open: new Set() }); } catch (e) {}
+let firstVisit = true;
+try { const saved = JSON.parse(localStorage.getItem("dash2") || "{}"); firstVisit = !Object.keys(saved).length; Object.assign(state, saved, { open: new Set() }); } catch (e) {}
+if (firstVisit) state.view = "start";
 if (VIEWS.includes(state.view)) { state.approach = state.view; state.view = "runs"; }
-if (!["metrics", "analyzer", "runs", "compare"].includes(state.view)) state.view = "runs";
+if (!["start", "metrics", "analyzer", "runs", "compare"].includes(state.view)) state.view = "runs";
 if (!VIEWS.includes(state.approach)) state.approach = "single";
 if (!["overview", "tests", "modules", "rounds", "calls", "timeline", "notes"].includes(state.rtab)) state.rtab = "overview";
 
@@ -586,6 +591,12 @@ async function load(force) {
       state.analyzer = a.ok ? await a.json() : null;
       if (state.analyzer) state.base = state.analyzer.selected;
     }
+    if (state.view === "start") {      // the run map shows every run, whatever "Show" says
+      const [c, all] = await Promise.all([fetch("/api/compare?scope=analysis"), fetch("/api/runs?include=all")]);
+      state.cmp = c.ok ? await c.json() : null;
+      const a = all.ok ? await all.json() : null;
+      state.allRuns = a ? a.runs : []; state.allHeld = a ? a.placeholders || [] : [];
+    }
     if (state.view === "compare") {
       const r = await fetch(`/api/compare?scope=${encodeURIComponent(state.cscope || "analysis")}`);
       state.cmp = r.ok ? await r.json() : null;
@@ -603,7 +614,7 @@ async function load(force) {
     lastOk = new Date().toLocaleTimeString();
     const updated = document.getElementById("updated");
     updated.textContent = "Updated " + lastOk; updated.className = "";
-    const sig = JSON.stringify([state.view, state.approach, state.analyzer && state.analyzer.selected, state.key, state.runs, state.placeholders, state.cmp, state.detail, state.tests && state.tests.selected, state.tests && state.tests.counts]);
+    const sig = JSON.stringify([state.view, state.approach, state.analyzer && state.analyzer.selected, state.key, state.runs, state.placeholders, state.cmp, state.allRuns, state.detail, state.tests && state.tests.selected, state.tests && state.tests.counts]);
     if (force || sig !== lastSig) { lastSig = sig; render(); }
   } catch (e) {
     const updated = document.getElementById("updated");
@@ -613,7 +624,8 @@ async function load(force) {
 
 // ---- layout ----------------------------------------------------------------------------------------------------
 // [id, label, tooltip, the question the page answers]; grouped as in the top bar
-const NAV = [["Runs", [["runs", "🧪 Experiment Runs", "Every refactoring run of the three approaches", "What did each run do, module by module?"]]],
+const NAV = [["Start", [["start", "🏁 Start here", "The experiment in one page, its result, and a map of every run", "What is this experiment and what came out?"]]],
+             ["Runs", [["runs", "🧪 Experiment Runs", "Every refactoring run of the three approaches", "What did each run do, module by module?"]]],
              ["Results", [["compare", "📊 Refactoring Comparison", "The three approaches side by side", "Which approach did better, and how sure can we be?"],
                           ["metrics", "📏 Metrics", "The five quality metrics, one by one", "How did one metric change in every run?"]]],
              ["Setup", [["analyzer", "🔍 Code Quality Analyzer", "What the analyzer measured in the starting code", "What did the runs start from?"]]],
@@ -631,6 +643,7 @@ const scopeLine = () => `<p class="scope">Showing: <b>${SCOPE[state.include] || 
 function render() {
   renderNav();
   const main = document.getElementById("main");
+  if (state.view === "start") { main.innerHTML = viewerPanel() + renderStart(); return; }
   if (state.view === "compare") { main.innerHTML = viewerPanel() + renderCompare(); return; }
   if (state.view === "metrics") { main.innerHTML = viewerPanel() + renderMetricsPage(); return; }
   if (state.view === "analyzer") { main.innerHTML = viewerPanel() + renderAnalyzer(); return; }
@@ -814,6 +827,7 @@ function renderDetail() {
                 ["notes", `Notes & files${d.has_notes ? ' <span class="n" title="This run has hand-written notes">✎</span>' : ""}`]];
   html += `<div class="rtabs">${tabs.map(([id, l]) => `<button data-rtab="${id}" class="${tab === id ? "on" : ""}">${l}</button>`).join("")}</div>`;
   html += renderLive(d);   // above every tab, so what Claude is doing now is never hidden by the chosen tab
+  if (tab !== "notes") html += viewerPanel();   // a report opened from the Guide or a link (the Notes tab has its own)
   if (tab === "overview") html += renderResult(d) + renderProblems(d) + renderChanges(d) + renderMetrics(d) + progressCharts(d);
   else if (tab === "tests") html += renderTests(d);
   else if (tab === "modules") html += renderModules(d);
@@ -1835,6 +1849,61 @@ function renderMetricsPage() {
 }
 
 // ---- comparison ------------------------------------------------------------------------------------------------
+// ---- Start here: the experiment in one page, the result, a map of every run, what is running now -----------------
+const runChip = (r, extra = "") => {
+  const cls = r.placeholder ? "out" : !(r.status === "finished" && r.valid) ? "out" : r.outcome === "success" ? "ok" : "no";
+  const an = r.role && r.role.kind === "analysis";
+  const tip = `${r.run_id}: ${r.placeholder ? "recorded in the ADRs only" : r.status !== "finished" ? r.status : (OUTCOME[r.outcome] || [r.outcome])[0]}${r.role ? " · " + r.role.label : ""}`;
+  return `<${r.placeholder ? "span" : "a href=\"#\""} class="sq ${cls}${an ? " an" : ""}" ${r.placeholder ? "" : `data-run="${esc(r.key)}"`} title="${esc(tip)}">${an ? "★ " : ""}${esc(r.run_id)}${extra}</${r.placeholder ? "span" : "a"}>`;
+};
+function renderStart() {
+  const v = state.cmp, all = [...(state.allRuns || []), ...(state.allHeld || [])];
+  const head = `<div class="pagehead"><h1>Start here</h1>${ask("start")}<p class="ask" style="font-weight:600">How well do three ways of using Claude refactor AI-generated code?</p></div>`;
+  if (!v || !state.allRuns) return head + `<p class="muted">Loading…</p>`;
+  const intro = `<div class="panel"><h2>1. What we compare</h2>
+    <p class="lead2">Claude wrote a Library Management System (29 modules, about 30,000 lines). We then asked Claude to <b>refactor</b> it, make it cleaner without changing what it does, in three ways: <b>Single LLM</b> (one call per module, no test feedback), <b>Iterative LLM</b> (up to three rounds per module with test feedback) and <b>Multi-Agent</b> (an Analyzer, then a Refactoring and a Reviewer agent per module). Every result is checked with <b>tests</b> (nothing may break) and <b>five quality metrics</b> (is it really cleaner?).</p>
+    <pre class="tree">Experiment: the three approaches on the same starting code
+└─ Run           one approach on one starting code, e.g. sm02 = Single, module by module, full code
+   ├─ Module     29 modules in a fixed order (fewest dependents first), each in a new session
+   │  └─ Attempt     at most 3; each ends with a module check (its tests, the analyzer, the API check)
+   │     └─ Round / call   Iterative: up to 3 rounds; Multi-Agent: Refactoring and Reviewer calls
+   └─ Final check   the whole project: all feedback and held-out tests → the outcome of the run</pre>
+    <p class="note">Runs made before December (Weeks 5–6) refactored the whole project in one go; they are kept as a comparison of the modes. ${q("modules", "Module by module")}</p></div>`;
+  // 2. the result: the run of the analysis of each approach and Single's range (ADR 006, addendum of 8 December)
+  const c = v.compare;
+  const metricCells = r => METRICS.map(([m]) => `<td class="num">${r && r.improvement_pct && r.improvement_pct[m] !== null ? sgn(r.improvement_pct[m], 1) + " %" : "–"}</td>`).join("");
+  const rows = VIEWS.map(id => { const a = c[id] || {}, r = a.analysis;
+    if (!r) return `<tr><td>${esc(APPROACH[id].name)}</td><td colspan="${METRICS.length + 3}" class="muted">no run of the analysis</td></tr>`;
+    const full = (state.allRuns || []).find(x => x.run_id === r.run_id) || {};
+    return `<tr><td><b style="color:${ACOLOR[id]}">${esc(APPROACH[id].name)}</b></td><td>${runChip({ ...full, ...r, key: r.key })}</td>
+      <td>${esc(full.module_results ? `${full.module_results.passed} passed, ${full.module_results.skipped} skipped` : "–")}</td>${metricCells(r)}<td class="num">$${fmt(r.usd)}</td></tr>`; }).join("");
+  const sr = (c.single || {}).range || {}, sruns = ((c.single || {}).runs_list || []).filter(r => r.counted);
+  const rangeRow = sruns.length > 1 ? `<tr class="muted"><td>Single, ${sruns.length} repeated runs</td><td>${sruns.map(r => esc(r.run_id)).join(", ")}</td><td>${sruns.filter(r => r.success).length} of ${sruns.length} successful</td>
+    ${METRICS.map(([m]) => `<td class="num">${sr[m] && sr[m].n ? `${sgn(sr[m].min, 1)} … ${sgn(sr[m].max, 1)}` : "–"}</td>`).join("")}<td class="num">$${fmt(Math.min(...sruns.map(r => r.usd)))}–${fmt(Math.max(...sruns.map(r => r.usd)))}</td></tr>` : "";
+  const result = `<div class="panel"><h2>2. The result</h2>
+    <p class="lead2">One run per approach, chosen before the comparison (each approach's first valid main run), and Single's repeated runs as a measure of how much a run varies. Numbers are % improvement of the final code against the start; positive is better.</p>
+    <table><tr><th>Approach</th><th>Run of the analysis</th><th>Modules</th>${METRICS.map(([, l]) => `<th class="num">${esc(l)}</th>`).join("")}<th class="num">Cost</th></tr>${rows}${rangeRow}</table>
+    <p class="note">A descriptive comparison of one run per approach (ADR 006, addendum of 8 December); the module-level tests are exploratory. <a href="#" data-view="compare">Open the Comparison</a> for the details, the effort and the Week 7 analysis.</p></div>`;
+  // 3. the run map: every run, by where it belongs and by approach; a run started again follows the one it repeats
+  const byId = Object.fromEntries(all.map(r => [r.run_id, r]));
+  const cell = (series, ap) => { const mine = all.filter(r => (r.series || "other") === series && r.approach === ap);
+    const ids = new Set(mine.map(r => r.run_id));
+    const starts = mine.filter(r => !(r.relations && r.relations.redo_of && ids.has(r.relations.redo_of))).sort((a, b) => a.run_id.localeCompare(b.run_id, undefined, { numeric: true }));
+    return starts.map(r => { const chain = [r]; let cur = r;
+      while (cur.relations && (cur.relations.redone_as || []).length) { const nx = byId[cur.relations.redone_as[0]]; if (!nx || chain.includes(nx) || !ids.has(nx.run_id)) break; chain.push(nx); cur = nx; }
+      chain.slice(1).forEach(x => ids.delete(x.run_id));
+      return `<div class="chain">${chain.map(x => runChip(x)).join(`<span class="muted"> → </span>`)}</div>`; }).filter((_, i) => true).join("") || `<span class="muted">–</span>`; };
+  const map = `<div class="panel"><h2>3. Where something happened: every run</h2>
+    <p class="lead2">Every run on this computer${(state.allHeld || []).length ? " and the runs known only from the ADRs" : ""}. Green: successful; orange outline: counted, not successful; grey: not counted (stopped, invalid, or only recorded); ★: run of the analysis; →: started again as. Click a run to open it.</p>
+    <table class="map"><tr><th></th>${VIEWS.map(id => `<th>${esc(APPROACH[id].name)}</th>`).join("")}</tr>
+    ${SERIES_ORDER.filter(s => all.some(r => (r.series || "other") === s)).map(s => `<tr><td title="${esc(SERIES[s].tip)}"><b>${esc(SERIES[s].label)}</b></td>${VIEWS.map(id => `<td>${cell(s, id)}</td>`).join("")}</tr>`).join("")}</table></div>`;
+  // 4. now
+  const running = (state.allRuns || []).filter(r => r.status === "running");
+  const now = `<div class="panel"><h2>4. Running now</h2>${running.length ? running.map(r => `<p>${runChip(r)} ${esc(r.current || "")}${r.progress ? ` · ${r.progress.reached} of ${r.progress.of} modules reached` : ""}</p>`).join("")
+    : `<p class="muted">No run is running${document.getElementById("lock").textContent ? "; " + esc(document.getElementById("lock").textContent) : ""}.</p>`}</div>`;
+  return head + intro + result + map + now;
+}
+
 // ---- comparison: one scope chosen on the page (default: the analysis selection of ADR 006 / scripts/stats.py) ----
 const ACOLOR = { single: "#2f6db5", iterative: "#b36b00", multiagent: "#8a4fc0" };
 function renderCompare() {
@@ -2036,58 +2105,117 @@ const SMELLS = { S01: "Function too long (over 45 lines)", S02: "Class with too 
   S18: "Files that depend on each other in a circle", S19: "Errors silently ignored", S20: "Shared default value (a Python trap)",
   S21: "Inconsistent return values", S22: "Library outside the allowed list", S23: "Type checks switched off" };
 
+// One name per concept (plan §1.1); the Turkish column is a suggestion for the team to correct
+const GLOSSARY = [
+  ["Experiment", "The comparison of the three approaches on the AI-generated LMS; never a single run.", "Deney"],
+  ["Run", "One approach, from one starting code, in one mode, from start to final check; named by its ID (sm02).", "Koşu"],
+  ["Approach", "Single LLM, Iterative LLM or Multi-Agent.", "Yaklaşım"],
+  ["Mode", "Module by module (ADR 006, main runs) or whole project (Weeks 5–6).", "Modül modül / Bütün proje"],
+  ["Series", "Main runs (full code, module by module), whole-project runs (full code), pilot runs (pilot code).", "Ana / Bütün-proje / Pilot koşular"],
+  ["Role in the analysis", "Run of the analysis, range of Single, or not in the analysis with the reason (scripts/stats.py).", "Analiz koşusu / Single aralığı / Analizde değil"],
+  ["Repetition", "The number of a main run in runs.csv; not unique, so never a name.", "Tekrar"],
+  ["Redo", "A run started again after an invalid or stopped run (m01 → m01b → m01c, mm01 → mm02 → mm03).", "Yeniden koşu"],
+  ["Starting code", "The code a run refactors: the full code (v0-ai-baseline, 29 modules) or the pilot code (ce03f54, modules 1–14).", "Başlangıç kodu"],
+  ["Module", "One of the 29 parts of the LMS, written \"Module 9 · Search\".", "Modül"],
+  ["Attempt", "One try at a module from its clean state; at most 3 (K1).", "Deneme"],
+  ["Round", "One code-changing Claude call that is then measured (Iterative: up to 3 per attempt).", "Tur"],
+  ["Module check", "After each attempt: the tests of the module and of the modules that import it, the analyzer and the API check (K3, M-a).", "Modül kontrolü"],
+  ["Final check", "After the last module: all feedback and held-out tests, their repetitions and compare.py; it decides the outcome.", "Son ölçüm"],
+  ["Kept code", "Module mode: the final code. Whole project: the best round, or the start when no round was kept.", "Tutulan kod"],
+  ["Call", "One Claude Code invocation, numbered in the run (#3).", "Çağrı"],
+  ["Reviewer return", "The Reviewer sends a module back to the Refactoring agent (at most 3 times).", "Geri gönderme"],
+  ["Feedback / held-out / characterization tests", "Tests the approaches may see / never see / that record today's behaviour (30 + 28, part of both sets).", "Geri bildirim / Saklı / Karakterizasyon testleri"],
+  ["Regression (Broke)", "A test that passed at the start fails now, confirmed by two repetitions.", "Gerileme"],
+];
 function renderGuide() {
-  const card = (id, icon, color, title, body, open) => `<section id="g-${id}" class="gcard ${open ? "open" : ""}" style="--c:${color}">
+  const card = (id, icon, color, title, body, open, src = []) => `<section id="g-${id}" class="gcard ${open ? "open" : ""}" style="--c:${color}">
       <button class="ghead" data-gtoggle="${id}"><span class="gicon">${icon}</span><span class="gtitle">${title}</span><span class="gchev">▾</span></button>
-      <div class="gbody">${body}</div></section>`;
+      <div class="gbody">${body}${src.length ? `<p class="note">Source: ${src.map(([p, l]) => docLink(p, l)).join(" · ")}</p>` : ""}</div></section>`;
   const plain = t => `<div class="plain"><b>In plain words</b>${t}</div>`;
+  const ADR = n => [`docs/decisions/${{ 3: "003-analyzer-and-success-rule", 4: "004-week5-single-iterative", 5: "005-week6-multiagent", 6: "006-week7-module-mode" }[n]}.md`, `ADR 00${n}`];
+  const g = state.glossary;
+  if (!g && !state.glossaryLoading) {
+    state.glossaryLoading = true;
+    fetch("/api/glossary").then(r => r.ok ? r.json() : null).then(j => {
+      state.glossary = j || { prefixes: [], modules: [] };
+      const d = document.getElementById("drawer");
+      if (d && d.innerHTML) { const top = d.scrollTop; d.innerHTML = renderGuide(); d.scrollTop = top; }
+    });
+  }
+  const prefixTable = g ? `<table><tr><th>Prefix</th><th class="num">Tests</th><th>Module</th></tr>${g.prefixes.map(p => `<tr><td class="id">T-${esc(p.prefix)}</td><td class="num">${p.cases}</td><td>${Object.entries(p.modules).map(([m, n]) => `${esc(/^\d+$/.test(m) ? `${m} · ${(g.modules.find(x => x.no === m) || {}).name || ""}` : m)}${Object.keys(p.modules).length > 1 ? ` (${n})` : ""}`).join(", ")}</td></tr>`).join("")}</table>` : `<p class="muted">Loading…</p>`;
+  const levels = g ? ["simple", "medium", "complex"].map(l => `<p><b>${l}</b>: ${g.modules.filter(m => m.level === l).map(m => `${esc(m.no)} ${esc(m.name)}`).join(", ")}</p>`).join("") : `<p class="muted">Loading…</p>`;
   const S = [
     ["refactoring", "🔧", "#2f5d8a", "What is refactoring?", `${plain("Refactoring means rewriting code so that it is <b>cleaner and easier to change</b>, while the program <b>does exactly the same thing</b> as before. Nothing new is added and nothing visible changes for the user.")}
       <p class="analogy">Like reorganizing a kitchen: the same dishes come out, but the tools are easier to find and nothing is in the wrong drawer.</p>
-      <p>Here the code is a Library Management System (loans, members, fees, reservations …) that an AI wrote. We ask Claude to refactor it and then check two things: <b>is it still correct</b> (the tests) and <b>is it actually better</b> (the five quality metrics).</p>`],
+      <p>Here the code is a Library Management System (loans, members, fees, reservations …) that an AI wrote. We ask Claude to refactor it and then check two things: <b>is it still correct</b> (the tests) and <b>is it actually better</b> (the five quality metrics).</p>`, [["docs/approaches.md", "docs/approaches.md"]]],
     ["approaches", "🧭", "#7b4fb3", "The three ways of using Claude", `<div class="tiles">${VIEWS.map((id, i) => `<div class="tile"><b>${["①", "②", "③"][i]} ${APPROACH[id].name}</b><p>${APPROACH[id].what}</p></div>`).join("")}</div>
-      ${plain("All three get the same code, the same instruction and the same model. Only the way of working differs: one try, several tries with test results, or a small team of AI roles.")}`],
+      ${plain("All three get the same code, the same instruction and the same model. Only the way of working differs: one try, several tries with test results, or a small team of AI roles.")}`, [ADR(4), ADR(5), ADR(6)]],
+    ["modules", "🧩", "#0f7d7a", "Module by module (the main runs)", `${plain("Since Week 7 the code is refactored one module at a time, 29 modules in a fixed order. Each module gets a new Claude session, so the work does not pile up in one long conversation.")}
+      <dl><dt>Order (M-a)</dt><dd>Fewest dependents first: the module that the fewest other modules import goes first, so the API layer comes early and Core (imported by 28 modules) last.</dd>
+      <dt>Attempts (K1)</dt><dd>A module that fails its check starts again from its clean state, at most 3 attempts; after the third failure it stays unchanged and is "skipped". From the second attempt on Claude is told why the previous one failed (M-e).</dd>
+      <dt>Module check (K3)</dt><dd>After each attempt: the tests of the module and of the modules that import it, the analyzer and the API check. The metrics are recorded but do not stop a module; Iterative keeps a round on tests and API only (M-d).</dd>
+      <dt>Only inside the module (M-b)</dt><dd>Changes outside the current module are undone and counted; refactoring across modules is not possible.</dd>
+      <dt>Usage-limit cuts (K4)</dt><dd>When the 5-hour usage window is full, the module starts again from its clean state after the wait; the cut call is "discarded" and counted in time and cost.</dd>
+      <dt>The API rule (M-f)</dt><dd>The prompts of all three approaches say that the REST API includes its OpenAPI schema and what must stay the same in it.</dd>
+      <dt>Final check</dt><dd>After the last module the whole project is measured with all feedback and held-out tests; that decides the outcome.</dd></dl>
+      <p>In the dashboard: the <b>Modules</b> tab of a run, "Progress over the modules" in its Overview, and the module groups of its Claude calls and Timeline.</p>`, [ADR(6)]],
     ["success", "✅", "#2e7d4f", "When is a refactoring successful?", `<div class="checks">
       <div><span>1</span>Every test that worked before <b>still works</b> (the program does the same thing).</div>
       <div><span>2</span><b>None</b> of the five quality metrics got worse.</div>
       <div><span>3</span><b>At least one</b> of them got better.</div>
       <div><span>4</span>The program's interface (its REST API) is <b>unchanged</b>.</div></div>
-      <p class="muted">Tests that already failed in the starting code are bugs of the generated code; they never count against Claude.</p>`],
+      <p class="muted">Tests that already failed in the starting code are bugs of the generated code; they never count against Claude. In module mode the rule is applied once, in the final check of the whole project.</p>`, [ADR(3)]],
     ["metrics", "📏", "#b36b00", "The five quality metrics", `${plain("We measure the code with tools, because nobody can judge 30,000 lines by eye. Each metric answers one simple question:")}
       <div class="legend">${METRICS.map(([m, l]) => `<div><span class="pill" style="background:color-mix(in srgb, ${METRIC_GUIDE[m].color} 15%, transparent);color:${METRIC_GUIDE[m].color}">${METRIC_GUIDE[m].icon} ${l}</span>${METRIC_GUIDE[m].question} <span class="muted">${HIGHER.has(m) ? "Higher is better." : "Lower is better."}</span></div>`).join("")}</div>
-      <p><b>Why these five?</b> Together they cover tangled logic, overall health, copy-paste and known bad patterns. They were chosen <b>before</b> the experiments, so no one could pick the metric that happened to improve.</p>
-      <p><a href="#" data-view="metrics">Open the Metrics page</a> for examples and the values in every run.</p>`],
+      <p><b>Why these five?</b> Together they cover tangled logic, overall health, copy-paste and known bad patterns. They were chosen <b>before</b> the experiments (ADR 003), so no one could pick the metric that happened to improve.</p>
+      <p>Charts show the change as <b>% improvement against the start</b>: positive is better for every metric (for the maintainability index up, for the others down), the same formula as scripts/stats.py.</p>
+      <p><a href="#" data-view="metrics">Open the Metrics page</a> for examples and the values in every run.</p>`, [ADR(3), ["docs/metrics.md", "docs/metrics.md"], ["docs/smell-catalog.md", "docs/smell-catalog.md"]]],
     ["tests", "🧪", "#1f6fb2", "Tests: how we know nothing broke", `${plain("A test runs one small piece of the program with a fixed input and checks the answer, for example: 'a book returned 3 days late creates a late fee'. If the answer changes after refactoring, something broke.")}
       <div class="tiles"><div class="tile"><b>${SETNAME.feedback}</b><p>${esc(SETTIP.feedback)}</p></div><div class="tile"><b>${SETNAME.heldout}</b><p>${esc(SETTIP.heldout)}</p></div></div>
-      <p>Test names like <span class="id">T-LOAN-03-b</span> mean: area <b>loans</b>, requirement <b>03</b>, case <b>b</b>.</p>
-      <div class="legend">${Object.entries(TEST_STATUS).map(([k, [l, t]]) => `<div><span class="pill s-${k}">${l}</span>${esc(t)}</div>`).join("")}</div>`],
-    ["rounds", "🔁", "#2f5d8a", "Rounds: trying again", `${plain("Iterative and Multi-Agent may try up to three times. Every version is measured; a version that breaks a test or makes the code worse is thrown away, and the best version is kept.")}
-      <p>At the end, the kept version is checked again with <b>all</b> tests, including the hidden ones.</p>`],
+      <p><b>Characterization tests</b> (30 feedback + 28 held-out) record the behaviour of the generated code as it is, so that refactoring cannot change it unnoticed; they were added after the baseline, before the first experiment. A module check runs only the module's tests (and those of the modules that import it); held-out tests run only in the final check.</p>
+      <p>Test names like <span class="id">T-LOAN-03-b</span> mean: requirement <b>LIB-LOAN-03</b> (loans, module 5), case <b>b</b>. Test types: ${Object.entries(TYPE_TIP).map(([k, v]) => `<b>${k}</b> (${esc(v)})`).join("; ")}.</p>
+      <div class="legend">${Object.entries(TEST_STATUS).map(([k, [l, t]]) => `<div><span class="pill s-${k}">${l}</span>${esc(t)}</div>`).join("")}</div>
+      <details><summary>Which module each test-ID prefix belongs to</summary>${prefixTable}</details>`, [["docs/testing.md", "docs/testing.md"], ADR(3)]],
+    ["rounds", "🔁", "#2f5d8a", "Rounds: trying again", `${plain("Iterative and Multi-Agent may try up to three times. Every version is measured.")}
+      <p><b>Whole-project runs (Weeks 5–6):</b> a version that breaks a test or makes a metric worse is thrown away, and the best version is kept. At the end, the kept version is checked again with <b>all</b> tests, including the hidden ones.</p>
+      <p><b>Module by module:</b> Iterative has up to 3 rounds inside each module attempt and keeps a round when no test broke and the API is unchanged (the metric rule is recorded but does not decide, M-d); Multi-Agent's Reviewer may send a module back to Refactoring at most 3 times. See "Module by module".</p>`, [ADR(4), ADR(6)]],
     ["runs", "🏷️", "#6b6f75", "Run names and outcomes", `<p>A run is named by its ID (sm02, im01, mm03). ${esc(FIELD.id)}</p>
       <div class="legend">${SERIES_ORDER.slice(0, 3).map(s => `<div><span class="pill s-skipped">${SERIES[s].label}</span>${esc(SERIES[s].tip)}</div>`).join("")}
       ${Object.values(CODE).map(k => `<div><span class="pill s-skipped">${k.label}</span>${esc(k.tip)}</div>`).join("")}</div>
-      <h3>Role in the analysis</h3><p>${esc(FIELD.role)} Runs that are not used say why.</p>
-      <h3>Outcomes</h3><div class="legend">${Object.entries(OUTCOME).map(([k, [l, t]]) => `<div><span class="badge b-${k}">${l}</span>${esc(t)}</div>`).join("")}</div>
+      <h3>Role in the analysis</h3><p>${esc(FIELD.role)} Runs that are not used say why. Since 8 December the study compares one run per approach: sm02, im01, mm03, with Single's other runs as its range (ADR 006).</p>
+      <h3>Outcomes</h3><div class="legend">${Object.entries(OUTCOME).map(([k, [l, t]]) => `<div><span class="badge b-${k}">${l}</span>${esc(t)}</div>`).join("")}
+        <div><span class="badge b-other">Stopped</span>The run stopped before its final check (by hand or a crash), so it has no result and does not count (mm01).</div>
+        <div><span class="badge b-running">Running</span>The run is in progress.</div></div>
       <h3>Names used before December 2026</h3><p class="muted">Until then the dashboard named runs "Study run N", "Pilot run N" and "Scale trial N" from the digits of the ID. The old name of each run is in the tooltip of its ID. The old kinds were:</p>
-      <div class="legend">${Object.values(KIND).map(k => `<div><span class="pill s-skipped">${k.label}</span>${esc(k.tip)}</div>`).join("")}</div>`],
-    ["cost", "⏱️", "#8a5a00", "Time, cost and usage limits", `<dl><dt>Claude time</dt><dd>${esc(FIELD.time)}</dd><dt>Cost (list price)</dt><dd>${esc(FIELD.cost)}</dd>
-      <dt>5-hour usage window</dt><dd>${esc(FIELD.window)}</dd><dt>Account</dt><dd>${esc(FIELD.account)}</dd></dl>`],
+      <div class="legend">${Object.values(KIND).map(k => `<div><span class="pill s-skipped">${k.label}</span>${esc(k.tip)}</div>`).join("")}</div>`, [ADR(6)]],
+    ["codes", "📦", "#5a6b2f", "Starting codes and module levels", `${plain("Every run refactors a fixed starting code that was measured before any run (the baseline).")}
+      <dl><dt>Full code</dt><dd>${esc(CODE["v0-ai-baseline"].tip)} The runs use its measurement with the characterization tests (v0-ai-baseline-ct).</dd>
+      <dt>Pilot code</dt><dd>${esc(CODE.ce03f54.tip)}</dd></dl>
+      <p><b>Module levels</b> are a label of the study design (simple, medium, complex), not a measurement:</p>${levels}
+      <p><a href="#" data-view="analyzer">Open the Code Quality Analyzer page</a>.</p>`, [ADR(3), ADR(6)]],
+    ["cost", "⏱️", "#8a5a00", "Time, cost and usage limits", `<dl><dt>Claude time</dt><dd>${esc(FIELD.time)}</dd><dt>Measuring time</dt><dd>Time the engine spent running the tests and the analyzer.</dd>
+      <dt>Waiting time</dt><dd>Time spent waiting for the 5-hour usage window to reopen after a usage-limit cut.</dd><dt>Cost (list price)</dt><dd>${esc(FIELD.cost)}</dd>
+      <dt>5-hour usage window</dt><dd>${esc(FIELD.window)} For a run that spans several windows the difference is not the share it used.</dd><dt>Account</dt><dd>${esc(FIELD.account)}</dd>
+      <dt>Discarded call</dt><dd>A call cut by the usage limit or lost in a crash; its attempt ran again. It counts in time and cost, not in the number of calls.</dd></dl>`, [["docs/cost-tracking.md", "docs/cost-tracking.md"], ADR(6)]],
     ["validity", "🛡️", "#b3261e", "When a run does not count", `${plain("Sometimes the problem is the setup, not Claude: a wrong setting, a crash, or the usage limit. Such a run is marked and repeated, never deleted.")}
-      <dl><dt>Blocked attempt</dt><dd>${esc(FIELD.blocked)}</dd><dt>Read-only command</dt><dd>${esc(FIELD.shell)}</dd></dl>`],
-    ["compare", "📊", "#2f5d8a", "Reading the comparison", `<p>The comparison page puts the three approaches side by side: how often each was successful, how much each metric changed on average, and what it cost. Trial runs only check the engine; choose "Study runs only" for the real results.</p>`],
+      <p>Examples in the records: a call that could not reach the API server (sm01; since #193 such an attempt starts again instead), a tool the rules do not allow (m01b), the usage limit before the engine could wait for it (scale-m01), and a run stopped by hand (mm01, "Stopped"). Every run that does not count is still on the dashboard with its reason.</p>
+      <dl><dt>Blocked attempt</dt><dd>${esc(FIELD.blocked)}</dd><dt>Read-only command</dt><dd>${esc(FIELD.shell)}</dd></dl>`, [ADR(5), ADR(6)]],
+    ["compare", "📊", "#2f5d8a", "Reading the comparison", `<p>The comparison page puts the three approaches side by side. By default it shows the runs of the analysis (one per approach, ADR 006) and Single's repeated runs as its range; you can choose other runs at the top of the page. Each metric is shown as % improvement with every run as a dot; the line under each chart says whether Iterative's and Multi-Agent's run lie inside, above or below Single's range. It does not declare a winner: with one run per approach the comparison is descriptive.</p>
+      <p>Effort shows the cost of the runs of the analysis and everything spent on the full code, including runs that did not count. "Old view" keeps the comparison as it was before December.</p>`, [ADR(6)]],
+    ["glossary", "📖", "#444", "Glossary (with Turkish terms)", `<table><tr><th>Term</th><th>Meaning</th><th>Türkçe (suggestion)</th></tr>${GLOSSARY.map(([t, m, tr]) => `<tr><td><b>${esc(t)}</b></td><td>${esc(m)}</td><td>${esc(tr)}</td></tr>`).join("")}</table>`, []],
   ];
   const openId = state.gopen || "";
   const quick = `<div class="quick"><h2>Quick start</h2><ol>
       <li><b>Refactoring</b> = making code cleaner <b>without changing what it does</b>.</li>
-      <li>We ask Claude to refactor an AI-written library system in <b>three ways</b>: one try (Single), several tries with test results (Iterative), or a team of AI roles (Multi-Agent).</li>
+      <li>We ask Claude to refactor an AI-written library system in <b>three ways</b>: Single (one call per module), Iterative (up to three rounds with test results) or Multi-Agent (a team of AI roles), <b>module by module</b>, 29 modules.</li>
       <li>Every result is checked twice: <b>tests</b> (does it still work?) and <b>five quality metrics</b> (is it really cleaner?).</li>
-      <li>A run is <span class="good"><b>successful</b></span> when nothing broke, no metric got worse and at least one got better.</li>
-      <li>On every page <span class="good">green = better</span>, <span class="bad">red = worse or broken</span>, grey = no change.</li>
-      <li>The menu: <b>Metrics</b> explains the five numbers, <b>Code Quality Analyzer</b> shows the starting code, <b>Experiment Runs</b> shows every run, <b>Refactoring Comparison</b> compares the three approaches.</li></ol>
-      <p class="muted">Open a topic below to learn more.</p></div>`;
+      <li>A run is <span class="good"><b>successful</b></span> when nothing broke, no metric got worse and at least one got better, in the final check of the whole project.</li>
+      <li>On every page <span class="good">green = better</span>, <span class="bad">red = worse or broken</span>, grey = no change or not counted.</li>
+      <li>The menu: <b>Start here</b> gives the result and a map of every run; <b>Experiment Runs</b> shows each run module by module; <b>Refactoring Comparison</b> compares the approaches; <b>Metrics</b> explains the five numbers; <b>Code Quality Analyzer</b> shows the starting code.</li></ol>
+      <p class="muted">Open a topic below to learn more; every topic names its source document.</p></div>`;
   return `<div class="dhead"><div class="row"><h1>Guide</h1><button class="close" data-drawer="0" title="Close the guide">Close ✕</button></div>
     <nav class="toc">${S.map(([id, icon, color, t]) => `<a href="#g-${id}" data-goto="${id}" style="--c:${color}">${icon} ${t}</a>`).join("")}</nav></div>
-    <div class="dbody">${quick}${S.map(([id, icon, color, t, body]) => card(id, icon, color, t, body, id === openId)).join("")}</div>`;
+    <div class="dbody">${quick}${S.map(([id, icon, color, t, body, src]) => card(id, icon, color, t, body, id === openId, src)).join("")}</div>`;
 }
 
 function setDrawer(open) {
@@ -2099,9 +2227,10 @@ function setDrawer(open) {
 }
 function goGuide(anchor) {
   state.gopen = anchor;
-  document.getElementById("drawer").innerHTML = "";
   setDrawer(true);
+  document.querySelectorAll(".gcard.open").forEach(x => x.classList.remove("open"));
   const el = document.getElementById("g-" + anchor);
+  if (el) el.classList.add("open");
   if (el) { el.scrollIntoView({ behavior: "smooth", block: "start" }); el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); }
 }
 
@@ -2139,6 +2268,10 @@ document.addEventListener("click", e => {
   const mo = e.target.closest("[data-mopen]");
   if (mo && !e.target.closest("a, summary, select")) { const no = Number(mo.dataset.mopen); state.mopen = state.mopen || new Set();
     state.mopen.has(no) ? state.mopen.delete(no) : state.mopen.add(no); render(); return; }
+  const rn = e.target.closest("[data-run]");
+  if (rn) { e.preventDefault(); const key = rn.dataset.run; state.view = "runs"; state.approach = VIEWS.find(x => key.split("/").includes(x)) || state.approach;
+    if (!state.runs.some(r => r.key === key)) { state.include = "all"; document.getElementById("include").value = "all"; }   // only if "Show" hides it
+    state.key = key; state.detail = null; state.tests = null; state.tm = null; state.rtab = "overview"; save(); render(); load(true); return; }
   const fl = e.target.closest("[data-file]");
   if (fl) { e.preventDefault(); openFile("run", fl.dataset.file); return; }
   const dc = e.target.closest("[data-doc]");
