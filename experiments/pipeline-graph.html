@@ -117,9 +117,10 @@ const STAGES=[
  N('1 · Dataset','The input: a university Library Management System (LMS) that Claude wrote module by module. Nobody edited the code by hand, and the model that wrote it never saw the tests.',[
   N('LMS · 29 modules','FastAPI and SQLite, about 30,260 lines of Python and 897 numbered requirements. The web UI exists for convenience only; it is neither measured nor refactored.'),
   N('Complexity levels','Every module is labelled simple, medium or complex, and results are also reported per level.'),
-  N('1,655 test cases','Written from the requirements before the code existed, and run through the REST API, so they stay valid when the internal structure changes.',[
-   N('Feedback · 875','Used during refactoring. Iterative and Multi-Agent see the IDs and short error messages of failing tests; Single sees nothing.'),
-   N('Held-out · 767','Run only at the end, by us. No approach ever sees them, so they catch a model that only makes the visible tests pass.'),
+  N('1,713 test cases','Written from the requirements before the code existed, and run through the REST API, so they stay valid when the internal structure changes. The 58 characterization tests were added before the first experiment.',[
+   N('Feedback · 905','Used during refactoring (30 of them are characterization tests). Iterative and Multi-Agent see the IDs and short error messages of failing tests; Single sees nothing.'),
+   N('Held-out · 795','Run only at the end, by us (28 of them are characterization tests). No approach ever sees them, so they catch a model that only makes the visible tests pass.'),
+   N('Characterization · 58','Record what the generated code does today, also where it may be a bug, so a refactoring cannot change it unnoticed. Written after the baseline and before the first experiment: 30 in the feedback set, 28 in the held-out set.'),
    N('Static · 13','Cases checked by reading the code.'),
    N('Test protection','The hash of every test file is checked before and after each run, so the model cannot edit the tests.')],{id:'tests'})
  ],{id:'data',color:'#2f9e44',ink:'#fff'}),
@@ -135,15 +136,15 @@ const STAGES=[
    N('B · Complexity','CC, Cognitive Complexity, nesting depth, Halstead, MI.'),
    N('C · Design','WMC, NOM, CBO, fan-in/fan-out, LCOM, RFC, DIT, NOC.'),
    N('D · Duplication','Duplication percentage and number of duplicated blocks.'),
-   N('E · Logic','Logic smells and a 1–5 design/logic rubric scored by people.'),
+   N('E · Logic','Logic smells and a 1–5 design/logic rubric scored by an LLM judge (Claude Opus 5.5).'),
    N('F · Architecture','Module dependency graph, cycles, layer violations.'),
    N('G · Change size','Lines added and removed, files changed.')]),
   N('Code smells S01–S23','Counted with Ruff, Pylint and our own AST scripts. Examples: S01 long method (over 45 lines), S03 long parameter list, S11 magic number, S19 swallowed exceptions. Two AI-specific smells were added: S22 disallowed dependency and S23 bypassing type safety.'),
-  N('Baseline values','On the final code: average CC 3.01, MI 38.2, duplication 2.95% and 360 smells. Tests: feedback 875/875, held-out 766/767; the one failing test (T-INV-20-a) is a bug in the code itself.')
+  N('Baseline values','On the final code: average CC 3.01, MI 38.2, duplication 2.95% and 360 smells. Tests (with the characterization tests): feedback 905/905, held-out 794/795; the one failing test (T-INV-20-a) is a bug in the code itself.')
  ],{id:'measure',color:'#f76707',ink:'#fff'}),
  N('3 · Module ordering','The code is not refactored in one go but module by module, so every step can be checked and a run can resume where it stopped.',[
-  N('Dependency order','Work starts with the module that depends least on the others.'),
-  N('One module at a time','The prompt limits the model to the current module; other modules are left alone.'),
+  N('Dependency order','Fewest dependents first: work starts with the module that the fewest other modules import; Core, imported by 28 modules, comes last.'),
+  N('One module at a time','The prompt limits the model to the current module; changes outside it are undone before the check and counted.'),
   N('Every module is a checkpoint','If the quota runs out, the run stops and resumes from the same module once the window resets (--auto-resume: up to 3 times, 24 hours of waiting in total).')
  ],{id:'order',color:'#fab005',ink:'#2b2100'}),
  N('4 · Refactoring engine','The only LLM part of the system: Claude Sonnet 5.5 in Claude Code, effort high. The method changes; the task and the measurement stay the same.',[
@@ -152,45 +153,45 @@ const STAGES=[
    N('No quality hints','The analyzer\'s metrics are never given to the model; it fixes the problems it finds itself.'),
    N('Same model and settings','Sonnet 5.5 with a fixed effort level, so the cost comparison stays fair.')]),
   N('Single','One request, one call, no test feedback. This is how most developers use an LLM, and it is our baseline.',[
-   N('1 Claude call','The model refactors the module in a single pass.'),
-   N('No feedback','It never sees failing tests and gets no second chance.')],{id:'single',a:'s',color:'#e67700'}),
+   N('1 Claude call','The model refactors the module in a single pass, one call per attempt.'),
+   N('No feedback','It never sees failing tests while it works. A module that fails its check gets up to 3 attempts; from the second on, a note says why the previous one failed.')],{id:'single',a:'s',color:'#e67700'}),
   N('Iterative','Find, fix, check and fix again, in one session. One model, but with a chance to correct itself.',[
-   N('Up to 3 rounds','The round limit counts separately for each module.'),
+   N('Up to 3 rounds','The round limit counts separately for each module attempt. A round is kept when no test broke and the API is unchanged; the metrics are recorded but do not decide.'),
    N('Feedback between rounds','Our runner executes the feedback tests; the model sees the IDs and short messages of failing tests.')],{id:'iter',a:'i',color:'#1971c2'}),
   N('Multi-Agent','Three roles run by an orchestrator (Claude Code subagents). It gets the same feedback and round limit as Iterative, so the only difference is one model versus three roles.',[
    N('Orchestrator','Only coordinates; runs the tests itself at most 3 times.'),
-   N('Analyzer','Finds problems. This is an LLM role, not our Code Quality Analyzer.'),
-   N('Refactoring','Fixes the code. If it is called more than 3 times, the run is invalid.'),
-   N('Reviewer','Checks the change.')],{id:'multi',a:'m',color:'#ae3ec9'})
+   N('Analyzer','Finds problems once, for the whole code, before the first module, and writes findings for every module. This is an LLM role, not our Code Quality Analyzer.'),
+   N('Refactoring','Fixes the code of the module, seeing only its findings. At most 3 calls per module attempt (1 + 2 Reviewer returns); more makes the run invalid.'),
+   N('Reviewer','Reads the current files of the module and approves it or sends it back to Refactoring.')],{id:'multi',a:'m',color:'#ae3ec9'})
  ],{id:'engine',color:'#7048e8',ink:'#fff'}),
  N('5 · Stopper','After every module, our engine (outside the model) accepts or reverts the change. It works the same way for all three approaches, which keeps the comparison fair.',[
   N('Checks','What runs when a module is done.',[
-   N('Module feedback tests','Only that module\'s tests, to keep it fast; the full suite runs at the end.'),
+   N('Module feedback tests','The tests of the module and of the modules that import it, to keep it fast; the full suite runs at the end.'),
    N('API (OpenAPI) check','If the external API changed, the change is rejected. This also catches most cross-module breakage.'),
-   N('Analyzer measurement','The module\'s metrics are measured and logged.')]),
+   N('Analyzer measurement','The metrics are measured and logged; they do not decide whether the module passes.')]),
   N('Passed','The change is saved with a git tag and the next module starts.',[
    N('Git tag','Every accepted module is tagged; the tag is also the resume point.')]),
   N('Failed','The change is not accepted.',[
    N('Revert and retry','The module goes back to its starting state; at most 3 attempts.'),
    N('Still failing: skip','The module is left as it was, logged as "skipped" and shown in the report.')],{id:'failed'}),
   N('Interruptions','A safety net for long runs.',[
-   N('Usage limit','Waits for the window to reset and continues in the same session.'),
+   N('Usage limit','Waits for the 5-hour window to reset; the cut module starts again from its clean state in a new session, and the cut call is recorded as discarded.'),
    N('Crash recovery','With --resume-run, the unfinished attempt runs again under the same number.')])
  ],{id:'stop',color:'#f03e3e',ink:'#fff'}),
  N('6 · Final measurement','Once all 29 modules are done, the final code is measured in full. Refactoring module by module does not change how these measurements work.',[
   N('Full test suites','All feedback and held-out tests run.'),
   N('compare.py','Before/after difference: improved / same / worse for each primary metric, change size and test comparison.'),
-  N('Success rule','Every held-out test passes, no primary metric gets worse, and at least one improves.',null,{id:'success'}),
+  N('Success rule','No test that passed at the start fails now (feedback and held-out), the API is unchanged, no primary metric gets worse, and at least one improves.',null,{id:'success'}),
   N('Mutation testing','Measures how well the tests catch faults.'),
   N('W1–W3 resource use','Run time, CPU, RAM and memory allocations, under three workloads.'),
-  N('Rubric (1–5)','Two raters score design and logic on a sample; agreement is measured with kappa.')
+  N('Rubric (1–5)','An LLM judge (Claude Opus 5.5) scores design and logic on 348 sampled units; there are no human scores (ADR 006, 9 December). 40 units are scored twice, and kappa between the two passes shows how consistent the judge is.')
  ],{id:'final',color:'#1c7ed6',ink:'#fff'}),
  N('7 · Comparison & report','The real question: which approach is better, and what does it cost?',[
   N('Analysis runs','One valid main run per approach: Single sm02, Iterative im01, Multi-Agent mm03.'),
   N('Single range','Single runs sm02–sm05 show how much results vary from run to run.'),
   N('Statistics','No run-level tests: a descriptive comparison, plus exploratory Friedman and Wilcoxon tests at module level.'),
   N('LLM cost','Tokens (input, output, cache), time, share of the 5-hour window and equivalent cost. Equivalent cost is an estimate at API list prices, not what the subscription actually bills.'),
-  N('Metrics GUI','Before/after results, tests and cost are shown in the dashboard.')
+  N('Metrics GUI','The dashboard shows every run module by module, the comparison of the three analysis runs, the metrics, the starting code and this graph.')
  ],{id:'report',color:'#0ca678',ink:'#fff'}),
  N('8 · Next: live system','Week 8 goal: a system that runs locally and refactors pasted or uploaded code with the three approaches. Fast results come first; long runs are not acceptable.',[
   N('Paste / upload code','Small code first, then code with several modules.'),
@@ -201,7 +202,7 @@ const STAGES=[
  ],{id:'next',color:'#868e96',ink:'#fff',dash:1})
 ];
 const root=N('Refactoring AI-generated code with AI','Our question: of three ways to have AI fix code that AI wrote (Single, Iterative, Multi-Agent), which works best? The eight coloured lines are the stages one run goes through, from start to finish.',STAGES,{id:'root'});
-const FLOW={s:['Module','1 call','Stopper','Next module'],i:['Module','Round 1','Tests','Rounds 2–3','Stopper','Next module'],m:['Module','Orchestrator','Analyzer → Refactoring → Reviewer','Tests (≤3)','Stopper','Next module']};
+const FLOW={s:['Module','1 call','Stopper','Next module'],i:['Module','Round 1','Tests','Rounds 2–3','Stopper','Next module'],m:['Analyzer (once)','Module','Orchestrator','Refactoring ⇄ Reviewer','Tests (≤3)','Stopper','Next module']};
 const FC={s:'#e67700',i:'#1971c2',m:'#ae3ec9'};
 const STEPS=['root','data','tests','measure','primary','order','engine','single','iter','multi','stop','failed','final','success','report','next'];
 const byId={};
