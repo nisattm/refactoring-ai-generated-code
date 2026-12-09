@@ -2,9 +2,9 @@
 
 Hazırlayan: Fatima · Tarih: 8 Aralık 2026 · Kaynak: `run.json`, her turun `compare/compare.json` dosyası, `runs.csv`, etiketler `exp/iterative/im01/*`
 
-**Koşu:** Iterative, modül modu, son kod (`v0-ai-baseline`, 29 modül), hesap exp-2, 1. tekrar. Prompt: #196 (OpenAPI paragrafı dahil), tur kabulü test + API (#177), yeniden deneme notu ve ağ yeniden denemesi (#193). Sonuç **success**, geçerli.
+**Koşu:** Iterative, modül modu, son kod (`v0-ai-baseline`, 29 modül), hesap exp-2, 1. tekrar. ADR 006 ekine (8 Aralık) göre Iterative'in analizdeki tek koşusu. Prompt: #196 (OpenAPI paragrafı dahil), tur kabulü test + API (#177), yeniden deneme notu ve ağ yeniden denemesi (#193). Sonuç **success**, geçerli.
 
-Bu not tek bir koşuya dayanır. Aşağıdaki oranlar im02–im05 gelince değişebilir. Kesin karşılaştırma için İlay'ın istatistiği kullanılmalı.
+Bu not tek bir koşuya dayanır. ADR 006 ekine göre başka Iterative koşusu yapılmayacak, bu yüzden Iterative'in koşudan koşuya değişkenliği bilinmiyor (ek, tehdit 7).
 
 ## 1. Özet
 
@@ -69,14 +69,16 @@ Başarısızlık sayılmayan ama izlenmesi gereken noktalar:
 
 1. **2. tur kokuyu artırabiliyor ve artık geri alınmıyor.** Modül 27, 15 ve 3'te 2. tur kokuyu artırdı (+2, +1, +1) ve kodda kaldı. Bu, tur kabul kuralının metrik içermemesinin beklenen sonucu (30 Kasım kararı). Etkisi koşu sonundaki başarı kuralında görünüyor.
 2. **Süre:** Iterative bir koşu yaklaşık 18 saat sürdü. Single'ın 4 geçerli koşusu (sm02–sm05) ortalama 4,7 saat. Fark ölçümden geliyor: her modülde iki tur ve stopper ayrı ayrı ölçülüyor. Claude süresi yakın (57 dk'ya karşı 44–46 dk).
-3. **Tek koşu:** Desenin (1. tur belirleyici, 2. tur küçük) im02–im05'te de görülüp görülmediğine bakılmalı.
+3. **Tek koşu:** Desenin (1. tur belirleyici, 2. tur küçük) tekrarlanan koşularda da görülüp görülmeyeceği bilinmiyor.
 
-## 6. Single ile ilk bakış (tek Iterative koşusu)
+## 6. Single'ın aralığıyla ilk bakış
 
-| | im01 | Single sm02–sm04 (aralık) |
+ADR 006 ekine göre karşılaştırma betimsel: her yaklaşımın koşusu, Single'ın dört geçerli asıl koşusunun aralığıyla (sm02–sm05) karşılaştırılıyor.
+
+| | im01 | Single sm02–sm05 (aralık) |
 |---|---|---|
 | Koku (son) | 341 | 325–352 |
 | Süre | 17,9 sa | 4,6–5,1 sa |
 | Maliyet | 15,43 $ | 12,60–13,04 $ |
 
-Bu tablo karşılaştırma değil, yalnızca büyüklük fikri veriyor. Karşılaştırma 15 koşu bitince İlay'ın istatistiğiyle yapılacak.
+Karşılaştırmanın kendisi İlay'ın istatistiğinde (`scripts/stats.py`) yapılacak.
