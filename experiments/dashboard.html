@@ -227,6 +227,12 @@ svg.strip text.mut, .chart svg text.mut { fill: var(--muted); font-size: 11.5px;
 .chart svg text.bad { fill: var(--bad); font-size: 14px; }
 .charts.wide { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 th .desc { display: block; font-weight: 400; }
+.timeline.tall { max-height: 640px; }
+.timeline .tgroup { display: block; padding: 6px 0 2px; border-bottom: 1px solid var(--line); }
+.timeline .tgroup > b { display: block; font-size: 12.5px; margin-bottom: 2px; }
+.timeline .tgroup > div { grid-template-columns: 150px 1fr; }
+.timeline .special { background: var(--warn-bg); border-radius: 4px; }
+tr.muted td { color: var(--muted); }
 .mtable td.num { white-space: nowrap; }
 .viewtoggle { display: inline-flex; gap: 4px; margin-left: auto; }
 .viewtoggle button { font: inherit; font-size: 12px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); padding: 2px 10px; border-radius: 12px; cursor: pointer; }
@@ -463,7 +469,7 @@ try { const saved = JSON.parse(localStorage.getItem("dash2") || "{}"); Object.as
 if (VIEWS.includes(state.view)) { state.approach = state.view; state.view = "runs"; }
 if (!["metrics", "analyzer", "runs", "compare"].includes(state.view)) state.view = "runs";
 if (!VIEWS.includes(state.approach)) state.approach = "single";
-if (!["overview", "tests", "modules", "rounds"].includes(state.rtab)) state.rtab = "overview";
+if (!["overview", "tests", "modules", "rounds", "calls", "timeline"].includes(state.rtab)) state.rtab = "overview";
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const md = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>");
@@ -771,17 +777,22 @@ function renderDetail() {
   </div>`;
   const nTests = state.tests && state.tests.cases ? state.tests.cases.filter(c => !["passed", "fixed", "skipped"].includes(c.status)).length : 0;
   // module mode: a Modules tab (the module checks are in it, also as a flat list); whole project: the Rounds tab
-  const modular = d.mode === "modules" && (d.modules || []).length;
-  const tab = modular ? state.rtab : state.rtab === "modules" ? "rounds" : state.rtab;
+  const modular = d.mode === "modules" && (d.modules || []).length, hasRounds = (d.rounds_detail || []).length > 0;
+  let tab = state.rtab;
+  if (tab === "modules" && !modular) tab = hasRounds ? "rounds" : "calls";
+  if (tab === "rounds" && (modular || !hasRounds)) tab = modular ? "modules" : "calls";
+  const nCalls = (d.calls_detail || []).length, nEvents = d.events_total ?? (d.events || []).length;
   const tabs = [["overview", "Overview"], ["tests", `Tests${nTests ? ` <span class="tn bad">${nTests}</span>` : ""}`],
-                ...(modular ? [["modules", `Modules <span class="n">${d.modules.length}</span>`], ["rounds", "Calls & timeline"]]
-                            : [["rounds", (d.rounds_detail || []).length ? "Rounds, calls & timeline" : "Calls & timeline"]])];
+                ...(modular ? [["modules", `Modules <span class="n">${d.modules.length}</span>`]] : hasRounds ? [["rounds", "Rounds"]] : []),
+                ["calls", `Claude calls <span class="n">${nCalls}</span>`], ["timeline", `Timeline <span class="n">${nEvents}</span>`]];
   html += `<div class="rtabs">${tabs.map(([id, l]) => `<button data-rtab="${id}" class="${tab === id ? "on" : ""}">${l}</button>`).join("")}</div>`;
-  html += renderLive(d);
+  html += renderLive(d);   // above every tab, so what Claude is doing now is never hidden by the chosen tab
   if (tab === "overview") html += renderResult(d) + renderProblems(d) + renderChanges(d) + renderMetrics(d) + progressCharts(d);
   else if (tab === "tests") html += renderTests(d);
   else if (tab === "modules") html += renderModules(d);
-  else html += (modular ? "" : renderRounds(d)) + renderCalls(d) + renderTimeline(d);
+  else if (tab === "rounds") html += renderRounds(d);
+  else if (tab === "calls") html += renderCalls(d);
+  else html += renderTimeline(d);
   return html;
 }
 
@@ -790,9 +801,16 @@ function renderLive(d) {
   const l = d.live;
   const actions = (l.actions || []).slice().reverse().map(a =>
     `<div><span class="tool">${esc(a.tool)}</span>${esc(a.target)}</div>`).join("") || `<div class="muted">No tool call yet.</div>`;
+  // module mode: where the run is (A25); every run: when the engine last wrote something (sign of life)
+  const now = (d.modules || []).find(m => m.result === "unfinished");
+  const running = /\/a(\d+)\b|attempt (\d+)/.exec(d.current || "");   // the attempt now running is not recorded yet
+  const where = now ? `${moduleLabel(d, now.no)} · ${now.position} of ${d.modules.length} · attempt ${running ? running[1] || running[2] : (now.attempts.slice(-1)[0] || {}).attempt || 1}${/^measurement/.test(d.current || "") ? " · measuring" : /still waiting|5-hour window/.test(d.current || "") ? " · waiting for the usage window" : ""}` : "";
+  const done = d.module_results ? `${d.module_results.passed} passed · ${d.module_results.skipped} skipped · ${d.module_results.no_change} no change so far` : "";
+  const ago = d.last_event_at ? Math.round((Date.now() - new Date(d.last_event_at)) / 60000) : null;
   return `<div class="panel live"><h2><span class="dot"></span>Live${l.call ? ` · call ${l.call}` : ""}</h2>
     <p class="lead">What Claude is doing right now.</p>
-    <div><b>Now:</b> ${esc(d.current)}</div>
+    ${where ? `<div><b>Module:</b> ${esc(where)}${done ? ` <span class="muted">(${esc(done)})</span>` : ""}</div>` : ""}
+    <div><b>Now:</b> ${esc(d.current)}${ago !== null ? ` <span class="muted">· last event ${ago < 1 ? "just now" : dur(ago * 60) + " ago"}</span>` : ""}</div>
     ${l.call ? `<h3>Latest actions of Claude</h3><div class="actions">${actions}</div>
     ${l.text ? `<h3>Latest message</h3><pre>${esc(l.text)}</pre>` : ""}` : ""}
   </div>`;
@@ -1400,26 +1418,91 @@ function renderAnalyzerCall(d) {
     ${(a.analyzer_skips || []).length ? `<p class="note">Skipped: ${a.analyzer_skips.map(s => esc(`module ${s.module} (${s.reason}${s.note ? ": " + s.note : ""})`)).join("; ")}</p>` : ""}</div>`;
 }
 
+// ---- Claude calls: grouped by module and attempt; the role in words, the raw kind in the tooltip -------------------
+const SAID_DONE = "Claude wrote REFACTORING_DONE at the end of its answer (it says it has finished).";
+function discardText(d, c) {
+  const x = c.discarded;
+  if (!x) return "";
+  if (x.by === "usage limit") {
+    const cut = ((d.history || {}).limit_cuts || []).find(k => (k.discarded_calls || []).includes(c.number)) || {};
+    const wait = cut.cut_at && cut.resets_at ? (new Date(cut.resets_at) - new Date(cut.cut_at)) / 1000 : null;
+    return `Discarded: the usage limit cut this call; ${d.mode === "modules" ? "the attempt started again from its clean state" : "the run waited"}${wait ? ` after a wait of about ${dur(wait)}` : ""}.`;
+  }
+  if (x.by === "crash") return "Discarded after a crash of the engine: not measured; the attempt ran again under the same number and does not count as failed.";
+  return "Discarded: the API server could not be reached; the attempt started again from its clean state.";
+}
+function callRow(d, c) {
+  const tok = c.tokens || {};
+  const tokens = ["input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"].filter(k => tok[k] !== undefined)
+    .map(k => `${k.replace("_tokens", "").replace("_", " ")} ${Number(tok[k]).toLocaleString()}`).join(" · ");
+  const status = c.status === "ok" ? "finished" : `<span class="bad">${esc(c.status === "limit" ? "usage limit" : c.status)}</span>`;
+  const more = [
+    c.discarded ? `<p class="bad">${esc(discardText(d, c))}</p>` : "",
+    `<dl>${[["Started", c.started_at ? esc(date(c.started_at)) : "–"], ["Kind (engine)", `<span class="id">${esc(c.kind)}</span>`],
+      ["Tokens", esc(tokens || "–")], ["Tools used", esc(Object.entries(c.tool_counts || {}).map(([t, n]) => `${t} ${n}`).join(", ") || "–")],
+      ["Ended with", esc(c.terminal_reason || "–")], ["Claude Code", esc(c.claude_code_version || "–")],
+      ["Waited for the lock", c.lock_wait_s ? mins(c.lock_wait_s) : "–"],
+      ["Subagents started", esc(c.subagents ?? "–")], ["Changes outside lms/", esc(c.outside ?? "–")],
+      ["Refused tool uses", (c.denials || []).length ? esc(JSON.stringify(c.denials)) : "none"],
+      ["Prompt", c.prompt_file ? filePath(c.prompt_file) : "–"],
+      ["Problems", (c.invalid || []).length ? `<span class="bad">${esc(c.invalid.join("; "))}</span>` : "none"]]
+      .map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`,
+    (c.written || []).length ? `<details><summary>Files changed in call ${c.number} (${c.written_total ?? c.files_written})</summary><pre>${esc(c.written.join("\n"))}</pre></details>` : ""].join("");
+  return `<tr class="case-row${c.discarded ? " muted" : ""}" data-copen="${c.number}"><td>${c.number}</td>
+    <td title="${esc(c.kind)}">${esc(c.role_label || c.kind)}${c.attempt ? `<span class="desc">attempt ${c.attempt}</span>` : ""}</td>
+    <td>${status}${c.discarded ? `<span class="desc bad">discarded (${esc(c.discarded.by)})</span>` : ""}</td>
+    <td class="num">${mins(c.wall_s)}</td><td class="num">${c.turns ?? "–"}</td><td class="num">${c.files_read}</td>
+    <td class="num">${c.files_written}</td><td class="num">${tok.output_tokens !== undefined ? Number(tok.output_tokens).toLocaleString() : "–"}</td>
+    <td class="num">${c.usd !== null && c.usd !== undefined ? "$" + fmt(c.usd) : "–"}</td><td title="${esc(SAID_DONE)}">${c.done_marker ? "yes" : ""}</td></tr>
+    ${state.copen && state.copen.has(c.number) ? `<tr><td></td><td colspan="9"><div class="casebox">${more}</div></td></tr>` : ""}`;
+}
 function renderCalls(d) {
   if (!(d.calls_detail || []).length) return "";
-  const kindName = { single: "single prompt", "round-1": "first prompt", "round-n": "follow-up with test feedback", orchestrator: "orchestrator" };
-  const rows = d.calls_detail.map(c => `<tr><td>${c.number}</td><td>${esc(kindName[c.kind] || c.kind)}</td>
-    <td>${c.status === "ok" ? "finished" : `<span class="bad">${esc(c.status === "limit" ? "usage limit" : c.status)}</span>`}</td>
-    <td class="num">${mins(c.wall_s)}</td><td class="num">${c.turns ?? "–"}</td><td class="num">${c.files_read}</td>
-    <td class="num">${c.files_written}</td><td class="num">${c.usd !== null && c.usd !== undefined ? "$" + fmt(c.usd) : "–"}</td>
-    <td>${c.done_marker ? "yes" : ""}</td></tr>
-    ${c.written.length ? `<tr><td></td><td colspan="8"><details><summary>Files changed in call ${c.number} (${c.files_written})</summary><pre>${esc(c.written.join("\n"))}</pre></details></td></tr>` : ""}`).join("");
+  const head = `<tr><th>#</th><th>Role</th><th>Status</th><th class="num">Time</th><th class="num">Turns</th><th class="num">Files read</th><th class="num">Files changed</th><th class="num">Output tokens</th><th class="num">Cost</th><th title="${esc(SAID_DONE)}">Said done</th></tr>`;
+  let body;
+  if (d.mode === "modules" && (d.modules || []).length) {
+    const byMod = {};
+    d.calls_detail.forEach(c => { (byMod[c.module ?? "run"] = byMod[c.module ?? "run"] || []).push(c); });
+    const groups = (byMod.run ? [["run", byMod.run]] : []).concat((d.modules || []).filter(m => byMod[m.no]).map(m => [m.no, byMod[m.no]]));
+    body = groups.map(([no, list]) => {
+      const m = (d.modules || []).find(x => x.no === no);
+      const title = no === "run" ? "Calls of the whole run (Analyzer)" : `${m.position}. ${moduleLabel(d, no)} — ${(RESULT[m.result] || [m.result])[0]}`;
+      return `<tr class="grp"><td colspan="10">${esc(title)} <span class="muted">· ${list.length} call${list.length > 1 ? "s" : ""} · ${mins(list.reduce((s, c) => s + (c.wall_s || 0), 0))} · $${fmt(list.reduce((s, c) => s + (c.usd || 0), 0))}</span></td></tr>${list.map(c => callRow(d, c)).join("")}`;
+    }).join("");
+  } else body = d.calls_detail.map(c => callRow(d, c)).join("");
+  const disc = (d.calls_discarded || []).length;
   return `<div class="panel"><h2>Claude calls ${q("cost", "Time, turns and cost")}</h2>
-    <p class="lead">One row per Claude Code call.</p><table>
-    <tr><th>#</th><th>Prompt</th><th>Status</th><th class="num">Time</th><th class="num">Turns</th><th class="num">Files read</th><th class="num">Files changed</th><th class="num">Cost</th><th title="Claude wrote REFACTORING_DONE at the end">Said done</th></tr>
-    ${rows}</table></div>`;
+    <p class="lead">One row per Claude Code call${d.mode === "modules" ? ", grouped by module in processing order" : ""}. Click a row for tokens, tools, the prompt file and every changed file.${disc ? ` ${disc} call(s) were discarded and ran again; they count in time and cost, not in the number of calls.` : ""}</p>
+    <table>${head}${body}</table></div>`;
 }
 
+// ---- Timeline: every event, with date and time zone, under the module it belongs to ---------------------------------
+const SPECIAL = /5-hour window|still waiting|usage.limit|limit_cut|resum|crash|restor|could not be reached|rejudge|invalid|stopped|discard/i;
 function renderTimeline(d) {
-  const events = (d.events || []).slice().reverse();
+  const events = d.events || [];
   if (!events.length) return "";
-  return `<div class="panel"><h2>Timeline</h2><p class="lead">What the engine did, newest first.</p><div class="timeline">${events.map(e =>
-    `<div><span class="t">${esc(time(e.at))}</span><span>${esc(e.text)}</span></div>`).join("")}</div></div>`;
+  const groups = [];
+  let cur = { title: "Start of the run", items: [] };
+  events.forEach(e => {
+    const m = /^module (\d+) \(([^)]*)\), (\d+) of (\d+), attempt (\d+)/.exec(e.text || "");
+    const fin = /^measurement final\b.*started/.test(e.text || "");
+    if (m || fin) {
+      if (cur.items.length) groups.push(cur);
+      cur = { title: fin ? "Final check of the whole project" : `${m[3]}. Module ${m[1]} · ${m[2]} — attempt ${m[5]}`, items: [] };
+    }
+    cur.items.push(e);
+  });
+  groups.push(cur);
+  const only = !!state.tspecial, newest = state.tnew !== false;
+  const list = (newest ? groups.slice().reverse() : groups).map(g => {
+    const items = (newest ? g.items.slice().reverse() : g.items).filter(e => !only || SPECIAL.test(e.text || ""));
+    if (!items.length) return "";
+    return `<div class="tgroup"><b>${esc(g.title)}</b>${items.map(e => `<div class="${SPECIAL.test(e.text || "") ? "special" : ""}"><span class="t">${esc(date(e.at))}</span><span>${esc(e.text)}</span></div>`).join("")}</div>`;
+  }).join("");
+  return `<div class="panel"><h2>Timeline <span class="viewtoggle"><button data-tnew="1" class="${newest ? "on" : ""}">Newest first</button><button data-tnew="0" class="${newest ? "" : "on"}">Oldest first</button>
+      <button data-tspecial="1" class="${only ? "on" : ""}" title="Usage-limit cuts, waits, resumes, crashes, restores, rejudging">Special events only</button></span></h2>
+    <p class="lead">What the engine did: all ${events.length} events${d.mode === "modules" ? ", under the module they belong to" : ""}. Usage-limit cuts, waits, resumes and crashes are highlighted.</p>
+    <div class="timeline tall">${list}</div></div>`;
 }
 
 // ---- code quality analyzer: what was measured in the starting code ---------------------------------------------
@@ -1741,12 +1824,18 @@ document.addEventListener("click", e => {
   const v = e.target.closest("[data-view]");
   if (v) { e.preventDefault(); state.view = v.dataset.view; state.key = null; state.detail = null; state.tests = null; state.tm = null; save(); render(); load(true); return; }
   const item = e.target.closest("[data-key]");
-  if (item) { state.key = item.dataset.key; state.detail = null; state.tests = null; state.tm = null; state.tq = ""; state.open.clear(); state.mopen = new Set(); save(); render(); load(true); return; }
+  if (item) { state.key = item.dataset.key; state.detail = null; state.tests = null; state.tm = null; state.tq = ""; state.open.clear(); state.mopen = new Set(); state.copen = new Set(); save(); render(); load(true); return; }
   const c = e.target.closest("[data-case]");
   if (c) { e.preventDefault(); showCase(c.dataset.case); return; }
   const mo = e.target.closest("[data-mopen]");
   if (mo && !e.target.closest("a, summary, select")) { const no = Number(mo.dataset.mopen); state.mopen = state.mopen || new Set();
     state.mopen.has(no) ? state.mopen.delete(no) : state.mopen.add(no); render(); return; }
+  const co = e.target.closest("[data-copen]");
+  if (co && !e.target.closest("a, summary")) { const n = Number(co.dataset.copen); state.copen = state.copen || new Set();
+    state.copen.has(n) ? state.copen.delete(n) : state.copen.add(n); render(); return; }
+  const tn = e.target.closest("[data-tnew]");
+  if (tn) { state.tnew = tn.dataset.tnew === "1"; render(); return; }
+  if (e.target.closest("[data-tspecial]")) { state.tspecial = !state.tspecial; render(); return; }
   const mf = e.target.closest("[data-mflat]");
   if (mf) { state.mflat = mf.dataset.mflat === "1"; render(); return; }
   const rt = e.target.closest("[data-rtab]");
