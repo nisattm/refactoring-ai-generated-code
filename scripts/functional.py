@@ -16,10 +16,18 @@ feedback set, the full held-out set and the two repetitions of the failing cases
 - the module and the type (failure, error, ...) of each regression, and the module counts of the run (passed,
   unchanged, skipped) from ``runs.csv``.
 
+**Run of the analysis** (decision of 8 December): each approach is represented by ``stats.analysis_run`` (its first
+valid main run); the other runs of an approach give its range. The run of the analysis is marked in the tables.
+
+**Per case type** (Normal, Boundary, Error, Scenario, Characterization, ... from the ``type`` column of the runner's
+``tests.csv``): cases, cases passing at the start (``--start-tests``, the test results of the starting measurement) and
+at the end of each run (``final/tests/tests.csv``), confirmed regressions and newly passing cases.
+
 Per approach: number of runs, runs without a confirmed regression, confirmed regressions in total and per run (median,
 minimum, maximum), regressions in the held-out set, and the success rate (``run_successful``).
 
-Output in ``--out``: ``report.md``, ``runs.csv`` (one row per run), ``regressions.csv`` (one row per regression).
+Output in ``--out``: ``report.md``, ``runs.csv`` (one row per run), ``regressions.csv`` (one row per regression),
+``types.csv`` (one row per run and case type).
 Standard library only; nothing is run or measured again.
 """
 
@@ -40,10 +48,49 @@ RUN_FIELDS = (
     "run_id", "approach", "repetition", "outcome", "run_successful", "modules_passed", "modules_no_change",
     "modules_skipped", "feedback_before", "feedback_after", "heldout_before", "heldout_after", "baseline_failing",
     "regressions_confirmed", "regressions_unconfirmed", "regressions_feedback", "regressions_heldout",
-    "excluded_flaky", "lost_cases", "new_passing", "compare_file",
+    "excluded_flaky", "lost_cases", "new_passing", "analysis_run", "compare_file",
 )
+TYPE_FIELDS = ("run_id", "approach", "analysis_run", "type", "cases", "passed_start", "passed_end",
+               "regressions_confirmed", "new_passing")
+TYPE_ORDER = ("Normal", "Boundary", "Error", "Scenario", "Property", "Characterization")
+START_TESTS = "results/baseline/final/v0-ai-baseline-ct/tests.csv"
 REGRESSION_FIELDS = ("run_id", "approach", "set", "case", "module", "type", "before", "after", "repeat_results",
                      "confirmed")
+
+
+def read_tests(path: Path) -> dict[str, dict]:
+    """case ID -> row of a runner ``tests.csv`` (case, module, table, type, set, result); empty if missing."""
+    try:
+        with path.open(encoding="utf-8") as handle:
+            return {r["case"]: r for r in csv.DictReader(handle)}
+    except OSError:
+        return {}
+
+
+def type_order(types) -> list[str]:
+    known = [t for t in TYPE_ORDER if t in types]
+    return known + sorted(t for t in types if t not in TYPE_ORDER)
+
+
+def type_rows(run: dict, repo: Path, row: dict, start: dict[str, dict], regressions: list[dict]) -> list[dict]:
+    """One row per case type of a run: cases, passing at the start and at the end, regressions, newly passing."""
+    end = read_tests(stats.run_folder(row, repo) / "final" / "tests" / "tests.csv")
+    if not end:
+        return []
+    confirmed = [g for g in regressions if g["run_id"] == run["run_id"] and g["confirmed"] == "true"]
+    rows = []
+    for kind in type_order({r["type"] for r in end.values()}):
+        cases = [c for c, r in end.items() if r["type"] == kind]
+        rows.append({
+            "run_id": run["run_id"], "approach": run["approach"], "analysis_run": run["analysis_run"], "type": kind,
+            "cases": len(cases),
+            "passed_start": sum(1 for c in cases if start.get(c, {}).get("result") == "passed"),
+            "passed_end": sum(1 for c in cases if end[c]["result"] == "passed"),
+            "regressions_confirmed": sum(1 for g in confirmed if g["type"] == kind),
+            "new_passing": sum(1 for c in cases if end[c]["result"] == "passed"
+                               and start.get(c, {}).get("result") not in (None, "passed")),
+        })
+    return rows
 
 
 def compare_file(row: dict, repo: Path) -> Path:
@@ -110,7 +157,45 @@ def fmt(value) -> str:
     return str(value)
 
 
-def report(runs: list[dict], regressions: list[dict], left_out: list[tuple[str, str]], settings: dict) -> str:
+def types_section(runs: list[dict], types: list[dict]) -> list[str]:
+    analysis = [r for r in runs if r["analysis_run"] == "true"]
+    if not types or not analysis:
+        return []
+    by = {(t["run_id"], t["type"]): t for t in types}
+    kinds = type_order({t["type"] for t in types})
+    single_others = [r["run_id"] for r in runs if r["approach"] == "single" and r["analysis_run"] != "true"]
+    head = "| Type | Cases | Start | " + " | ".join(f"{r['run_id']} ({r['approach']})" for r in analysis)
+    head += " | Single range |" if single_others else " |"
+    lines = ["## Per case type", "",
+             "Cases passing at the start and at the end of each run of the analysis, by case type (`type` in "
+             "`tests.csv`); in brackets the confirmed regressions of that type. Single range: passing cases over all "
+             "Single runs (minimum–maximum)." if single_others else
+             "Cases passing at the start and at the end of each run of the analysis, by case type (`type` in "
+             "`tests.csv`); in brackets the confirmed regressions of that type.", "", head,
+             "| --- | ---: | ---: | " + " | ".join("---:" for _ in analysis) + (" | ---: |" if single_others else " |")]
+    for kind in kinds:
+        first = next((by[(r["run_id"], kind)] for r in analysis if (r["run_id"], kind) in by), None)
+        if first is None:
+            continue
+        cells = []
+        for r in analysis:
+            t = by.get((r["run_id"], kind))
+            cells.append("–" if t is None else f"{t['passed_end']}" + (f" ({t['regressions_confirmed']})"
+                                                                       if t["regressions_confirmed"] else ""))
+        line = f"| {kind} | {first['cases']} | {first['passed_start']} | " + " | ".join(cells)
+        if single_others:
+            values = [by[(rid, kind)]["passed_end"] for rid in [*single_others,
+                      *[r["run_id"] for r in analysis if r["approach"] == "single"]] if (rid, kind) in by]
+            line += f" | {min(values)}–{max(values)} |" if values else " | – |"
+        else:
+            line += " |"
+        lines.append(line)
+    lines.append("")
+    return lines
+
+
+def report(runs: list[dict], regressions: list[dict], left_out: list[tuple[str, str]], settings: dict,
+           types: list[dict] | None = None) -> str:
     lines = ["# Functional correctness of the runs", "",
              "Final test results of each run (Week 7 comparison item 3), from `final/compare/compare.json`. "
              "A regression is a case that passed at the start and fails at the end; it is **confirmed** if it also "
@@ -130,7 +215,7 @@ def report(runs: list[dict], regressions: list[dict], left_out: list[tuple[str, 
         lines.append(f"| {approach} | {s['runs']} | {s['without_regression']} of {s['measured']} | "
                      f"{s['confirmed_total']} | {fmt(s['confirmed_median'])} ({fmt(s['confirmed_min'])}–"
                      f"{fmt(s['confirmed_max'])}) | {s['heldout_total']} | {s['successful']} of {s['runs']} |")
-    lines += ["", "## Per run", "",
+    lines += [""] + types_section(runs, types or []) + ["## Per run", "",
               "| Run | Approach | Outcome | Modules passed / unchanged / skipped | Feedback before → after | "
               "Held-out before → after | Confirmed | Unconfirmed | Flaky excluded |",
               "| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: |"]
@@ -138,7 +223,8 @@ def report(runs: list[dict], regressions: list[dict], left_out: list[tuple[str, 
         if r.get("compare_file") == "missing":
             lines.append(f"| {r['run_id']} | {r['approach']} | {r['outcome']} | – | no final comparison | – | – | – | – |")
             continue
-        lines.append(f"| {r['run_id']} | {r['approach']} | {r['outcome']} | {fmt(r['modules_passed'])} / "
+        name = f"**{r['run_id']}** (analysis)" if r.get("analysis_run") == "true" else r["run_id"]
+        lines.append(f"| {name} | {r['approach']} | {r['outcome']} | {fmt(r['modules_passed'])} / "
                      f"{fmt(r['modules_no_change'])} / {fmt(r['modules_skipped'])} | {r['feedback_before']} → "
                      f"{r['feedback_after']} | {r['heldout_before']} → {r['heldout_after']} | "
                      f"{r['regressions_confirmed']} | {r['regressions_unconfirmed']} | {r['excluded_flaky']} |")
@@ -175,6 +261,8 @@ def main(argv=None) -> int:
     parser.add_argument("--mode", default="modules", choices=("modules", "single-piece", "any"))
     parser.add_argument("--include", default="", help="comma-separated run IDs to use (default: all)")
     parser.add_argument("--exclude", default="", help="comma-separated run IDs to leave out")
+    parser.add_argument("--start-tests", type=Path, default=REPO / START_TESTS,
+                        help="tests.csv of the starting measurement (cases passing at the start)")
     parser.add_argument("--out", type=Path, default=REPO / "results" / "analysis" / "week7" / "functional")
     args = parser.parse_args(argv)
     paths = args.runs_csv or [REPO / "results" / "experiments" / "runs.csv"]
@@ -182,16 +270,22 @@ def main(argv=None) -> int:
                                   split(args.exclude))
     order = {a: i for i, a in enumerate(stats.APPROACHES)}
     used.sort(key=lambda r: (order.get(r["approach"], 99), r["run_id"]))
+    chosen = {a: stats.analysis_run([r for r in used if r["approach"] == a]) for a in stats.APPROACHES}
+    chosen_ids = {r["run_id"] for r in chosen.values() if r}
     runs, regressions = [], []
     for row in used:
         summary, found = run_summary(row, REPO)
+        summary["analysis_run"] = str(row["run_id"] in chosen_ids).lower()
         runs.append(summary)
         regressions.extend(found)
+    start = read_tests(args.start_tests)
+    types = [t for row, run in zip(used, runs) for t in type_rows(run, REPO, row, start, regressions)]
     args.out.mkdir(parents=True, exist_ok=True)
     settings = {"start_ref": args.start_ref, "mode": args.mode, "exclude": split(args.exclude)}
-    (args.out / "report.md").write_text(report(runs, regressions, left_out, settings), encoding="utf-8")
+    (args.out / "report.md").write_text(report(runs, regressions, left_out, settings, types), encoding="utf-8")
     write_csv(args.out / "runs.csv", RUN_FIELDS, runs)
     write_csv(args.out / "regressions.csv", REGRESSION_FIELDS, regressions)
+    write_csv(args.out / "types.csv", TYPE_FIELDS, types)
     print(f"{len(runs)} runs, {len(regressions)} regressions -> {args.out}")
     return 0
 
