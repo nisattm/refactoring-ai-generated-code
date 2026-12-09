@@ -344,7 +344,8 @@ def module_progress(record: dict) -> dict:
 def discarded_calls(record: dict) -> list[int]:
     """Calls cut by the usage limit (their attempt started again) or dropped with a crashed attempt."""
     numbers = {c.get("number") for c in record.get("calls", []) if c.get("status") == "limit"}
-    for cut in (record.get("limit_cuts") or []) + (record.get("network_retries") or []):
+    for cut in (record.get("limit_cuts") or []) + (record.get("network_retries") or []) + (
+            record.get("resumed_after_crash") or []):
         numbers.update(cut.get("discarded_calls") or [])
     return sorted(n for n in numbers if isinstance(n, int))
 
@@ -435,11 +436,14 @@ def detail(key: str, folder: Path) -> dict | None:
         return None
     out = summary(key, folder) or {}
     calls = record.get("calls", [])
+    info = module_levels(folder, record) if record.get("mode") == "modules" else {}
     rounds = []
     for entry in record.get("rounds", []):
         facts = entry.get("facts") or {}
         mfolder = folder / (rel_folder(facts.get("folder")) or f"rounds/r{entry.get('round')}")
         modules = test_modules(mfolder) if facts.get("regression_cases") else {}
+        no = entry.get("module")
+        name = (info.get(no) or {}).get("name")
         rounds.append({
             "round": entry.get("round"), "call": entry.get("call"), "tag": entry.get("tag"),
             "source": entry.get("source"),
@@ -449,15 +453,23 @@ def detail(key: str, folder: Path) -> dict | None:
             "api_change_kind": facts.get("api_change_kind"),
             "metrics": {m: {k: v for k, v in (val or {}).items()} for m, val in (facts.get("primary") or {}).items()},
             "feedback": read_text(mfolder / "feedback.txt"), "wall_s": facts.get("wall_s"),
+            "module": no, "module_name": name, "level": (info.get(no) or {}).get("level"),
+            "attempt": entry.get("attempt"), "diff_lines": entry.get("diff_lines"),
+            "stopper_reasons": entry.get("stopper_reasons"), "code_sha": entry.get("code_sha"),
+            "label": (f"Module {no} · {name}, attempt {entry.get('attempt')}" if no is not None
+                      else f"Round {entry.get('round')}"),
         })
     final = {}
     for name, facts in (record.get("final") or {}).items():
         mfolder = folder / rel_folder(facts.get("folder"))
         modules = test_modules(mfolder) if facts.get("regression_cases") else {}
+        compared = read_json(mfolder / "compare" / "compare.json") or {}
         final[name] = {"round": facts.get("round"), "run_successful": facts.get("run_successful"),
                        "reasons": facts.get("reasons", []), "metrics": metrics_of(facts),
                        "regressions": [{"case": c, "module": modules.get(c, "")} for c in facts.get("regression_cases", [])],
-                       "regressions_by_set": facts.get("regressions_by_set"), "api_changed": facts.get("api_changed")}
+                       "regressions_by_set": facts.get("regressions_by_set"), "api_changed": facts.get("api_changed"),
+                       "warnings": compared.get("warnings") or [], "openapi": compared.get("openapi")}
+    places = call_places(record)
     live = None
     if record.get("status") in ("running", "limit_cut"):
         started = [int(m.group(1)) for e in record.get("events", [])
@@ -472,11 +484,29 @@ def detail(key: str, folder: Path) -> dict | None:
             "number": c.get("number"), "kind": c.get("kind"), "status": c.get("status"), "invalid": c.get("invalid", []),
             "wall_s": c.get("wall_s"), "usd": c.get("usd_diff"), "turns": c.get("num_turns"),
             "files_read": len(c.get("files_read") or []), "files_written": len(c.get("files_written") or []),
-            "written": [short_path(p) for p in (c.get("files_written") or [])][:60],
+            "written": [short_path(p) for p in (c.get("files_written") or [])],
             "done_marker": c.get("done_marker"), "denials": c.get("permission_denials") or [],
             "subagents": c.get("subagents_spawned"), "outside": c.get("outside_lms_changes"),
+            "written_total": len(c.get("files_written") or []),
+            "module": (places.get(c.get("number")) or {}).get("module"),
+            "module_name": (info.get((places.get(c.get("number")) or {}).get("module")) or {}).get("name"),
+            "attempt": (places.get(c.get("number")) or {}).get("attempt"),
+            "discarded": (places.get(c.get("number")) or {}).get("discarded"),
+            "role_label": role_label(c.get("kind")), "tokens": c.get("tokens"), "tool_counts": c.get("tool_counts"),
+            "terminal_reason": c.get("terminal_reason"), "claude_code_version": c.get("claude_code_version"),
+            "started_at": c.get("started_at"), "lock_wait_s": c.get("lock_wait_s"),
+            "prompt_file": f"calls/call-{c.get('number')}/prompt.md"
+            if (folder / "calls" / f"call-{c.get('number')}" / "prompt.md").is_file() else None,
         } for c in calls],
-        "rounds_detail": rounds, "final": final, "events": record.get("events", [])[-60:],
+        "rounds_detail": rounds, "final": final, "events": record.get("events", []),
+        "events_total": len(record.get("events", [])),
+        "modules": modules_detail(folder, record),
+        "analyzer_call": None if not record.get("findings") else {
+            **{k: v for k, v in record["findings"].items() if k != "modules"},
+            "modules": [{k: v for k, v in m.items() if k != "text"} for m in record["findings"].get("modules") or []],
+            "analyzer_skips": record.get("analyzer_skips"), "analyzer_skip_counts": record.get("analyzer_skip_counts")},
+        "settings": {k: record.get(k) for k in SETTINGS if k in record},
+        "history": history_of(record),
         "stop_reason": record.get("stop_reason"), "best_round": record.get("best_round"),
         "best_tag": record.get("best_tag"), "tests_modules": record.get("tests_modules"),
         "model": record.get("model"), "effort": record.get("effort"), "live": live,
@@ -486,23 +516,212 @@ def detail(key: str, folder: Path) -> dict | None:
 
 
 def changes_of(folder: Path, record: dict) -> dict | None:
-    """What the refactoring changed, from compare.json of the result that is shown (best, else last round): files and
-    lines, size, functions and classes added or removed, and every smell type before and after."""
+    """What the refactoring changed, from compare.json of the result that is shown: the final check (best, else last
+    round), else, for a run without one, its last accepted round (the code it stands at: D18), else its last round.
+    Files and lines, size, every function and class added or removed, and every smell type before and after."""
     final = record.get("final") or {}
-    facts = final.get("best") or final.get("last") or final.get("round1")
+    facts, kept, source = None, False, ""
+    for name, label in (("best", "final check of the kept result"), ("last", "final check of the last round"),
+                        ("round1", "final check of round 1")):
+        if final.get(name):
+            facts, kept, source = final[name], name == "best", label
+            break
     if not facts and record.get("rounds"):
-        facts = (record["rounds"][-1].get("facts") or {})
+        accepted = [r for r in record["rounds"] if r.get("accepted") is True]
+        entry = accepted[-1] if accepted else record["rounds"][-1]
+        facts, kept = entry.get("facts") or {}, bool(accepted)
+        where = (f"module {entry['module']}, attempt {entry.get('attempt')}" if entry.get("module") is not None
+                 else f"round {entry.get('round')}")
+        source = f"last accepted check ({where})" if accepted else f"last measured check, not kept ({where})"
     if not facts:
         return None
     data = read_json(folder / rel_folder(facts.get("folder")) / "compare" / "compare.json")
     if not isinstance(data, dict):
         return None
     inv = data.get("inventory") or {}
-    return {"kept": bool(final.get("best")), "size": data.get("change_size"), "sloc": data.get("sloc"),
+    return {"kept": kept, "source": source, "size": data.get("change_size"), "sloc": data.get("sloc"),
             "added": len(inv.get("added") or []), "removed": len(inv.get("removed") or []),
-            "added_names": (inv.get("added") or [])[:40], "removed_names": (inv.get("removed") or [])[:40],
+            "added_names": inv.get("added") or [], "removed_names": inv.get("removed") or [],
             "units_before": inv.get("units_before"), "units_after": inv.get("units_after"),
             "smells": data.get("smell_counts") or {}}
+
+
+# --- module mode: modules, attempts, inner rounds, calls by module (data the page did not read before) ------------
+
+MODULE_COLUMNS = {"mean_cc": "mean_cc", "mean_cognitive": "mean_cognitive", "mi_weighted": "mi_weighted",
+                  "duplication_pct": "duplication_pct", "smell_count": "smells"}
+FEEDBACK_CHARS = 20_000
+
+
+def module_rows(path: Path) -> dict[int, dict]:
+    """``module number -> its row`` of an analyzer modules.csv (the five metrics of one module)."""
+    try:
+        with path.open(newline="", encoding="utf-8") as handle:
+            rows = list(csv.DictReader(handle))
+    except OSError:
+        return {}
+    out = {}
+    for row in rows:
+        try:
+            out[int(row["module_no"])] = row
+        except (KeyError, ValueError):
+            pass
+    return out
+
+
+def own_metrics(row: dict | None) -> dict | None:
+    if not row:
+        return None
+    values = {}
+    for metric, column in MODULE_COLUMNS.items():
+        try:
+            values[metric] = float(row[column]) if row.get(column) not in (None, "") else None
+        except ValueError:
+            values[metric] = None
+    return values
+
+
+def module_levels(folder: Path, record: dict) -> dict[int, dict]:
+    """``module number -> {name, level, paths}``: state.json of the run, else the modules.csv of its baseline, else the
+    module list of the analyzer."""
+    state = read_json(folder / "state.json") or {}
+    out = {m["no"]: {"name": m.get("name"), "level": m.get("level"), "paths": m.get("paths")}
+           for m in state.get("modules") or [] if isinstance(m, dict) and "no" in m}
+    baseline = module_rows(REPO / (record.get("baseline") or "missing") / "modules.csv")
+    for no, row in baseline.items():
+        out.setdefault(no, {"name": row.get("module_name"), "level": row.get("level"), "paths": None})
+        out[no]["level"] = out[no]["level"] or row.get("level")
+    for no, row in module_rows(REPO / "scripts" / "analyzer" / "modules.csv").items():
+        out.setdefault(no, {"name": row.get("module_name"), "level": row.get("level"), "paths": None})
+    return out
+
+
+def read_feedback(path: Path) -> dict:
+    text = read_text(path, FEEDBACK_CHARS + 1)
+    return {"text": text[:FEEDBACK_CHARS], "truncated": len(text) > FEEDBACK_CHARS}
+
+
+def existing(folder: Path, *names: str) -> dict:
+    return {name: (folder / path).relative_to(folder.parents[2]).as_posix()
+            for name, path in zip(("retry", "feedback", "openapi_diff", "diff_patch"), names) if (folder / path).is_file()}
+
+
+def modules_detail(folder: Path, record: dict) -> list[dict] | None:
+    """One entry per module of the processing order (ADR 006): result, attempts with their module check, files, the
+    inner rounds of Iterative and the Multi-Agent data of each module call; modules never reached are listed too."""
+    if record.get("mode") != "modules":
+        return None
+    info = module_levels(folder, record)
+    start = module_rows(REPO / (record.get("baseline") or "missing") / "modules.csv")
+    final_dir = None
+    for facts in (record.get("final") or {}).values():
+        final_dir = folder / rel_folder(facts.get("folder")) / "analysis"
+        break
+    after = module_rows(final_dir / "modules.csv") if final_dir else {}
+    checks = {(r.get("module"), r.get("attempt")): r for r in record.get("rounds", []) if r.get("module") is not None}
+    ma = {}
+    for entry in record.get("module_calls") or []:
+        ma.setdefault((entry.get("module"), entry.get("attempt")), []).append(entry)
+    skips = {s.get("module"): s for s in record.get("analyzer_skips") or []}
+    reached = {m.get("no"): m for m in record.get("modules") or []}
+    out = []
+    for position, no in enumerate(record.get("order") or [], 1):
+        module, meta = reached.get(no), info.get(no, {})
+        attempts = []
+        for a in (module or {}).get("attempts") or []:
+            k = a.get("attempt")
+            afolder = folder / "modules" / f"m{no:02d}" / f"a{k}"
+            check = checks.get((no, k))
+            facts = (check or {}).get("facts") or {}
+            rounds = []
+            for r in a.get("rounds") or []:
+                rfolder = folder / rel_folder(r.get("folder"))
+                rounds.append({**{key: r.get(key) for key in ("round", "call", "tag", "accepted", "regressions",
+                                                             "reasons", "metric_rule", "wall_s", "feedback_lines")},
+                               "feedback": read_feedback(rfolder / "feedback.txt")})
+            attempts.append({
+                **{key: a.get(key) for key in ("attempt", "passed", "reasons", "changed", "outside_module_changes",
+                                               "tag", "calls", "best_round")},
+                "check": None if check is None else {
+                    "index": check.get("round"), "accepted": check.get("accepted"),
+                    "stopper_reasons": check.get("stopper_reasons"), "diff_lines": check.get("diff_lines"),
+                    "code_sha": check.get("code_sha"),
+                    "metrics_total": {m: (facts.get("primary", {}).get(m) or {}).get("after") for m in PRIMARY},
+                    "metrics_own": own_metrics(module_rows(afolder / "analysis" / "modules.csv").get(no))},
+                "files": existing(afolder, "retry.txt", "feedback.txt", "openapi/diff.txt", "diff.patch"),
+                "rounds": rounds, "ma": ma.get((no, k), []),
+            })
+        result = (module or {}).get("result") or ("unfinished" if module else "not_reached")
+        findings = folder / "findings" / f"m{no:02d}.md"
+        out.append({
+            "no": no, "name": (module or {}).get("name") or meta.get("name"), "level": meta.get("level"),
+            "position": position, "paths": (module or {}).get("paths") or meta.get("paths"),
+            "tag": (module or {}).get("tag"), "result": result,
+            "skip_kind": (skips.get(no) or {}).get("reason"), "skip_note": (skips.get(no) or {}).get("note"),
+            "tests": (module or {}).get("tests"),
+            "module_metrics": {"start": own_metrics(start.get(no)), "final": own_metrics(after.get(no))},
+            "findings_file": findings.relative_to(folder).as_posix() if findings.is_file() else None,
+            "attempts": attempts,
+        })
+    return out
+
+
+def call_places(record: dict) -> dict[int, dict]:
+    """``call number -> {module, attempt, discarded}``: from the attempts, the Multi-Agent module calls, the
+    usage-limit cuts, network retries and crash resumes; the kind of the call (``multiagent-m09-a1``) fills gaps."""
+    places: dict[int, dict] = {}
+    for module in record.get("modules") or []:
+        for a in module.get("attempts") or []:
+            for n in a.get("calls") or []:
+                places.setdefault(n, {}).update(module=module.get("no"), attempt=a.get("attempt"))
+    for entry in record.get("module_calls") or []:
+        places.setdefault(entry.get("call"), {}).update(module=entry.get("module"), attempt=entry.get("attempt"))
+    for by, key in (("usage limit", "limit_cuts"), ("network", "network_retries"), ("crash", "resumed_after_crash")):
+        for cut in record.get(key) or []:
+            for n in cut.get("discarded_calls") or []:
+                places.setdefault(n, {}).update(discarded={"by": by, "module": cut.get("module"),
+                                                           "attempt": cut.get("attempt")})
+    for call in record.get("calls", []):
+        m = re.search(r"-m(\d+)(?:-a(\d+))?", call.get("kind") or "")
+        place = places.setdefault(call.get("number"), {})
+        if m and place.get("module") is None:
+            place.update(module=int(m[1]), attempt=int(m[2]) if m[2] else (place.get("discarded") or {}).get("attempt"))
+        if call.get("status") == "limit" and "discarded" not in place:
+            place["discarded"] = {"by": "usage limit", "module": place.get("module"), "attempt": place.get("attempt")}
+    return places
+
+
+def role_label(kind: str | None) -> str:
+    kind = kind or ""
+    for pattern, label in ((r"^analyzer-prep$", "Analyzer call"), (r"^analyzer-retry", "Analyzer retry"),
+                           (r"^single", "Single call"), (r"^iterative-m\d+-c(\d+)$", "Iterative call {0}"),
+                           (r"^multiagent-m", "Orchestrator call"), (r"^round-1$", "First prompt"),
+                           (r"^round-n$", "Follow-up with test feedback"), (r"^orchestrator$", "Orchestrator call")):
+        m = re.match(pattern, kind)
+        if m:
+            return label.format(*m.groups())
+    return kind
+
+
+def epoch_iso(value) -> str | None:
+    return dt.datetime.fromtimestamp(value).astimezone().isoformat(timespec="seconds") if isinstance(value, (int, float)) else value
+
+
+SETTINGS = ("order", "max_attempts", "compact_window", "image", "image_id", "host", "expected_version", "flags", "env",
+            "test_command", "prompts_sha256", "retry_prompt_sha256", "agents_sha256", "interface_sha256",
+            "test_hashes_sha256", "module_paths_from", "start_state_commit", "roles_allowed", "budget", "auto_resume",
+            "limit_kinds")
+
+
+def history_of(record: dict) -> dict:
+    """Everything that happened to the run besides its calls: notes, decisions, cuts, waits, resumes, restores."""
+    cuts = [{**c, "cut_at": epoch_iso(c.get("cut_at")), "resets_at": epoch_iso(c.get("resets_at"))}
+            for c in record.get("limit_cuts") or []]
+    return {"note": record.get("note"), "notes": record.get("notes"), "decisions": record.get("decisions"),
+            "limit_cuts": cuts, "wait_s": record.get("wait_s"), "pauses": record.get("pauses"),
+            "resumes": record.get("resumes"), "resumed_after_crash": record.get("resumed_after_crash"),
+            "start_restored": record.get("start_restored"), "network_retries": record.get("network_retries"),
+            "accounts_used": record.get("accounts_used")}
 
 
 def measurements(record: dict) -> list[dict]:

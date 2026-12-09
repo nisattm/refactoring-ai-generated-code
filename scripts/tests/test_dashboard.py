@@ -223,6 +223,65 @@ def test_kept_result_and_last_measured(tmp_path):
     assert pilot["series"] == "pilot" and pilot["code"]["label"] == "Pilot code"
 
 
+def test_module_detail(tmp_path):
+    """Modules in processing order with their attempts, module checks, files, inner rounds and module calls; calls
+    attributed to their module (also a discarded one); all events; the last accepted check as the result (D18)."""
+    root = tmp_path / "experiments"
+    folder = write_module_run(root, approach="iterative", status="running", outcome=None, valid=None, final=None,
+                              best_facts=None, finished_at=None, state=None)
+    record = json.loads((folder / "run.json").read_text())
+    numbers = iter(range(3, 9))                                 # module 9 keeps call 1; then 3, 4, 5 ... in order
+    for module in record["modules"][1:]:
+        for a in module["attempts"]:
+            a["calls"] = [next(numbers)]
+    record["modules"][0]["attempts"][0]["rounds"] = [
+        {"round": 1, "call": 1, "accepted": False, "regressions": 1, "reasons": ["tests"], "metric_rule": {"accepted": False},
+         "folder": "modules\\m09\\a1\\r1", "wall_s": 60, "feedback_lines": 2},
+        {"round": 2, "call": 3, "accepted": True, "regressions": 0, "reasons": [], "folder": "modules/m09/a1/r2"}]
+    record["rounds"][0]["facts"]["folder"] = "modules/m09/a1"
+    record["rounds"].append({"round": 2, "module": 14, "attempt": 1, "accepted": False, "stopper_reasons": ["openapi"],
+                             "facts": {"folder": "modules/m14/a1", "primary": {}}})
+    record["module_calls"] = [{"module": 14, "attempt": 1, "call": 3, "returns": 1, "reviewer_verdicts": ["REJECT", "APPROVE"]}]
+    record["resumed_after_crash"] = [{"module": 17, "attempt": 1, "discarded_calls": [9]}]
+    record["calls"].append({"number": 9, "kind": "iterative-m17-c1", "status": "ok"})
+    record["events"] = [{"at": "2026-12-07T04:30:00+03:00", "text": f"event {i}"} for i in range(75)]
+    (folder / "run.json").write_text(json.dumps(record))
+    (folder / "state.json").write_text(json.dumps({"modules": [{"no": 9, "name": "Search", "level": "simple"},
+                                                              {"no": 14, "name": "API layer", "level": "complex"}]}))
+    a1 = folder / "modules" / "m09" / "a1"
+    (a1 / "r1").mkdir(parents=True)
+    (a1 / "r1" / "feedback.txt").write_text("T-SRCH-01-a failed\nexpected 200\n")
+    (a1 / "diff.patch").write_text("diff")
+    (folder / "modules" / "m14" / "a1" / "openapi").mkdir(parents=True)
+    (folder / "modules" / "m14" / "a1" / "openapi" / "diff.txt").write_text("GET /x changed")
+    (folder / "modules" / "m14" / "a1" / "retry.txt").write_text("the API changed")
+    (folder / "modules" / "m09" / "a1" / "compare").mkdir()
+    (folder / "modules" / "m09" / "a1" / "compare" / "compare.json").write_text(json.dumps(
+        {"inventory": {"added": [f"f{i}" for i in range(50)], "removed": []}}))
+    d = dashboard.detail("iterative/mm09", folder)
+    mods = {m["no"]: m for m in d["modules"]}
+    assert [m["no"] for m in d["modules"]] == [9, 14, 10, 17, 23] and mods[14]["position"] == 2
+    assert (mods[9]["name"], mods[9]["level"], mods[14]["level"]) == ("Search", "simple", "complex")
+    assert [mods[n]["result"] for n in (9, 14, 10, 17, 23)] == ["passed", "passed", "skipped", "unfinished", "not_reached"]
+    rounds = mods[9]["attempts"][0]["rounds"]
+    assert rounds[0]["feedback"] == {"text": "T-SRCH-01-a failed\nexpected 200\n", "truncated": False}  # aK/rN (D8)
+    assert rounds[1]["feedback"]["text"] == "" and rounds[0]["metric_rule"] == {"accepted": False}
+    assert mods[9]["attempts"][0]["files"] == {"diff_patch": "modules/m09/a1/diff.patch"}
+    assert mods[9]["attempts"][0]["check"]["metrics_total"]["smell_count"] == 358
+    failed = mods[14]["attempts"][0]
+    assert failed["files"] == {"retry": "modules/m14/a1/retry.txt", "openapi_diff": "modules/m14/a1/openapi/diff.txt"}
+    assert failed["check"]["stopper_reasons"] == ["openapi"] and failed["ma"][0]["reviewer_verdicts"] == ["REJECT", "APPROVE"]
+    calls = {c["number"]: c for c in d["calls_detail"]}
+    assert (calls[1]["role_label"], calls[1]["module"]) == ("Analyzer call", 9)    # listed in module 9's attempt
+    assert calls[2]["discarded"]["by"] == "usage limit" and calls[9]["discarded"]["by"] == "crash"
+    assert (calls[9]["module"], calls[9]["attempt"], calls[3]["module_name"]) == (17, 1, "API layer")
+    assert d["calls_discarded"] == [2, 9]
+    assert d["events_total"] == 75 and len(d["events"]) == 75                     # not cut to the last 60
+    assert d["rounds_detail"][1]["label"] == "Module 14 · API layer, attempt 1"
+    assert d["changes"]["source"] == "last accepted check (module 9, attempt 1)" and len(d["changes"]["added_names"]) == 50
+    assert d["history"]["resumed_after_crash"][0]["discarded_calls"] == [9] and d["settings"]["max_attempts"] == 3
+
+
 def write_record(root: Path, approach: str, run_id: str, **fields) -> None:
     folder = root / approach / run_id
     folder.mkdir(parents=True)
