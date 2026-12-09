@@ -223,6 +223,54 @@ def test_kept_result_and_last_measured(tmp_path):
     assert pilot["series"] == "pilot" and pilot["code"]["label"] == "Pilot code"
 
 
+def write_record(root: Path, approach: str, run_id: str, **fields) -> None:
+    folder = root / approach / run_id
+    folder.mkdir(parents=True)
+    (folder / "run.json").write_text(json.dumps({"approach": approach, "run_id": run_id, "status": "finished",
+                                                 "start_ref": "v0-ai-baseline", **fields}))
+
+
+def test_role_in_the_analysis_and_relations(tmp_path):
+    root = tmp_path / "experiments"
+    runs = [("single", "sm01", "1", "false", "modules", "2026-12-01"), ("single", "sm01b", "1", "true", "modules",
+            "2026-12-02"), ("single", "sm02", "1", "true", "modules", "2026-12-03"),
+            ("single", "sm03", "2", "true", "modules", "2026-12-04"), ("multiagent", "m01c", "", "true", "", "2026-11-24")]
+    for approach, rid, rep, valid, mode, started in runs:
+        write_record(root, approach, rid, mode=mode, valid=valid == "true", repetition=rep, started_at=started)
+    write_record(root, "multiagent", "mm01", status="running", mode="modules")
+    write_record(root, "multiagent", "mm03", mode="modules", valid=True, repetition="1", started_at="2026-12-06")
+    (root / "runs.csv").write_text("run_id,approach,repetition,start_ref,valid,modules,started_at\n" + "".join(
+        f"{rid},{a},{rep},v0-ai-baseline,{valid},,{started}\n" for a, rid, rep, valid, _, started in runs)
+        + "mm03,multiagent,1,v0-ai-baseline,true,,2026-12-06\n")
+    write_record(root / "pilot", "single", "pilot-sm01b", start_ref="ce03f54", mode="modules", valid=True)
+    (root / "pilot" / "runs.csv").write_text("run_id,approach,start_ref,valid\npilot-sm01b,single,ce03f54,true\n")
+    (root / dashboard.RELATIONS_FILE).write_text(
+        "run_id,approach,redo_of,record,note,source\nmm02,multiagent,mm01,placeholder,invalid before any module,ADR 005\n"
+        "mm03,multiagent,mm02,,,ADR 005\nm01c,multiagent,m01b,,trial on the final code,ADR 006 K6\n")
+    board = dashboard.Dashboard(root, tmp_path / ".run.lock")
+    data = board.runs("all")
+    role = {s["run_id"]: (s["role"]["kind"], s["role"]["reason"]) for s in data["runs"]}
+    assert role == {"sm02": ("analysis", ""), "sm03": ("range", ""), "mm03": ("analysis", ""),
+                    "sm01": ("left_out", "not valid"), "sm01b": ("left_out", dashboard.STATS.NOT_MAIN_RUNS["sm01b"]),
+                    "m01c": ("left_out", "not a modules run"), "pilot-sm01b": ("left_out", "starts from ce03f54"),
+                    "mm01": ("no_row", "no row in runs.csv (status stopped)")}
+    assert data["selection"]["analysis_runs"] == {"single": "sm02", "multiagent": "mm03"}
+    used, left_out = dashboard.STATS.select(dashboard.STATS.read_rows([root / "runs.csv"]), dashboard.REPO,
+                                            "v0-ai-baseline", "modules", set(), set())
+    assert data["selection"]["used"] == [r["run_id"] for r in used]                 # the same rule as stats.py
+    assert [rid for rid, _ in left_out] == [rid for rid, _ in data["selection"]["left_out"]][:len(left_out)]
+    links = {s["run_id"]: s["relations"] for s in data["runs"]}
+    assert links["sm01b"]["redo_of"] == "sm01" and links["sm01"]["redone_as"] == ["sm01b"]    # letter suffix
+    assert links["m01c"] == {"redo_of": "m01b", "redone_as": [], "note": "trial on the final code",
+                             "source": "ADR 006 K6"}                                # given, though m01b has no folder
+    assert links["mm01"]["redone_as"] == ["mm02"] and links["mm03"]["redo_of"] == "mm02"
+    [held] = data["placeholders"]
+    assert (held["run_id"], held["placeholder"], held["relations"]["redone_as"]) == ("mm02", True, ["mm03"])
+    assert board.runs("pilot")["placeholders"] == []
+    assert board.run("single/sm02")["role"]["label"] == "Run of the analysis" and not board.run("single/sm02")[
+        "placeholder"]
+
+
 def test_compare_counts_only_finished_runs(tmp_path, monkeypatch):
     root = make_runs(tmp_path, monkeypatch)
     board = dashboard.Dashboard(root, tmp_path / ".run.lock")

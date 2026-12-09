@@ -15,6 +15,7 @@ import argparse
 import ast
 import csv
 import datetime as dt
+import importlib.util
 import json
 import os
 import re
@@ -754,28 +755,137 @@ def mark_stopped(data: dict, lock: dict | None, folder: Path, now: dt.datetime |
     return data
 
 
+# --- role in the analysis and relations between runs ---------------------------------------------------------------
+
+def load_stats():
+    """scripts/stats.py (standard library only): the dashboard selects the runs of the analysis with its functions."""
+    spec = importlib.util.spec_from_file_location("experiment_stats", REPO / "scripts" / "stats.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+STATS = load_stats()
+ANALYSIS_SOURCE = "scripts/stats.py selection (ADR 006, addendum of 8 December)"
+RELATIONS_FILE = "run-relations.csv"   # facts about runs that the records cannot give (copied from the ADRs)
+
+
+def analysis_roles(root: Path) -> tuple[dict[str, dict], dict]:
+    """Role of each run in the analysis, by the rule and defaults of scripts/stats.py: the rows of <root>/runs.csv are
+    selected (start v0-ai-baseline, module mode, valid, not in NOT_MAIN_RUNS); each approach's first valid main run is
+    its run of the analysis, its other runs give the range. Rows of the other runs.csv files (pilot, scale) are
+    never used; they only get the reason why."""
+    top = root / "runs.csv"
+    used, left_out = STATS.select(STATS.read_rows([top]) if top.is_file() else [], REPO, "v0-ai-baseline", "modules",
+                                  set(), set())
+    other_used, other_left = STATS.select(STATS.read_rows(sorted(root.glob("*/runs.csv"))), REPO, "v0-ai-baseline",
+                                          "modules", set(), set())
+    left_out = left_out + other_left + [(r["run_id"], "not in the runs.csv of the analysis") for r in other_used]
+    roles = {rid: {"kind": "left_out", "label": f"Not in the analysis: {reason}", "reason": reason,
+                   "source": ANALYSIS_SOURCE} for rid, reason in left_out}
+    analysis_runs = {}
+    for approach in APPROACHES:
+        members = [r for r in used if r["approach"] == approach]
+        first = STATS.analysis_run(members)
+        if first is None:
+            continue
+        analysis_runs[approach] = first["run_id"]
+        for row in members:
+            if row is first:
+                role = {"kind": "analysis", "label": "Run of the analysis"}
+            else:
+                role = {"kind": "range", "label": f"{STATS.LABELS[approach]} range"}
+            roles[row["run_id"]] = {**role, "reason": "", "source": ANALYSIS_SOURCE}
+    selection = {"source": ANALYSIS_SOURCE, "used": [r["run_id"] for r in used], "analysis_runs": analysis_runs,
+                 "left_out": [[rid, reason] for rid, reason in left_out]}
+    return roles, selection
+
+
+def role_of(run_id: str, status: str | None, roles: dict[str, dict]) -> dict:
+    return roles.get(run_id) or {"kind": "no_row", "label": "Not in the analysis: no row in runs.csv",
+                                 "reason": f"no row in runs.csv (status {status})", "source": ANALYSIS_SOURCE}
+
+
+def read_relations(root: Path) -> dict[str, dict]:
+    try:
+        with (root / RELATIONS_FILE).open(newline="", encoding="utf-8") as handle:
+            return {row["run_id"]: row for row in csv.DictReader(handle)}
+    except OSError:
+        return {}
+
+
+def suffix_redo(run_id: str) -> str | None:
+    """``m01c`` -> ``m01b``, ``sm01b`` -> ``sm01``: a letter after the number marks a run started again."""
+    m = re.match(r"(.*\d)([b-z])$", run_id)
+    if not m:
+        return None
+    return m[1] if m[2] == "b" else m[1] + chr(ord(m[2]) - 1)
+
+
+def relations(ids: set[str], table: dict[str, dict]) -> dict[str, dict]:
+    """``run_id -> {redo_of, redone_as, note, source}`` from run-relations.csv, else from the letter suffix."""
+    redo_of = {}
+    for rid in ids:
+        given = (table.get(rid) or {}).get("redo_of") or ""
+        redo_of[rid] = given or (suffix_redo(rid) if suffix_redo(rid) in ids else None)
+    return {rid: {"redo_of": redo_of[rid], "redone_as": sorted(o for o in ids if redo_of[o] == rid),
+                  "note": (table.get(rid) or {}).get("note") or "", "source": (table.get(rid) or {}).get("source") or ""}
+            for rid in ids}
+
+
+def placeholders(table: dict[str, dict], found_ids: set[str]) -> list[dict]:
+    """Runs recorded only in the ADRs (mm02): no folder, no run.json, no runs.csv row."""
+    return [{"key": f"{row['approach']}/{rid}", "run_id": rid, "approach": row["approach"], "group": "",
+             "placeholder": True, "status": "recorded", "outcome": "invalid", "valid": False}
+            for rid, row in table.items() if row.get("record") == "placeholder" and rid not in found_ids]
+
+
 # --- web server --------------------------------------------------------------------------------------------------
 
 class Dashboard:
     def __init__(self, root: Path, lock: Path, cases_dir: Path = CASES_DIR, tests_dir: Path = TESTS_DIR):
         self.root, self.lock, self.cases_dir, self.tests_dir = root, lock, cases_dir, tests_dir
 
+    def context(self, found: dict[str, Path]) -> tuple[dict, dict, list[dict], dict]:
+        """Roles, the selection, the placeholder runs and the relations of every run (folders and placeholders)."""
+        roles, selection = analysis_roles(self.root)
+        table = read_relations(self.root)
+        found_ids = {PurePosixPath(key).name for key in found}
+        held = placeholders(table, found_ids)
+        links = relations(found_ids | {p["run_id"] for p in held}, table)
+        for p in held:
+            p.update({"role": role_of(p["run_id"], p["status"], roles), "relations": links[p["run_id"]]})
+        return roles, selection, held, links
+
+    @staticmethod
+    def place(data: dict, roles: dict, links: dict) -> dict:
+        data.update({"role": role_of(data["run_id"], data.get("status"), roles), "relations": links[data["run_id"]],
+                     "placeholder": False})
+        return data
+
     def runs(self, include: str) -> dict:
         found = find_runs(self.root)
         lock = lock_info(self.lock)
-        summaries = [mark_stopped(s, lock, folder) for key, folder in found.items() if (s := summary(key, folder))]
+        roles, selection, held, links = self.context(found)
+        summaries = [self.place(mark_stopped(s, lock, folder), roles, links)
+                     for key, folder in found.items() if (s := summary(key, folder))]
         if include == "real":
             summaries = [s for s in summaries if not s["group"]]
         elif include == "pilot":
             summaries = [s for s in summaries if s["group"]]
+            held = []
         summaries.sort(key=lambda s: s.get("started_at") or "", reverse=True)
         return {"runs": summaries, "compare": compare_approaches(summaries), "lock": lock,
-                "root": str(self.root)}
+                "root": str(self.root), "placeholders": held, "selection": selection}
 
     def run(self, key: str) -> dict | None:
-        folder = find_runs(self.root).get(key)
+        found = find_runs(self.root)
+        folder = found.get(key)
         data = detail(key, folder) if folder else None
-        return mark_stopped(data, lock_info(self.lock), folder) if data else None
+        if not data:
+            return None
+        roles, _, _, links = self.context(found)
+        return self.place(mark_stopped(data, lock_info(self.lock), folder), roles, links)
 
     def analyzer(self, baseline_id: str | None) -> dict:
         return analyzer_view(self.root, baseline_id)
