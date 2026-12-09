@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Refactoring pipeline graph</title>
+<meta name="claude:search" content="Interactive, colourful process graph of an AI code refactoring experiment, drawn as a branching tree like a code-smell taxonomy map. Viewers click boxes to expand steps, pan and zoom a full-screen canvas, filter by Single, Iterative or Multi-Agent approach, and play a step-by-step walkthrough. Also known as a pipeline diagram or mind map.">
+<style>
+/* VOICE: a working diagram tool, colourful and confident, not a report page.
+   IDEA: a transit-style branching map like the teacher's code-smell tree: one coloured line per stage drops from the root.
+   PICTURE: the graph fills the whole window; filled colour boxes, approach colours inside the engine.
+   COLOUR and TYPE: eight stage hues + three approach hues on a pale blue dotted canvas; system UI type.
+   LAYOUT: slim top bar with a colour stripe, full canvas, floating detail card, zoom pill bottom centre. */
+:root{color-scheme:light dark;--bg:light-dark(#e8eef6,#13171e);--dot:light-dark(#cfd9e6,#262c36);--ink:light-dark(#16181d,#eceae5);--mut:light-dark(#5a606b,#a2a7b0);--line:light-dark(#d5dbe4,#2d333d);--card:light-dark(#ffffff,#1d2129);--bar:light-dark(#ffffff,#1a1e25)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;display:grid;grid-template-rows:auto minmax(0,1fr)}
+button{font:inherit;color:inherit}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.top{background:var(--bar);border-bottom:1px solid var(--line);position:relative;z-index:2}
+.stripe{display:flex;height:5px}.stripe i{flex:1}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:8px 14px}
+.ttl{display:flex;flex-direction:column;margin-right:auto}
+.ttl b{font-size:16px;line-height:1.2}
+.ttl span{font-size:12.5px;color:var(--mut)}
+.seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--card)}
+.seg button{border:0;background:none;padding:0 12px;min-height:36px;cursor:pointer;font-weight:600;font-size:13px;display:flex;align-items:center;gap:7px;border-left:1px solid var(--line)}
+.seg button:first-child{border-left:0}
+.seg button .sw{width:10px;height:10px;border-radius:3px;background:var(--c)}
+.seg button[aria-pressed=true]{background:var(--c,var(--ink));color:#fff}
+.seg button[aria-pressed=true] .sw{background:#fff}
+.seg button:hover:not([aria-pressed=true]){background:color-mix(in srgb,var(--c,var(--ink)) 10%,var(--card))}
+.play[aria-pressed=true]{background:#e03131!important;color:#fff}
+button:focus-visible,.n:focus-visible{outline:2px solid #1971c2;outline-offset:2px}
+</style>
+<div class="top">
+  <div class="stripe" aria-hidden="true"><i style="background:#2f9e44"></i><i style="background:#f76707"></i><i style="background:#fab005"></i><i style="background:#7048e8"></i><i style="background:#f03e3e"></i><i style="background:#1c7ed6"></i><i style="background:#0ca678"></i><i style="background:#868e96"></i></div>
+  <div class="row" role="toolbar" aria-label="Graph controls">
+    <div class="ttl"><b>Refactoring AI-generated code: the pipeline</b><span>Click a box to open it · drag to pan · scroll to zoom · ← → to walk through</span></div>
+    <div class="seg" aria-label="Approach filter">
+      <button data-f="" aria-pressed="true" style="--c:#343a40">All</button>
+      <button data-f="s" aria-pressed="false" style="--c:#e67700"><span class="sw"></span>Single</button>
+      <button data-f="i" aria-pressed="false" style="--c:#1971c2"><span class="sw"></span>Iterative</button>
+      <button data-f="m" aria-pressed="false" style="--c:#ae3ec9"><span class="sw"></span>Multi-Agent</button>
+    </div>
+    <div class="seg">
+      <button id="prev" aria-label="Previous step">◀</button>
+      <button id="play" class="play" aria-pressed="false">▶ Play walkthrough</button>
+      <button id="next" aria-label="Next step">▶</button>
+    </div>
+    <div class="seg">
+      <button id="openAll">Expand all</button>
+      <button id="closeAll">Collapse</button>
+      <button id="fit">Fit</button>
+    </div>
+  </div>
+</div>
+
+<style>
+.fig{position:relative;overflow:hidden;background-color:var(--bg);background-image:radial-gradient(var(--dot) 1.2px,transparent 1.3px);background-size:22px 22px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab;user-select:none}
+.fig>svg.drag{cursor:grabbing}
+#vp{transform-origin:0 0}
+.bus{fill:none;stroke-width:5;stroke-linejoin:round;stroke-linecap:round}
+.bus.on{stroke-width:9}
+.cn{fill:none;stroke-width:2}
+.fl{fill:none;stroke:var(--mut);stroke-width:2.2}
+.n{cursor:pointer}
+.n rect{transition:stroke-width .15s}
+.n text{font-size:13px;dominant-baseline:central;pointer-events:none}
+.n.st text{font-size:14.5px;font-weight:700}
+.n.rt text{font-size:16px;font-weight:800}
+.n.d1 text{font-weight:600}
+.n .tg{font-weight:800;font-size:15px}
+.n:hover rect{stroke-width:2.6}
+.n.sel rect{stroke:var(--ink)!important;stroke-width:3}
+.n.dim,.cn.dim{opacity:.16}
+.lp{fill:none;stroke:#f03e3e;stroke-width:2.6;stroke-dasharray:7 5}
+.lpt{font-size:13px;font-weight:700;fill:#fff}
+.zm{position:absolute;left:50%;bottom:16px;transform:translateX(-50%);display:flex;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:999px;box-shadow:0 4px 14px rgb(0 0 0/.12);padding:3px}
+.zm button{border:0;background:none;width:40px;height:36px;border-radius:999px;cursor:pointer;font-size:18px;font-weight:700}
+.zm button:hover{background:var(--bg)}
+#zl{min-width:56px;text-align:center;font-weight:700;font-variant-numeric:tabular-nums}
+.card{position:absolute;top:14px;right:14px;width:340px;max-height:calc(100% - 90px);overflow:auto;background:var(--card);border-radius:12px;box-shadow:0 10px 30px rgb(0 0 0/.18);border:1px solid var(--line)}
+.card[hidden]{display:none}
+.ch{background:var(--c);color:var(--ci,#fff);padding:12px 44px 12px 16px;position:relative}
+.ch .cr{font-size:12.5px;opacity:.85;margin:0 0 2px}
+.ch h2{font-size:20px;line-height:1.2;margin:0}
+.ch .x{position:absolute;top:8px;right:8px;width:32px;height:32px;border:0;border-radius:8px;background:rgb(255 255 255/.2);color:inherit;cursor:pointer;font-size:18px}
+.cb{padding:14px 16px 16px}
+.cb p{margin:0 0 12px}
+.step{display:inline-block;font-size:12.5px;font-weight:700;background:#f03e3e;color:#fff;border-radius:6px;padding:1px 8px;margin-bottom:6px}
+.kh{font-size:12.5px;color:var(--mut);margin:12px 0 6px!important;font-weight:700}
+.kids{display:flex;flex-wrap:wrap;gap:6px}
+.kid{min-height:34px;padding:4px 10px;border-radius:7px;border:1.5px solid var(--c);background:color-mix(in srgb,var(--c) 16%,var(--card));cursor:pointer;font-size:13px;font-weight:600;text-align:left}
+.kid:hover{background:color-mix(in srgb,var(--c) 30%,var(--card))}
+.flow{display:flex;flex-wrap:wrap;gap:5px;align-items:center;font-size:13px}
+.flow span{background:var(--c);color:#fff;border-radius:6px;padding:3px 9px;font-weight:600}
+.flow i{font-style:normal;color:var(--mut);font-weight:700}
+@media(max-width:760px){.card{top:auto;bottom:66px;left:10px;right:10px;width:auto;max-height:45%}.ttl span{display:none}}
+</style>
+<div class="fig" id="fig">
+  <svg id="sv" role="img" aria-label="Branching graph of the refactoring pipeline"><g id="vp"></g></svg>
+  <aside class="card" id="card" aria-live="polite"></aside>
+  <div class="zm"><button id="zo" aria-label="Zoom out">−</button><span id="zl">100%</span><button id="zi" aria-label="Zoom in">+</button></div>
+</div>
+
+<script>
+{
+const N=(l,d,c,x)=>Object.assign({l,d,c},x||{});
+const STAGES=[
+ N('1 · Dataset','The input: a university Library Management System (LMS) that Claude wrote module by module. Nobody edited the code by hand, and the model that wrote it never saw the tests.',[
+  N('LMS · 29 modules','FastAPI and SQLite, about 30,260 lines of Python and 897 numbered requirements. The web UI exists for convenience only; it is neither measured nor refactored.'),
+  N('Complexity levels','Every module is labelled simple, medium or complex, and results are also reported per level.'),
+  N('1,655 test cases','Written from the requirements before the code existed, and run through the REST API, so they stay valid when the internal structure changes.',[
+   N('Feedback · 875','Used during refactoring. Iterative and Multi-Agent see the IDs and short error messages of failing tests; Single sees nothing.'),
+   N('Held-out · 767','Run only at the end, by us. No approach ever sees them, so they catch a model that only makes the visible tests pass.'),
+   N('Static · 13','Cases checked by reading the code.'),
+   N('Test protection','The hash of every test file is checked before and after each run, so the model cannot edit the tests.')],{id:'tests'})
+ ],{id:'data',color:'#2f9e44',ink:'#fff'}),
+ N('2 · Baseline measurement','The Code Quality Analyzer: our own measurement script, with no LLM inside. It gives the same result for the same code every time and acts as the referee. Its output is never shown to any approach.',[
+  N('5 primary metrics','These five decide whether a refactoring succeeded.',[
+   N('Cyclomatic Complexity','Average CC, the number of decision points. Tool: Radon.'),
+   N('Cognitive Complexity','How hard the code is to read. Tool: complexipy.'),
+   N('Maintainability Index','Ease of maintenance, averaged with line counts as weights. Tool: Radon.'),
+   N('Duplication (%)','Share of duplicated code. Tool: jscpd.'),
+   N('Total smell count','Sum of the measurable smells in the S01–S23 catalogue.')],{id:'primary'}),
+  N('Metric layers A–G','Secondary layers measured alongside the primary metrics.',[
+   N('A · Size','LOC, SLOC, comment ratio, number of functions and classes.'),
+   N('B · Complexity','CC, Cognitive Complexity, nesting depth, Halstead, MI.'),
+   N('C · Design','WMC, NOM, CBO, fan-in/fan-out, LCOM, RFC, DIT, NOC.'),
+   N('D · Duplication','Duplication percentage and number of duplicated blocks.'),
+   N('E · Logic','Logic smells and a 1–5 design/logic rubric scored by people.'),
+   N('F · Architecture','Module dependency graph, cycles, layer violations.'),
+   N('G · Change size','Lines added and removed, files changed.')]),
+  N('Code smells S01–S23','Counted with Ruff, Pylint and our own AST scripts. Examples: S01 long method (over 45 lines), S03 long parameter list, S11 magic number, S19 swallowed exceptions. Two AI-specific smells were added: S22 disallowed dependency and S23 bypassing type safety.'),
+  N('Baseline values','On the final code: average CC 3.01, MI 38.2, duplication 2.95% and 360 smells. Tests: feedback 875/875, held-out 766/767; the one failing test (T-INV-20-a) is a bug in the code itself.')
+ ],{id:'measure',color:'#f76707',ink:'#fff'}),
+ N('3 · Module ordering','The code is not refactored in one go but module by module, so every step can be checked and a run can resume where it stopped.',[
+  N('Dependency order','Work starts with the module that depends least on the others.'),
+  N('One module at a time','The prompt limits the model to the current module; other modules are left alone.'),
+  N('Every module is a checkpoint','If the quota runs out, the run stops and resumes from the same module once the window resets (--auto-resume: up to 3 times, 24 hours of waiting in total).')
+ ],{id:'order',color:'#fab005',ink:'#2b2100'}),
+ N('4 · Refactoring engine','The only LLM part of the system: Claude Sonnet 5.5 in Claude Code, effort high. The method changes; the task and the measurement stay the same.',[
+  N('Shared rules','What all three approaches have in common.',[
+   N('Same instruction','"Improve the structure, do not change external behaviour, do not touch the tests."'),
+   N('No quality hints','The analyzer\'s metrics are never given to the model; it fixes the problems it finds itself.'),
+   N('Same model and settings','Sonnet 5.5 with a fixed effort level, so the cost comparison stays fair.')]),
+  N('Single','One request, one call, no test feedback. This is how most developers use an LLM, and it is our baseline.',[
+   N('1 Claude call','The model refactors the module in a single pass.'),
+   N('No feedback','It never sees failing tests and gets no second chance.')],{id:'single',a:'s',color:'#e67700'}),
+  N('Iterative','Find, fix, check and fix again, in one session. One model, but with a chance to correct itself.',[
+   N('Up to 3 rounds','The round limit counts separately for each module.'),
+   N('Feedback between rounds','Our runner executes the feedback tests; the model sees the IDs and short messages of failing tests.')],{id:'iter',a:'i',color:'#1971c2'}),
+  N('Multi-Agent','Three roles run by an orchestrator (Claude Code subagents). It gets the same feedback and round limit as Iterative, so the only difference is one model versus three roles.',[
+   N('Orchestrator','Only coordinates; runs the tests itself at most 3 times.'),
+   N('Analyzer','Finds problems. This is an LLM role, not our Code Quality Analyzer.'),
+   N('Refactoring','Fixes the code. If it is called more than 3 times, the run is invalid.'),
+   N('Reviewer','Checks the change.')],{id:'multi',a:'m',color:'#ae3ec9'})
+ ],{id:'engine',color:'#7048e8',ink:'#fff'}),
+ N('5 · Stopper','After every module, our engine (outside the model) accepts or reverts the change. It works the same way for all three approaches, which keeps the comparison fair.',[
+  N('Checks','What runs when a module is done.',[
+   N('Module feedback tests','Only that module\'s tests, to keep it fast; the full suite runs at the end.'),
+   N('API (OpenAPI) check','If the external API changed, the change is rejected. This also catches most cross-module breakage.'),
+   N('Analyzer measurement','The module\'s metrics are measured and logged.')]),
+  N('Passed','The change is saved with a git tag and the next module starts.',[
+   N('Git tag','Every accepted module is tagged; the tag is also the resume point.')]),
+  N('Failed','The change is not accepted.',[
+   N('Revert and retry','The module goes back to its starting state; at most 3 attempts.'),
+   N('Still failing: skip','The module is left as it was, logged as "skipped" and shown in the report.')],{id:'failed'}),
+  N('Interruptions','A safety net for long runs.',[
+   N('Usage limit','Waits for the window to reset and continues in the same session.'),
+   N('Crash recovery','With --resume-run, the unfinished attempt runs again under the same number.')])
+ ],{id:'stop',color:'#f03e3e',ink:'#fff'}),
+ N('6 · Final measurement','Once all 29 modules are done, the final code is measured in full. Refactoring module by module does not change how these measurements work.',[
+  N('Full test suites','All feedback and held-out tests run.'),
+  N('compare.py','Before/after difference: improved / same / worse for each primary metric, change size and test comparison.'),
+  N('Success rule','Every held-out test passes, no primary metric gets worse, and at least one improves.',null,{id:'success'}),
+  N('Mutation testing','Measures how well the tests catch faults.'),
+  N('W1–W3 resource use','Run time, CPU, RAM and memory allocations, under three workloads.'),
+  N('Rubric (1–5)','Two raters score design and logic on a sample; agreement is measured with kappa.')
+ ],{id:'final',color:'#1c7ed6',ink:'#fff'}),
+ N('7 · Comparison & report','The real question: which approach is better, and what does it cost?',[
+  N('Analysis runs','One valid main run per approach: Single sm02, Iterative im01, Multi-Agent mm03.'),
+  N('Single range','Single runs sm02–sm05 show how much results vary from run to run.'),
+  N('Statistics','No run-level tests: a descriptive comparison, plus exploratory Friedman and Wilcoxon tests at module level.'),
+  N('LLM cost','Tokens (input, output, cache), time, share of the 5-hour window and equivalent cost. Equivalent cost is an estimate at API list prices, not what the subscription actually bills.'),
+  N('Metrics GUI','Before/after results, tests and cost are shown in the dashboard.')
+ ],{id:'report',color:'#0ca678',ink:'#fff'}),
+ N('8 · Next: live system','Week 8 goal: a system that runs locally and refactors pasted or uploaded code with the three approaches. Fast results come first; long runs are not acceptable.',[
+  N('Paste / upload code','Small code first, then code with several modules.'),
+  N('Quick evaluation','Static measurement with the same analyzer.'),
+  N('Fast single-approach refactor','The user picks Single, Iterative or Multi-Agent.'),
+  N('Three-way comparison','Optional: all three approaches run on the same code.'),
+  N('Diff view (planned)','Like Cursor: removed lines in red, added lines in green.')
+ ],{id:'next',color:'#868e96',ink:'#fff',dash:1})
+];
+const root=N('Refactoring AI-generated code with AI','Our question: of three ways to have AI fix code that AI wrote (Single, Iterative, Multi-Agent), which works best? The eight coloured lines are the stages one run goes through, from start to finish.',STAGES,{id:'root'});
+const FLOW={s:['Module','1 call','Stopper','Next module'],i:['Module','Round 1','Tests','Rounds 2–3','Stopper','Next module'],m:['Module','Orchestrator','Analyzer → Refactoring → Reviewer','Tests (≤3)','Stopper','Next module']};
+const FC={s:'#e67700',i:'#1971c2',m:'#ae3ec9'};
+const STEPS=['root','data','tests','measure','primary','order','engine','single','iter','multi','stop','failed','final','success','report','next'];
+const byId={};
+(function idx(n,p,dep,st){n.p=p;n.dep=dep;n.st=st;n.ap=n.a||(p&&p.ap)||'';n.hue=n.color||(p&&p.hue)||'#343a40';n.id=n.id||(p.id+'-'+p.c.indexOf(n));n.open=dep<1;byId[n.id]=n;(n.c||[]).forEach(c=>idx(c,n,dep+1,st||c))})(root,null,-1,null);
+
+const sv=document.getElementById('sv'),vp=document.getElementById('vp'),card=document.getElementById('card'),zl=document.getElementById('zl');
+const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const cx=document.createElement('canvas').getContext('2d');
+const FF='system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';
+const tw=(t,f)=>{cx.font=f;return cx.measureText(t).width};
+let filter='',sel=null,step=-1,timer=null,k=1,tx=0,ty=0,CW=0,CH=0;
+const SY=230,ROW=42,IND=24,GAP=64;
+
+function layout(){
+  root.x=20;root.y=16;root.h=48;root.w=tw(root.l,'800 16px '+FF)+36;
+  let x=20;CH=0;
+  STAGES.forEach(s=>{
+    const rows=[];(function w(n,d){rows.push([n,d]);if(n.open&&n.c)n.c.forEach(c=>w(c,d+1))})(s,0);
+    let cw=0;
+    rows.forEach(([n,d],r)=>{n.h=d?30:38;n.w=Math.ceil(tw(n.l,(d?(d===1?'600':'400')+' 13px ':'700 14.5px ')+FF))+(n.c?44:28);n.x=x+d*IND;n.y=d?SY+52+(r-1)*ROW:SY;cw=Math.max(cw,d*IND+n.w);CH=Math.max(CH,n.y+n.h)});
+    x+=cw+(s.id==='engine'?GAP+80:GAP);
+  });
+  CW=x;
+}
+function vis(n){for(let p=n;p;p=p.p){if(p.p&&!p.p.open)return false}return true}
+function dimmed(n){return filter&&n.ap&&!n.ap.includes(filter)}
+function render(){
+  layout();
+  const L=['<defs><filter id="sh" x="-10%" y="-20%" width="120%" height="160%"><feDropShadow dx="0" dy="2" stdDeviation="2.2" flood-opacity=".22"/></filter><marker id="ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#6b7280"/></marker><marker id="arR" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#f03e3e"/></marker></defs>'];
+  const NS=STAGES.length;
+  STAGES.forEach((s,i)=>{const sx=root.x+20+i*9,by=100+(NS-1-i)*9;L.push(`<path class="bus${sel&&sel.st===s?' on':''}" d="M${sx} ${root.y+root.h}V${by}H${s.x+18}V${s.y}" stroke="${s.color}"${s.dash?' stroke-dasharray="9 7"':''}/>`)});
+  STAGES.forEach((s,i)=>{const b=STAGES[i+1];if(b)L.push(`<path class="fl" d="M${s.x+s.w+6} ${s.y+19}H${b.x-6}" marker-end="url(#ar)"${b.dash?' stroke-dasharray="6 5"':''}/>`)});
+  const m=byId.engine,st=byId.stop,ax=m.x+m.w+10,bx=st.x-6,py=SY-48,mx=(ax+bx)/2;
+  L.push(`<path class="lp" d="M${bx} ${st.y+6}C${bx-10} ${py},${ax+10} ${py},${ax} ${m.y+6}" marker-end="url(#arR)"/>`);
+  L.push(`<rect x="${mx-66}" y="${py-6}" width="132" height="24" rx="12" fill="#f03e3e"/><text class="lpt" x="${mx}" y="${py+10.5}" text-anchor="middle">next module · ×29</text>`);
+  const all=Object.values(byId).filter(n=>n.dep>=0&&vis(n));
+  all.forEach(n=>{if(n.dep>0){const p=n.p;L.push(`<path class="cn${dimmed(n)?' dim':''}" stroke="${n.hue}" d="M${p.x+12} ${p.y+p.h}V${n.y+n.h/2}H${n.x}"/>`)}});
+  const node=(n,cls,fill,ink,stroke,sh)=>`<g class="n ${cls}${sel===n?' sel':''}${dimmed(n)?' dim':''}" data-id="${n.id}" tabindex="0" role="button" aria-label="${esc(n.l)}" transform="translate(${n.x} ${n.y})"><rect width="${n.w}" height="${n.h}" rx="6" style="fill:${fill};stroke:${stroke}" stroke-width="1.6"${sh?' filter="url(#sh)"':''}/><text x="13" y="${n.h/2}" style="fill:${ink}">${esc(n.l)}</text>${n.c&&n.dep>=0?`<text class="tg" x="${n.w-21}" y="${n.h/2}" style="fill:${ink}">${n.open?'−':'+'}</text>`:''}</g>`;
+  L.push(node(root,'rt','#212529','#fff','#212529',1));
+  all.forEach(n=>{
+    if(n.dep===0)return L.push(node(n,'st',n.color,n.ink,n.color,1));
+    if(n.color)return L.push(node(n,'d1',n.color,'#fff',n.color,1));
+    const pct=n.dep===1?26:14;
+    L.push(node(n,'d'+n.dep,`color-mix(in srgb,${n.hue} ${pct}%,var(--card))`,'var(--ink)',n.hue,n.dep===1));
+  });
+  vp.innerHTML=L.join('');
+}
+function apply(anim){vp.style.transition=anim?'transform .5s ease':'none';vp.style.transform=`translate(${tx}px,${ty}px) scale(${k})`;zl.textContent=Math.round(k*100)+'%'}
+function fit(){const r=sv.getBoundingClientRect();k=Math.max(.2,Math.min((r.width-30)/CW,(r.height-90)/(CH+10),1.1));tx=(r.width-CW*k)/2;ty=Math.max(14,(r.height-60-(CH+10)*k)/2);apply(true)}
+function focus(n){if(n===root)return fit();const r=sv.getBoundingClientRect();if(k<.8)k=.9;const free=card.hidden||r.width<760?r.width:r.width-360;tx=free*.45-(n.x+n.w/2)*k;ty=r.height*.3-(n.y+n.h/2)*k;apply(true)}
+function crumbs(n){const a=[];for(let p=n.p;p&&p!==root;p=p.p)a.unshift(p.l);return a.join(' › ')}
+function show(n){
+  const c=n===root?'#212529':n.hue,ci=n.st&&n.dep===0?n.ink:(n===root||n.color||n.dep>=0?'#fff':'#fff');
+  const f=n.a||(n.id==='engine'&&filter?filter:'');
+  const flow=f?`<p class="kh">One module with ${esc(f==='s'?'Single':f==='i'?'Iterative':'Multi-Agent')}</p><div class="flow" style="--c:${FC[f]}">${FLOW[f].map(x=>`<span>${esc(x)}</span>`).join('<i>→</i>')}</div>`:'';
+  const kids=n.c?`<p class="kh">Inside</p><div class="kids">${n.c.map(x=>`<button class="kid" data-go="${x.id}" style="--c:${x.hue}">${esc(x.l)}</button>`).join('')}</div>`:'';
+  const cr=crumbs(n);
+  card.hidden=false;card.style.setProperty('--c',c);card.style.setProperty('--ci',n.dep===0?n.ink:'#fff');
+  card.innerHTML=`<div class="ch">${cr?`<p class="cr">${esc(cr)}</p>`:''}<h2>${esc(n.l)}</h2><button class="x" id="cx" aria-label="Close">×</button></div><div class="cb">${step>=0?`<span class="step">Walkthrough · step ${step+1}/${STEPS.length}</span>`:''}<p>${esc(n.d||'')}</p>${flow}${kids}</div>`;
+}
+function openUp(n){for(let p=n.p;p;p=p.p)p.open=true}
+function select(n,toggle,doFocus){if(toggle&&n.c&&n.dep>=0)n.open=!n.open;openUp(n);sel=n;render();show(n);if(doFocus)focus(n)}
+function go(i){step=(i+STEPS.length)%STEPS.length;const n=byId[STEPS[step]];if(n.c&&n.dep>=0)n.open=true;select(n,false,true)}
+const pb=document.getElementById('play');
+function stopPlay(){clearInterval(timer);timer=null;pb.setAttribute('aria-pressed','false');pb.textContent='▶ Play walkthrough'}
+
+let down=null;
+sv.addEventListener('pointerdown',e=>{down={x:e.clientX,y:e.clientY,tx,ty,moved:false,t:e.target};sv.setPointerCapture(e.pointerId)});
+sv.addEventListener('pointermove',e=>{if(!down)return;const dx=e.clientX-down.x,dy=e.clientY-down.y;if(!down.moved&&Math.hypot(dx,dy)<5)return;down.moved=true;sv.classList.add('drag');tx=down.tx+dx;ty=down.ty+dy;apply(false)});
+sv.addEventListener('pointerup',()=>{sv.classList.remove('drag');if(down&&!down.moved){const g=down.t.closest&&down.t.closest('.n');if(g){stopPlay();step=-1;select(byId[g.dataset.id],true,false)}}down=null});
+sv.addEventListener('wheel',e=>{e.preventDefault();const r=sv.getBoundingClientRect(),px=e.clientX-r.left,py=e.clientY-r.top,nk=Math.min(2.5,Math.max(.2,k*Math.exp(-e.deltaY*.0015)));tx=px-(px-tx)*nk/k;ty=py-(py-ty)*nk/k;k=nk;apply(false)},{passive:false});
+sv.addEventListener('keydown',e=>{const g=e.target.closest('.n');if(g&&(e.key==='Enter'||e.key===' ')){e.preventDefault();step=-1;select(byId[g.dataset.id],true,false);const a=vp.querySelector(`[data-id="${g.dataset.id}"]`);if(a)a.focus()}});
+card.addEventListener('click',e=>{if(e.target.closest('#cx')){card.hidden=true;sel=null;stopPlay();render();return}const b=e.target.closest('[data-go]');if(b){stopPlay();step=-1;select(byId[b.dataset.go],false,true)}});
+document.querySelectorAll('[data-f]').forEach(b=>b.addEventListener('click',()=>{
+  filter=b.dataset.f;document.querySelectorAll('[data-f]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+  step=-1;const t=filter?byId[{s:'single',i:'iter',m:'multi'}[filter]]:root;if(filter)t.open=true;select(t,false,true);
+}));
+const zoomBy=f=>{const r=sv.getBoundingClientRect(),px=r.width/2,py=r.height/2,nk=Math.min(2.5,Math.max(.2,k*f));tx=px-(px-tx)*nk/k;ty=py-(py-ty)*nk/k;k=nk;apply(true)};
+document.getElementById('zi').onclick=()=>zoomBy(1.2);
+document.getElementById('zo').onclick=()=>zoomBy(1/1.2);
+document.getElementById('fit').onclick=()=>{render();fit()};
+document.getElementById('openAll').onclick=()=>{Object.values(byId).forEach(n=>{if(n.c)n.open=true});render();fit()};
+document.getElementById('closeAll').onclick=()=>{Object.values(byId).forEach(n=>{if(n.c&&n.dep>=1)n.open=false;if(n.dep===0)n.open=true});render();fit()};
+document.getElementById('next').onclick=()=>{stopPlay();go(step+1)};
+document.getElementById('prev').onclick=()=>{stopPlay();go(step<0?STEPS.length-1:step-1)};
+pb.onclick=()=>{if(timer)return stopPlay();pb.setAttribute('aria-pressed','true');pb.textContent='❚❚ Pause';go(step+1>=STEPS.length?0:step+1);timer=setInterval(()=>{if(step>=STEPS.length-1)return stopPlay();go(step+1)},3400)};
+document.addEventListener('keydown',e=>{if(e.key==='ArrowRight'){stopPlay();go(step+1)}if(e.key==='ArrowLeft'){stopPlay();go(step<0?0:step-1)}});
+const ro=new ResizeObserver(()=>{if(!sel||sel===root)fit()});ro.observe(sv);
+card.hidden=true;render();fit();
+}
+</script>
+</body>
+</html>

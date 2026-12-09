@@ -1452,6 +1452,8 @@ def handler_for(board: Dashboard):
             query = parse_qs(url.query)
             if url.path == "/":
                 self.send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
+            elif url.path == "/graph":
+                self.send(200, GRAPH.encode("utf-8"), "text/html; charset=utf-8")
             elif url.path == "/api/runs":
                 data = board.runs((query.get("include") or ["all"])[0])
                 self.send(200, json.dumps(data).encode("utf-8"), "application/json")
@@ -1532,6 +1534,7 @@ def main(argv: list[str] | None = None) -> int:
 
 PAGE = (Path(__file__).resolve().parent / "dashboard.html").read_text(encoding="utf-8") \
     if (Path(__file__).resolve().parent / "dashboard.html").is_file() else "<p>dashboard.html is missing</p>"
+GRAPH = (Path(__file__).resolve().parent / "pipeline-graph.html").read_text(encoding="utf-8")     if (Path(__file__).resolve().parent / "pipeline-graph.html").is_file() else "<p>pipeline-graph.html is missing</p>"
 
 if __name__ == "__main__":
     sys.exit(main())

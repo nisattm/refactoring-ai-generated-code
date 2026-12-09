@@ -581,3 +581,21 @@ def test_growth_from_pilot_to_full_code():
     assert g["pilot"]["sloc"] < g["full"]["sloc"] and g["pilot"]["modules"] < g["full"]["modules"]
     assert set(g["full"]["primary"]) >= {"mean_cc", "smell_count"}
     assert dashboard.growth([]) is None
+
+
+def test_pipeline_graph_page(tmp_path):
+    # the interactive graph of the whole process (experiments/pipeline-graph.html) at /graph, and the Pipeline page
+    root = tmp_path / "experiments"
+    write_module_run(root)
+    server = dashboard.ThreadingHTTPServer(("127.0.0.1", 0), dashboard.handler_for(
+        dashboard.Dashboard(root, tmp_path / ".run.lock")))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        graph = urllib.request.urlopen(base + "/graph").read().decode("utf-8")
+        assert "Refactoring AI-generated code" in graph and "Multi-Agent" in graph
+        page = urllib.request.urlopen(base + "/").read().decode("utf-8")
+        assert '"pipeline"' in page and 'src="/graph"' in page
+    finally:
+        server.shutdown()
+        server.server_close()
