@@ -83,6 +83,31 @@ def test_live_view_of_a_running_call(tmp_path, monkeypatch):
                                {"tool": "Edit", "target": "lms/loans/service.py"}]
 
 
+def test_running_run_without_its_engine_is_stopped(tmp_path, monkeypatch):
+    root = make_runs(tmp_path, monkeypatch)
+    folder = root / "iterative" / "i01"
+    record = json.loads((folder / "run.json").read_text())
+    record.update({"status": "running", "calls": record["calls"][:1]})
+    record["events"].append({"at": "2026-11-21T16:00:00+03:00", "text": "call 2 (round-n) started"})
+    (folder / "run.json").write_text(json.dumps(record))
+    lock = tmp_path / ".run.lock"
+    board = dashboard.Dashboard(root, lock)
+
+    def shown():
+        listed = {s["key"]: s for s in board.runs("real")["runs"]}["iterative/i01"]
+        return listed["status"], board.run("iterative/i01")
+
+    status, one = shown()                                                   # no lock: the engine is gone
+    assert status == "stopped" and one["status"] == "stopped" and one["live"] is None
+    assert one["stop_reason"] == dashboard.ENGINE_GONE
+    lock.write_text("who=x\nwhat=run_single.py s09\nstart=2026-11-21T13:00:00Z\npid=1\n")
+    assert shown()[0] == "stopped"                                          # the lock is held by another run
+    lock.write_text("who=x\nwhat=run_iterative.py i01\nstart=2026-11-21T13:00:00Z\npid=1\n")
+    status, one = shown()
+    assert status == "running" and one["live"]["call"] == 2                 # its engine still runs
+    assert json.loads((folder / "run.json").read_text())["status"] == "running"   # the record is not changed
+
+
 def test_compare_counts_only_finished_runs(tmp_path, monkeypatch):
     root = make_runs(tmp_path, monkeypatch)
     board = dashboard.Dashboard(root, tmp_path / ".run.lock")

@@ -466,6 +466,7 @@ function runName(run) {
 function badge(run) {
   if (run.status === "running") return `<span class="badge b-running" title="The run is in progress.">Running</span>`;
   if (run.status === "limit_cut") return `<span class="badge b-discarded_limit" title="${esc(OUTCOME.discarded_limit[1])}">Stopped by usage limit</span>`;
+  if (run.status === "stopped") return `<span class="badge b-other" title="The run stopped before it finished, so it has no result and does not count.">Stopped</span>`;
   if (run.status !== "finished") return `<span class="badge b-other">${esc(run.status || "?")}</span>`;
   const o = OUTCOME[run.outcome] || [run.outcome, ""];
   return `<span class="badge b-${esc(run.outcome)}" title="${esc(o[1])}">${esc(o[0])}</span>`;
@@ -562,6 +563,7 @@ function story(d) {
   const tail = repeated ? ` It was repeated as ${esc(runName(repeated))} (${esc(repeated.run_id)}).` : "";
   const head = rep ? `This run repeats ${esc(rep.run_id)}, which did not count. ` : "";
   if (d.status === "running") return [`${head}The run is in progress: ${esc(d.current)}`, ""];
+  if (d.status === "stopped") return [`${head}The run stopped before it finished: ${esc(d.stop_reason || "")}. It has no result and does not count.${tail}`, "warn"];
   if (d.status === "limit_cut" || out === "discarded_limit") return [`${head}The Claude account reached its usage limit before Claude finished, so the run does not count.${tail}`, "warn"];
   if (out === "invalid") return [`${head}This run does not count because of a technical problem, not because of Claude's code: ${esc((d.reasons || [])[0] || "")}.${tail}`, "bad"];
   const lastFacts = (d.final || {}).best || (d.final || {}).last || (d.final || {}).round1;

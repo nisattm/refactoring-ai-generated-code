@@ -583,6 +583,20 @@ def lock_info(lock: Path) -> dict | None:
     return {"what": fields.get("what", ""), "start": fields.get("start", "")}
 
 
+ENGINE_GONE = "the engine is no longer running (stopped by hand or crashed), so it could not write the end of the run"
+
+
+def mark_stopped(data: dict, lock: dict | None) -> dict:
+    """A run whose run.json still says ``running`` but whose engine no longer holds ``.run.lock`` was stopped from
+    outside (by hand or a crash) and will not finish: it is shown as ``stopped``. The engine names the run as the last
+    word of the lock's ``what`` (``run_modules.py multiagent mm01``)."""
+    if data.get("status") == "running" and (not lock or lock["what"].split()[-1:] != [data["run_id"]]):
+        data.update({"status": "stopped", "stop_reason": data.get("stop_reason") or ENGINE_GONE})
+        if "live" in data:
+            data["live"] = None
+    return data
+
+
 # --- web server --------------------------------------------------------------------------------------------------
 
 class Dashboard:
@@ -591,18 +605,20 @@ class Dashboard:
 
     def runs(self, include: str) -> dict:
         found = find_runs(self.root)
-        summaries = [s for key, folder in found.items() if (s := summary(key, folder))]
+        lock = lock_info(self.lock)
+        summaries = [mark_stopped(s, lock) for key, folder in found.items() if (s := summary(key, folder))]
         if include == "real":
             summaries = [s for s in summaries if not s["group"]]
         elif include == "pilot":
             summaries = [s for s in summaries if s["group"]]
         summaries.sort(key=lambda s: s.get("started_at") or "", reverse=True)
-        return {"runs": summaries, "compare": compare_approaches(summaries), "lock": lock_info(self.lock),
+        return {"runs": summaries, "compare": compare_approaches(summaries), "lock": lock,
                 "root": str(self.root)}
 
     def run(self, key: str) -> dict | None:
         folder = find_runs(self.root).get(key)
-        return detail(key, folder) if folder else None
+        data = detail(key, folder) if folder else None
+        return mark_stopped(data, lock_info(self.lock)) if data else None
 
     def analyzer(self, baseline_id: str | None) -> dict:
         return analyzer_view(self.root, baseline_id)
