@@ -282,6 +282,27 @@ def test_module_detail(tmp_path):
     assert d["history"]["resumed_after_crash"][0]["discarded_calls"] == [9] and d["settings"]["max_attempts"] == 3
 
 
+def test_module_measurements_are_labelled_and_grouped(tmp_path):
+    """Module mode: the final check first, then every module check in processing order with its module and test
+    scope, each followed by Iterative's inner rounds; folders without test results are not offered."""
+    folder = write_module_run(tmp_path, final={"best": {"folder": "final", "round": 1}})
+    record = json.loads((folder / "run.json").read_text())
+    record["modules"][0]["tests"] = {"cases": 15, "source": "feedback", "modules": [9, 14], "note": ""}
+    record["modules"][0]["attempts"][0]["rounds"] = [{"round": 1, "folder": "modules\\m09\\a1\\r1", "accepted": True},
+                                                     {"round": 2, "folder": "modules/m09/a1/r2", "accepted": False}]
+    record["rounds"][0]["facts"]["folder"] = "modules/m09/a1"
+    (folder / "run.json").write_text(json.dumps(record))
+    for sub in ("final", "modules/m09/a1", "modules/m09/a1/r1", "modules/m14/a2"):
+        (folder / sub / "tests").mkdir(parents=True)
+    options = dashboard.measurements(record, folder)
+    assert [(o["group"], o["folder"]) for o in options] == [
+        ("final", "final"), ("module", "modules/m09/a1"), ("inner_round", "modules/m09/a1/r1"), ("module", "modules/m14/a2")]
+    assert options[1]["label"] == "1. Module 9 · Search, attempt 1 — module check (15 module tests)"
+    assert options[2]["label"] == "1. Module 9 · Search, attempt 1, round 1 — module tests"
+    assert options[1]["scope"]["modules"] == [9, 14] and options[3]["position"] == 2
+    assert dashboard.measurements({**record, "mode": None}, folder)[0]["kind"] == "final"   # whole project: as before
+
+
 def write_record(root: Path, approach: str, run_id: str, **fields) -> None:
     folder = root / approach / run_id
     folder.mkdir(parents=True)

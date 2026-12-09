@@ -724,9 +724,12 @@ def history_of(record: dict) -> dict:
             "accounts_used": record.get("accounts_used")}
 
 
-def measurements(record: dict) -> list[dict]:
+def measurements(record: dict, folder: Path | None = None) -> list[dict]:
     """The measurement folders of a run, newest decision first: the final checks (feedback and held-out tests) and
-    the round checks (feedback tests only)."""
+    the round checks (feedback tests only). Module mode: the final check of the whole project, then every module check
+    in processing order with the module and its test scope, each followed by Iterative's inner rounds."""
+    if record.get("mode") == "modules" and folder is not None:
+        return module_measurements(record, folder)
     found: dict[str, dict] = {}
     names = {"best": "best result", "round1": "round 1", "last": "last round"}
     for name, facts in (record.get("final") or {}).items():
@@ -753,6 +756,47 @@ def measurements(record: dict) -> list[dict]:
                                                  -(e["round"] or 0)))
 
 
+def module_measurements(record: dict, folder: Path) -> list[dict]:
+    names = {"best": "kept result", "round1": "round 1", "last": "last check"}
+    out, finals = [], {}
+    for name, facts in (record.get("final") or {}).items():
+        path = rel_folder(facts.get("folder"))
+        if path:
+            entry = finals.setdefault(path, {"folder": path, "kind": "final", "group": "final", "round": facts.get("round"),
+                                             "roles": [], "regressions": facts.get("regression_cases") or []})
+            entry["roles"].append(names.get(name, name))
+    for entry in finals.values():
+        entry["label"] = "Final check of the whole project, after all modules: all feedback and held-out tests"
+        out.append(entry)
+    checks = {(r.get("module"), r.get("attempt")): r for r in record.get("rounds") or [] if r.get("module") is not None}
+    info = module_levels(folder, record)
+    for position, no in enumerate(record.get("order") or [], 1):
+        module = next((m for m in record.get("modules") or [] if m.get("no") == no), None)
+        if not module:
+            continue
+        name, tests = module.get("name") or (info.get(no) or {}).get("name") or "", module.get("tests") or {}
+        scope = {"cases": tests.get("cases"), "source": tests.get("source"), "modules": tests.get("modules"),
+                 "note": tests.get("note")}
+        for a in module.get("attempts") or []:
+            k, check = a.get("attempt"), checks.get((no, a.get("attempt")))
+            facts = (check or {}).get("facts") or {}
+            path = rel_folder(facts.get("folder")) or f"modules/m{no:02d}/a{k}"
+            where = f"{position}. Module {no} · {name}, attempt {k}"
+            if (folder / path / "tests").is_dir():
+                out.append({"folder": path, "kind": "round", "group": "module", "round": (check or {}).get("round"),
+                            "module": no, "module_name": name, "position": position, "attempt": k, "roles": [],
+                            "accepted": (check or {}).get("accepted"), "regressions": facts.get("regression_cases") or [],
+                            "scope": scope, "label": f"{where} — module check ({tests.get('cases', '?')} module tests)"})
+            for r in a.get("rounds") or []:
+                rpath = rel_folder(r.get("folder"))
+                if rpath and (folder / rpath / "tests").is_dir():
+                    out.append({"folder": rpath, "kind": "round", "group": "inner_round", "round": r.get("round"),
+                                "module": no, "module_name": name, "position": position, "attempt": k, "roles": [],
+                                "accepted": r.get("accepted"), "regressions": [], "scope": scope,
+                                "label": f"{where}, round {r.get('round')} — module tests"})
+    return out
+
+
 STATUS_ORDER = ("regression", "failed_unconfirmed", "missing", "still_failing", "fixed", "passed", "skipped")
 
 
@@ -762,7 +806,7 @@ def tests_view(folder: Path, measurement: str | None = None, cases_dir: Path = C
     record = read_json(folder / "run.json")
     if not isinstance(record, dict):
         return None
-    options = measurements(record)
+    options = measurements(record, folder)
     chosen = next((m for m in options if m["folder"] == measurement), options[0] if options else None)
     out = {"measurements": options, "selected": chosen["folder"] if chosen else None, "cases": [], "counts": {},
            "messages_here": False, "start_known": False}
@@ -814,6 +858,11 @@ def tests_view(folder: Path, measurement: str | None = None, cases_dir: Path = C
         bucket[c["status"]] += 1
     out.update({"cases": cases, "counts": counts, "messages_here": bool(messages) or not any(
         c["status"] in ("regression", "failed_unconfirmed", "still_failing") for c in cases), "start_known": bool(start)})
+    # how many tests this measurement ran out of the starting set: a module check runs a subset (D16)
+    at_start = {s: sum(1 for row in start.values() if row.get("set") == s) for s in SETS}
+    ran = {s: sum(1 for c in cases if c["set"] == s) for s in SETS}
+    out["scope"] = {"group": chosen.get("group", chosen["kind"]), "label": chosen["label"], "ran": ran, "of": at_start,
+                    **(chosen.get("scope") or {})}
     return out
 
 

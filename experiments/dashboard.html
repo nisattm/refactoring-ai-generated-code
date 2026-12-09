@@ -228,6 +228,7 @@ svg.strip text.mut, .chart svg text.mut { fill: var(--muted); font-size: 11.5px;
 .charts.wide { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 th .desc { display: block; font-weight: 400; }
 .timeline.tall { max-height: 640px; }
+.tn.warn { background: var(--warn-bg); color: var(--warn); } .tn:not(.bad):not(.warn) { background: var(--soft); color: var(--muted); }
 .timeline .tgroup { display: block; padding: 6px 0 2px; border-bottom: 1px solid var(--line); }
 .timeline .tgroup > b { display: block; font-size: 12.5px; margin-bottom: 2px; }
 .timeline .tgroup > div { grid-template-columns: 150px 1fr; }
@@ -434,7 +435,7 @@ const METRICS = [
 const THRESHOLD = { mean_cc: "0.01", mean_cognitive: "0.01", mi_weighted: "0.1", duplication_pct: "0.05 points", smell_count: "1" };
 const HIGHER = new Set(["mi_weighted"]);
 const TEST_STATUS = {
-  regression: ["Broke", "Passed at the start, fails now, and failed again in two repetitions: a real regression caused by the refactoring."],
+  regression: ["Broke (regression)", "Passed at the start, fails now, and failed again in two repetitions: a real regression caused by the refactoring."],
   failed_unconfirmed: ["Failed once", "Passed at the start and failed in this measurement, but passed when repeated, so it is not counted as a regression (unstable test)."],
   missing: ["Missing", "The test did not report a result (for example the code did not load)."],
   still_failing: ["Failed at start", "Already failed in the starting code (a bug of the generated code), so it is not blamed on the refactoring."],
@@ -443,6 +444,10 @@ const TEST_STATUS = {
   skipped: ["Skipped", "Skipped by the test itself."],
 };
 const SETNAME = { feedback: "Feedback tests", heldout: "Held-out tests" };
+// test types of the case tables (docs/testing.md)
+const TYPE_TIP = { Normal: "requirement test: a normal case", Boundary: "requirement test: a value at the edge of what is allowed",
+  Error: "requirement test: an input or action that must be refused", Characterization: "records the current behaviour of the generated code, which refactoring must not change; written after the baseline, before the first experiment",
+  Scenario: "an end-to-end flow across modules", Property: "an invariant checked with random inputs (Hypothesis)" };
 const SETTIP = { feedback: "Tests whose results Iterative and Multi-Agent may see during refactoring.",
                  heldout: "Hidden tests that no approach ever sees; they check the final result only, so overfitting to the feedback tests shows up here." };
 const FIELD = {
@@ -782,7 +787,13 @@ function renderDetail() {
   if (tab === "modules" && !modular) tab = hasRounds ? "rounds" : "calls";
   if (tab === "rounds" && (modular || !hasRounds)) tab = modular ? "modules" : "calls";
   const nCalls = (d.calls_detail || []).length, nEvents = d.events_total ?? (d.events || []).length;
-  const tabs = [["overview", "Overview"], ["tests", `Tests${nTests ? ` <span class="tn bad">${nTests}</span>` : ""}`],
+  // the badge separates what the refactoring broke from what already failed at the start (C15)
+  const tc = (state.tests && state.tests.cases || []).reduce((n, c) => (n[c.status] = (n[c.status] || 0) + 1, n), {});
+  const badges = [[(tc.regression || 0) + (tc.missing || 0), "broke", "bad", "Tests that passed at the start and fail now (or did not report)"],
+    [tc.failed_unconfirmed || 0, "failed once", "warn", "Failed in this check but passed when repeated (unstable)"],
+    [tc.still_failing || 0, "failed at start", "", "Already failed in the starting code: a bug of the generated code, not blamed on the refactoring"]]
+    .filter(([n]) => n).map(([n, w, cls, tip]) => `<span class="tn ${cls}" title="${tip}">${n} ${w}</span>`).join(" ");
+  const tabs = [["overview", "Overview"], ["tests", `Tests${nTests ? " " + badges : ""}`],
                 ...(modular ? [["modules", `Modules <span class="n">${d.modules.length}</span>`]] : hasRounds ? [["rounds", "Rounds"]] : []),
                 ["calls", `Claude calls <span class="n">${nCalls}</span>`], ["timeline", `Timeline <span class="n">${nEvents}</span>`]];
   html += `<div class="rtabs">${tabs.map(([id, l]) => `<button data-rtab="${id}" class="${tab === id ? "on" : ""}">${l}</button>`).join("")}</div>`;
@@ -816,7 +827,7 @@ function renderLive(d) {
   </div>`;
 }
 
-const caseLink = x => `<a class="case" data-case="${esc(x.case)}" title="Show this test">${esc(x.case)}</a>${x.module ? " (module " + esc(x.module) + ")" : ""}`;
+const caseLink = x => `<a class="case" data-case="${esc(x.case)}" title="Show this test">${esc(x.case)}</a>${x.module ? " (" + esc(/^\d+$/.test(x.module) ? moduleLabel(state.detail, Number(x.module), false) : "module " + x.module) + ")" : ""}`;
 // The final check: outcome, the rule, the tests that broke (every approach, with module and test set), the API and
 // compare.py's warnings
 function renderResult(d) {
@@ -1157,16 +1168,28 @@ function renderTests(d) {
       <div class="bar"><i style="width:${pct(ok)}%;background:var(--good)"></i><i style="width:${pct(warn)}%;background:var(--warn)"></i><i style="width:${pct(bad)}%;background:var(--bad)"></i></div>
       <div class="note">${c.regression ? `<span class="bad">${c.regression} broke</span> · ` : ""}${c.still_failing ? `${c.still_failing} failed already at the start · ` : ""}${c.fixed ? `${c.fixed} fixed · ` : ""}${c.failed_unconfirmed ? `${c.failed_unconfirmed} failed once (unstable) · ` : ""}${c.missing ? `<span class="bad">${c.missing} missing</span> · ` : ""}${esc(SETTIP[s] || "")}</div></div>`;
   }).join("");
-  const opts = t.measurements.map(m => `<option value="${esc(m.folder)}" ${m.folder === t.selected ? "selected" : ""}>${esc(m.label)}</option>`).join("");
+  // the measurements in groups: the final check, the module checks in processing order, Iterative's inner rounds
+  const GROUPS = [["final", "Final check"], ["module", "Module checks (module tests only)"], ["inner_round", "Iterative rounds inside a module attempt (module tests only)"], ["round", "Rounds"]];
+  const option = m => `<option value="${esc(m.folder)}" ${m.folder === t.selected ? "selected" : ""}>${esc(m.label)}${m.accepted === false ? " — not kept" : ""}</option>`;
+  const opts = GROUPS.map(([g, label]) => { const ms = t.measurements.filter(m => (m.group || m.kind) === g);
+    return ms.length ? `<optgroup label="${esc(label)} (${ms.length})">${ms.map(option).join("")}</optgroup>` : ""; }).join("");
+  const sc = t.scope || {}, ran = sc.ran || {}, of = sc.of || {};
+  const scopeText = Object.keys(ran).filter(s => ran[s] || of[s]).map(s => `${ran[s]} of ${of[s] || "?"} ${(SETNAME[s] || s).toLowerCase()}`).join(" · ");
+  const scopeNote = sc.group === "module" || sc.group === "inner_round"
+    ? `A module check runs only the tests of the module and of the modules that import it${(sc.modules || []).length ? ` (modules ${sc.modules.join(", ")})` : ""}${sc.source ? `, from the ${esc(sc.source)} tests` : ""}${sc.note ? "; " + esc(sc.note) : ""}; the held-out tests run only in the final check.` : "";
   const problems = t.cases.filter(c => !["passed", "fixed", "skipped"].includes(c.status)).length;
   const btn = (id, label) => `<button data-tf="${id}" class="${state.tf === id ? "on" : ""}">${label}</button>`;
+  const mods = [...new Set(t.cases.map(c => c.module).filter(Boolean))].sort((a, b) => (Number(a) || 999) - (Number(b) || 999) || String(a).localeCompare(b));
+  const modSel = `<select id="tmod" title="Show the tests of one module"><option value="">All modules</option>${mods.map(m => `<option value="${esc(m)}" ${state.tmod === m ? "selected" : ""}>${esc(/^\d+$/.test(m) ? moduleLabel(d, Number(m), false) : m)}</option>`).join("")}</select>`;
   return `<div class="panel" id="tests-panel"><h2>Tests ${q("tests", "Feedback and held-out tests")}</h2>
-    <p class="lead">Every test, at the start and now. Click a row to see the test code, what it checks and why it failed.</p>
+    <p class="lead">Every test of the chosen measurement, at the start and in this check. Click a row to see the test code, what it checks and why it failed.</p>
     <div class="toolbar"><label class="muted">Measurement</label><select id="tm">${opts}</select></div>
+    <p class="scope"><b>${esc(sc.label || "")}</b>${scopeText ? ` — ${esc(scopeText)}` : ""}. ${scopeNote}</p>
     <div class="sets">${sets}</div>
     <div class="toolbar">
       ${btn("problems", `Problems (${problems})`)}${btn("all", `All (${t.cases.length})`)}${btn("changed", "Changed result")}${btn("passed", "Passed")}
       <select id="ts"><option value="all">Both sets</option><option value="feedback" ${state.ts === "feedback" ? "selected" : ""}>Feedback only</option><option value="heldout" ${state.ts === "heldout" ? "selected" : ""}>Held-out only</option></select>
+      ${modSel}
       <input id="tq" type="search" placeholder="Search test ID, module, requirement or text…" value="${esc(state.tq)}">
     </div>
     <div id="tests-body"></div>
@@ -1180,7 +1203,7 @@ function renderTestsBody() {
   const t = state.tests;
   if (!body || !t) return;
   const query = state.tq.trim().toLowerCase();
-  let cases = t.cases.filter(c => state.ts === "all" || c.set === state.ts);
+  let cases = t.cases.filter(c => (state.ts === "all" || c.set === state.ts) && (!state.tmod || c.module === state.tmod));
   if (state.tf === "problems") cases = cases.filter(c => !["passed", "fixed", "skipped"].includes(c.status));
   else if (state.tf === "passed") cases = cases.filter(c => c.status === "passed");
   else if (state.tf === "changed") cases = cases.filter(c => c.start && c.after && c.start !== c.after);
@@ -1193,20 +1216,22 @@ function renderTestsBody() {
   const rows = cases.slice(0, limit).map(c => {
     const [label, tip] = TEST_STATUS[c.status] || [c.status, ""];
     const open = state.open.has(c.case);
+    const mod = /^\d+$/.test(c.module || "") ? moduleLabel(state.detail, Number(c.module)) : c.module ? "module " + c.module : "";
     const detail = open ? `<tr><td colspan="6"><div class="casebox"><dl>
-        <dt>Area</dt><dd>${esc(c.area || "module " + c.module)}</dd>
+        <dt>Area</dt><dd>${esc(c.area || mod)}</dd>
+        ${mod ? `<dt>Module</dt><dd>${esc(mod)}</dd>` : ""}
         ${c.requirement ? `<dt>Requirement</dt><dd>${esc(c.requirement)}</dd>` : ""}
-        <dt>Test type</dt><dd>${esc(c.type || "–")} · ${esc(SETNAME[c.set] || c.set)}</dd>
+        <dt>Test type</dt><dd>${esc(c.type || "–")}${TYPE_TIP[c.type] ? ` <span class="muted">(${esc(TYPE_TIP[c.type])})</span>` : ""} · ${esc(SETNAME[c.set] || c.set)}</dd>
         ${c.input ? `<dt>Input</dt><dd>${md(c.input)}</dd>` : ""}
         ${c.expected ? `<dt>Expected</dt><dd>${md(c.expected)}</dd>` : ""}
-        <dt>Result</dt><dd>${esc(c.start || "–")} at the start → ${esc(c.after || "–")} now. ${esc(tip)}${c.flaky ? " This test is on the list of unstable tests and is left out of the comparison." : ""}</dd>
+        <dt>Result</dt><dd>${esc(c.start || "–")} at the start → ${esc(c.after || "–")} in this check. ${esc(tip)}${c.flaky ? " This test is on the list of unstable tests and is left out of the comparison." : ""}</dd>
       </dl>${c.message ? `<h3 class="bad">Why it failed</h3>${errorBlock(c.message)}` : (["passed", "fixed", "skipped"].includes(c.status) ? "" : `<p class="note">Error text not available here (see the note below the table).</p>`)}
       ${codeBlock(c)}</div></td></tr>` : "";
     return `<tr class="case-row" data-open="${esc(c.case)}" id="case-${esc(c.case)}"><td><span class="pill s-${esc(c.status)}" title="${esc(tip)}">${esc(label)}</span></td>
-      <td><span class="id">${esc(c.case)}</span></td><td>${esc(c.area || "module " + c.module)}</td><td title="${esc(SETTIP[c.set] || "")}">${esc(c.set === "heldout" ? "held-out" : c.set)}</td>
-      <td>${esc(c.type)}</td><td class="muted">${esc(c.start || "–")} → ${esc(c.after || "–")}</td></tr>${detail}`;
+      <td><span class="id">${esc(c.case)}</span></td><td>${esc(c.area || mod)}</td><td title="${esc(SETTIP[c.set] || "")}">${esc(SETNAME[c.set] || c.set)}</td>
+      <td title="${esc(TYPE_TIP[c.type] || "")}">${esc(c.type)}</td><td class="muted">${esc(c.start || "–")} → ${esc(c.after || "–")}</td></tr>${detail}`;
   }).join("");
-  body.innerHTML = `<table><tr><th>Status</th><th>Test</th><th>Area</th><th>Set</th><th>Type</th><th>Start → now</th></tr>${rows}</table>
+  body.innerHTML = `<table><tr><th>Status</th><th>Test</th><th>Area</th><th>Set</th><th title="${esc(Object.entries(TYPE_TIP).map(([k, v]) => k + ": " + v).join("\n"))}">Type</th><th>At start → in this check</th></tr>${rows}</table>
     ${cases.length > limit ? `<p class="note">${limit} of ${cases.length} shown. <a href="#" data-tall="1">Show all</a></p>` : ""}`;
 }
 
@@ -1263,8 +1288,14 @@ function codeBlock(c) {
   return `<h3>Test code <span class="muted" style="text-transform:none;letter-spacing:0;font-weight:400">${esc(code.file)}${hits.size ? " · the line where it failed is red" : ""}</span></h3><pre class="code">${body}</pre>`;
 }
 
+// Open a test from a link: the filters stay as they are unless they would hide it (C17)
 function showCase(id) {
-  state.tf = "all"; state.tq = id; state.open.add(id); state.ts = "all"; state.rtab = "tests"; save();
+  const c = ((state.tests || {}).cases || []).find(x => x.case === id);
+  const shown = c && (state.ts === "all" || c.set === state.ts) && (!state.tmod || c.module === state.tmod)
+    && (state.tf === "all" || (state.tf === "problems" && !["passed", "fixed", "skipped"].includes(c.status))
+        || (state.tf === "passed" && c.status === "passed") || (state.tf === "changed" && c.start && c.after && c.start !== c.after));
+  if (!shown) { state.tf = "all"; state.ts = "all"; state.tmod = ""; }
+  state.tq = id; state.open.add(id); state.rtab = "tests"; save();
   render();
   const row = document.getElementById("case-" + id);
   const target = row || document.getElementById("tests-panel");
@@ -1824,7 +1855,7 @@ document.addEventListener("click", e => {
   const v = e.target.closest("[data-view]");
   if (v) { e.preventDefault(); state.view = v.dataset.view; state.key = null; state.detail = null; state.tests = null; state.tm = null; save(); render(); load(true); return; }
   const item = e.target.closest("[data-key]");
-  if (item) { state.key = item.dataset.key; state.detail = null; state.tests = null; state.tm = null; state.tq = ""; state.open.clear(); state.mopen = new Set(); state.copen = new Set(); save(); render(); load(true); return; }
+  if (item) { state.key = item.dataset.key; state.detail = null; state.tests = null; state.tm = null; state.tq = ""; state.open.clear(); state.mopen = new Set(); state.copen = new Set(); state.tmod = ""; save(); render(); load(true); return; }
   const c = e.target.closest("[data-case]");
   if (c) { e.preventDefault(); showCase(c.dataset.case); return; }
   const mo = e.target.closest("[data-mopen]");
@@ -1856,6 +1887,7 @@ document.addEventListener("input", e => {
 document.addEventListener("change", e => {
   if (e.target.id === "ts") { state.ts = e.target.value; save(); renderTestsBody(); }
   if (e.target.id === "mm") { state.mm = e.target.value; render(); }
+  if (e.target.id === "tmod") { state.tmod = e.target.value; state.tall = false; renderTestsBody(); }
   if (e.target.id === "base") { state.base = e.target.value; state.smell = null; load(true); }
   if (e.target.id === "tm") { state.tm = e.target.value; state.testsKey = null; state.open.clear(); load(true); }
 });
