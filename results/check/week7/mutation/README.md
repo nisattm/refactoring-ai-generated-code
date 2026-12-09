@@ -56,10 +56,12 @@ Final tag of each run (`exp/<approach>/<run>/final`), measured with `scripts/mut
 | sm02 | Single | 81.9 % (320) | 74.7 % (530) | **Analysis run** (main run, repetition 1) |
 | sm03 | Single | 84.6 % (298) | 74.1 % (533) | Main run, repetition 2 (Single range) |
 | sm04 | Single | 86.3 % (292) | 74.4 % (538) | Main run, repetition 3 (Single range) |
+| im01 | Iterative | 85.3 % (299) | 77.6 % (575) | **Analysis run** |
+| mm03 | Multi-Agent | 85.9 % (298) | 77.2 % (662) | **Analysis run** |
 
 Numbers in brackets: mutants. No timeouts, "no tests", "suspicious" or "segfault" in any of these runs. A run's code has a different number of mutants than the starting code, because the refactoring changes the functions.
 
-Still to measure: Search and Reports on **im01** and **mm03**; Reservations on **sm02**, **im01** and **mm03**; sm05 (Search and Reports, for the Single range; its first try stopped at once because its confirmed regression T-ILL-25-b fails on its code, so it is measured with that test left out). sm01b is not used in the analysis (ADR 006 threat 5; left out by `stats.NOT_MAIN_RUNS`).
+Still to measure: Reservations on **sm02**, **im01** and **mm03** (running one after another); sm05 (Search and Reports, for the Single range; its first try stopped at once because its confirmed regression T-ILL-25-b fails on its code, so it is measured with that test left out). sm01b is not used in the analysis (ADR 006 threat 5; left out by `stats.NOT_MAIN_RUNS`).
 
 ## Method
 
