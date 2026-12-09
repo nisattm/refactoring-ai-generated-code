@@ -205,7 +205,8 @@ pre.code { counter-reset: ln; padding-left: 0; }
 pre.code span.l { display: block; padding-left: 46px; position: relative; }
 pre.code span.l::before { content: attr(data-n); position: absolute; left: 0; width: 36px; text-align: right; color: var(--muted); }
 pre.code span.l.hit { background: var(--bad-bg); box-shadow: inset 4px 0 0 var(--bad); color: var(--bad); font-weight: 600; }
-body.noexp .lead, body.noexp .desc, body.noexp .meta em, body.noexp .cs, body.noexp .pagehead p { display: none; }
+/* "Explanations" off hides prose only; chart notes, page texts, warnings and values stay */
+body.noexp .lead, body.noexp .desc, body.noexp .meta em { display: none; }
 /* charts */
 .charts { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; margin-top: 14px; }
 .chart { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px 6px; }
@@ -240,8 +241,10 @@ aside { grid-column: 1 / -1; position: sticky; top: 0; z-index: 20; height: auto
         align-items: center; gap: 4px 6px; padding: 8px 18px; border-right: 0; border-bottom: 1px solid var(--line);
         box-shadow: 0 1px 8px rgba(0,0,0,.06); }
 aside .brand { padding: 0 14px 0 0; margin-right: 6px; border-right: 1px solid var(--line); white-space: nowrap; }
-aside .brand small, aside .sect, aside button.nav small { display: none; }
-aside #nav-main { display: flex; gap: 4px; flex-wrap: wrap; }
+aside .brand small { display: block; white-space: normal; max-width: 250px; font-size: 11px; }
+aside #nav-main { display: flex; gap: 4px 12px; flex-wrap: wrap; align-items: center; }
+aside .ngroup { display: flex; gap: 4px; align-items: center; }
+aside .ngroup .nl { font-size: 10.5px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
 aside button.nav { width: auto; gap: 8px; padding: 6px 12px; border-radius: 16px; white-space: nowrap; }
 aside button.nav .n { background: var(--soft); border-radius: 8px; padding: 0 6px; }
 aside button.nav.active .n { background: var(--panel); }
@@ -249,7 +252,19 @@ aside .foot { margin: 0 0 0 auto; padding: 0; border: 0; flex-direction: row; al
 aside .foot label { display: flex; align-items: center; gap: 6px; }
 aside .foot select { width: auto; max-width: 160px; padding: 3px 6px; }
 aside .foot { gap: 10px; }
-aside .foot #updated { display: none; }
+aside .foot #updated { font-size: 11.5px; }
+aside .foot #updated.offline { color: var(--bad); font-weight: 600; }
+.ask { font-size: 13.5px; margin: 2px 0 0; color: var(--ink); }
+.scope { font-size: 12.5px; color: var(--muted); margin: 0 0 12px; }
+.scope b { color: var(--ink); font-weight: 600; }
+.series { display: flex; align-items: center; gap: 8px; width: 100%; font: inherit; font-weight: 650; text-align: left; border: 0; background: none;
+          color: var(--ink); padding: 8px 2px 2px; cursor: pointer; }
+.series .n { font-size: 12px; color: var(--muted); background: var(--soft); border-radius: 8px; padding: 0 6px; font-weight: 400; }
+.series + .desc, .list > .desc { font-size: 11.5px; color: var(--muted); margin: 0 2px 2px; line-height: 1.35; }
+.item.redo { margin-left: calc(var(--depth) * 14px); border-left: 3px solid var(--line); }
+.item.held { cursor: default; border-style: dashed; }
+.item .chips { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 3px; }
+.chip.role-analysis { color: var(--accent); border-color: var(--accent); font-weight: 600; }
 .app.with-guide #drawer { top: var(--hh); height: calc(100vh - var(--hh)); grid-column: 2; grid-row: 2; }
 .app main { grid-column: 1; grid-row: 2; }
 .app:not(.with-guide) .list { position: sticky; top: calc(var(--hh) + 14px); max-height: calc(100vh - var(--hh) - 28px); overflow: auto; padding-right: 2px; }
@@ -333,22 +348,17 @@ pre.code span.l.hit .hl-k, pre.code span.l.hit .hl-s, pre.code span.l.hit .hl-n,
 <body>
 <div class="app">
 <aside>
-  <div class="brand">Refactoring Experiments<small>How well do three ways of using Claude refactor AI-generated code?</small></div>
-  <div class="sect">Runs by approach</div>
+  <div class="brand" title="How well do three ways of using Claude refactor AI-generated code?">Refactoring Experiments<small>How well do three ways of using Claude refactor AI-generated code?</small></div>
   <span id="nav-main"></span>
-  <div class="sect">Results</div>
-
-  <div class="sect">Help</div>
-  
   <div class="foot">
-    <button class="nav" id="theme" title="Switch between light and dark">◐ Auto</button>
-    <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="exp"> Explanations</label>
+    <button class="nav" id="theme" title="Switch between light and dark">◐ Theme: auto</button>
+    <label style="display:flex;gap:6px;align-items:center;cursor:pointer" title="Show or hide the explanatory text; values, warnings and chart notes always stay"><input type="checkbox" id="exp"> Explanations</label>
     <span id="lock" class="lock">–</span>
-    <label title="Which runs to show">
+    <label title="Which runs to show on the Runs, Metrics and Comparison pages">Show:
       <select id="include">
-        <option value="all">All runs</option>
-        <option value="real">Study runs only</option>
-        <option value="pilot">Trial runs only</option>
+        <option value="all" title="Every run on this computer">All runs</option>
+        <option value="real" title="The runs in results/experiments: the main runs and the whole-project runs on the full code">Study runs only</option>
+        <option value="pilot" title="The runs in results/experiments/pilot and /scale: pilot runs on the pilot code and the scale trials">Trial runs only</option>
       </select>
     </label>
     <span id="updated"></span>
@@ -360,13 +370,14 @@ pre.code span.l.hit .hl-k, pre.code span.l.hit .hl-s, pre.code span.l.hit .hl-n,
 
 <script>
 // ---- vocabulary: every label on the page and its explanation ---------------------------------------------------
+// name: everywhere; abbr: chart labels; short: approach tabs; what: HTML (constant text), per mode (ADR 006)
 const APPROACH = {
-  single: { name: "Single LLM", short: "One prompt, one pass",
-            what: "Claude gets one prompt and refactors the code in one call. It cannot run tests and gets no feedback. This is the baseline approach." },
-  iterative: { name: "Iterative LLM", short: "Up to 3 rounds with test feedback",
-               what: "Claude works in one conversation for up to 3 code-changing rounds. After each round our engine runs the feedback tests and tells Claude which tests broke; a round that makes things worse is undone." },
-  multiagent: { name: "Multi-Agent", short: "Analyzer, Refactoring, Reviewer",
-                what: "An orchestrator uses three Claude subagents: the Analyzer lists what to improve, the Refactoring agent changes the code, the Reviewer approves or rejects. The orchestrator may run the feedback tests (at most 3 times)." },
+  single: { name: "Single LLM", abbr: "Single", short: "One call per module · whole project: one prompt",
+            what: "<b>Module by module</b> (main runs): every module gets a new session and one Claude call per attempt. After each attempt the module check runs (the tests of the module and of the modules that import it, the analyzer and the API check); a module that fails it starts again from its clean state, at most 3 attempts, and from the second attempt on Claude is told why the previous one failed. <b>Whole project</b> (Weeks 5–6, pilots): Claude gets one prompt and refactors the code in one call. Claude never runs tests and gets no test feedback while it works. This is the baseline approach." },
+  iterative: { name: "Iterative LLM", abbr: "Iterative", short: "Up to 3 rounds per module, with test feedback",
+               what: "<b>Module by module</b>: in each module attempt Claude works in one conversation for up to 3 code-changing rounds; after each round the engine runs the module's tests and tells Claude which tests broke. A round is kept when no test broke and the API is unchanged; the metrics are recorded but do not decide (M-d). <b>Whole project</b> (Weeks 5–6, pilots): up to 3 rounds over the whole code; after each round the engine runs the feedback tests and a round that makes things worse, also by a metric, is undone." },
+  multiagent: { name: "Multi-Agent", abbr: "Multi-Agent", short: "Analyzer once, then Refactoring + Reviewer per module",
+                what: "<b>Module by module</b>: one Analyzer call reads the whole code and writes findings for every module. Then every module gets an orchestrator call in a new session: the Refactoring subagent changes the module, the Reviewer reads it and may send it back (at most 3 times); a module without findings gets no call. <b>Whole project</b> (Weeks 5–6, pilots): an orchestrator uses three Claude subagents on the whole code: the Analyzer lists what to improve, the Refactoring agent changes the code, the Reviewer approves or rejects. The orchestrator may run the feedback tests (at most 3 times)." },
 };
 const VIEWS = ["single", "iterative", "multiagent"];
 const KIND = {
@@ -374,6 +385,14 @@ const KIND = {
   pilot: { label: "Pilot run", tip: "Trial run on the smaller pilot code to test the engine before the study. Not part of the study results." },
   scale: { label: "Scale trial", tip: "Trial on the full code to see whether one run fits in the usage limit of a Claude Pro account. Not part of the study results." },
 };
+// Where a run belongs: from its starting code and its mode (API field series), not from its folder
+const SERIES = {
+  main: { label: "Main runs", one: "Main run", tip: "Full code, module by module (ADR 006). The runs of the analysis are among them; the role of each run says whether it counts." },
+  whole_project: { label: "Whole-project runs", one: "Whole-project run", tip: "Full code, whole project in one run (Weeks 5–6), kept as a comparison of the modes (ADR 006, K6). The scale trials are among them: they first checked whether one run fits in the usage limit of a Claude Pro account. Not part of the study results." },
+  pilot: { label: "Pilot runs", one: "Pilot run", tip: "Trial run on the smaller pilot code to test the engine before the study. Not part of the study results." },
+  other: { label: "Other runs", one: "Run", tip: "A run from another starting commit." },
+};
+const SERIES_ORDER = ["main", "whole_project", "pilot", "other"];
 const CODE = {
   ce03f54: { label: "Pilot code", tip: "An earlier, smaller version of the AI-generated Library Management System (commit ce03f54, about 6,400 lines of code, modules 1–14)." },
   "v0-ai-baseline": { label: "Full LMS code", tip: "The final AI-generated Library Management System (tag v0-ai-baseline, about 30,000 lines of code). The real experiment starts from this code." },
@@ -420,7 +439,9 @@ const FIELD = {
   testruns: "How often the orchestrator ran the feedback test command, and the budget.",
   blocked: "Attempts to use something outside the rules (a hidden folder, another command). They were refused; the run stays valid.",
   shell: "Harmless read-only shell commands (like ls) inside the project folder. Counted only.",
-  id: "Technical ID of the run: approach letter (s, i, m) and number; a trailing letter (b, c) marks a repeat of an invalid run.",
+  id: "ID of the run: the approach letter (s Single, i Iterative, m Multi-Agent), a second m for runs made module by module (sm, im, mm), and a number; a trailing letter (b, c) marks a run started again. The prefix pilot- or scale- marks a trial run.",
+  role: "Whether the run is used in the analysis, with the rule of scripts/stats.py (ADR 006, addendum of 8 December): each approach's first valid main run is its run of the analysis, Single's other valid main runs give its range.",
+  repetition: "Repetition number from runs.csv. It is not unique (a run started again keeps it), so it never names a run.",
 };
 
 let state = { view: "single", key: null, include: "all", runs: [], compare: {}, detail: null,
@@ -438,7 +459,7 @@ const time = iso => iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit"
 const date = iso => iso ? new Date(iso).toLocaleString([], { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
 const mins = s => s ? (s < 60 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`) : "–";
 const q = (anchor, tip) => `<a class="q" data-guide="${anchor}" title="${esc(tip || "Explain")}">?</a>`;
-function save() { try { localStorage.setItem("dash2", JSON.stringify({ view: state.view, approach: state.approach, key: state.key, include: state.include, tf: state.tf, ts: state.ts, mv: state.mv, guide: state.guide, noexp: state.noexp, theme: state.theme, rtab: state.rtab, metric: state.metric, gv: state.gv })); } catch (e) {} }
+function save() { try { localStorage.setItem("dash2", JSON.stringify({ view: state.view, approach: state.approach, key: state.key, include: state.include, tf: state.tf, ts: state.ts, mv: state.mv, guide: state.guide, noexp: state.noexp, theme: state.theme, rtab: state.rtab, metric: state.metric, gv: state.gv, sc: state.sc })); } catch (e) {} }
 
 // ---- names that explain themselves -----------------------------------------------------------------------------
 function kindOf(run) {
@@ -453,15 +474,37 @@ function numberOf(run) {
   const m = /(\d+)([a-z]?)$/.exec(run.run_id || "");
   return m ? { n: Number(m[1]), repeat: m[2] || "" } : { n: null, repeat: "" };
 }
-function repeatOf(run) {
-  const { repeat } = numberOf(run);
-  if (!repeat) return null;
-  const prev = repeat === "b" ? run.run_id.slice(0, -1) : run.run_id.slice(0, -1) + String.fromCharCode(repeat.charCodeAt(0) - 1);
-  return state.runs.find(r => r.run_id === prev && r.approach === run.approach) || { run_id: prev };
+function repeatOf(run) {   // the run this one started again (API relations; the letter suffix if they are missing)
+  const prev = (run.relations || {}).redo_of
+    || (numberOf(run).repeat ? (numberOf(run).repeat === "b" ? run.run_id.slice(0, -1) : run.run_id.slice(0, -1) + String.fromCharCode(numberOf(run).repeat.charCodeAt(0) - 1)) : null);
+  if (!prev) return null;
+  return state.runs.find(r => r.run_id === prev && r.approach === run.approach) || (state.placeholders || []).find(r => r.run_id === prev) || { run_id: prev };
 }
-function runName(run) {
+// A run is named by its ID, as in the ADRs, runs.csv and the analysis
+const runName = run => run.run_id;
+// The name the dashboard gave a run until December 2026 ("Study run 2"); kept in the ID tooltip so it can still be found
+function oldName(run) {
   const { n, repeat } = numberOf(run);
   return `${kindOf(run).label}${n !== null ? " " + n : ""}${repeat ? " (repeat)" : ""}`;
+}
+const idTip = run => `${FIELD.id} Previously listed as "${oldName(run)}".`;
+const seriesOf = run => SERIES[run.series] || SERIES.other;
+const dur = s => { if (!s && s !== 0) return "–"; const h = Math.floor(s / 3600), m = Math.round((s % 3600) / 60);
+  return h ? `${h} h ${String(m).padStart(2, "0")} min` : (s < 60 ? `${Math.round(s)} s` : `${m} min`); };
+function roleChip(run) {
+  const r = run.role;
+  if (!r) return "";
+  const short = { analysis: "★ Run of the analysis", range: r.label, left_out: "Not in the analysis", no_row: "Not in the analysis" }[r.kind] || r.label;
+  const rep = run.repetition ? `<span class="chip" title="${esc(FIELD.repetition)}">repetition ${esc(run.repetition)}</span>` : "";
+  return `<span class="chip role-${esc(r.kind)}" title="${esc(r.label + ". " + FIELD.role + " Source: " + r.source + ".")}">${esc(short)}</span>${rep}`;
+}
+function moduleLine(run) {
+  const m = run.module_results, p = run.progress;
+  if (!m || !p) return "";
+  const parts = [`${m.passed} passed${m.passed_after_retry ? ` (${m.passed_after_retry} after a retry)` : ""}`, `${m.no_change} no change`, `${m.skipped} skipped`];
+  if (m.unfinished) parts.push(`${m.unfinished} unfinished`);
+  if (m.not_reached) parts.push(`${m.not_reached} not reached`);
+  return `${p.of} modules: ${parts.join(" · ")}`;
 }
 function badge(run) {
   if (run.status === "running") return `<span class="badge b-running" title="The run is in progress.">Running</span>`;
@@ -482,12 +525,13 @@ function verdictWord(status) {
 }
 
 // ---- data ------------------------------------------------------------------------------------------------------
-let lastSig = "";
+let lastSig = "", lastOk = "";
 async function load(force) {
   try {
     const res = await fetch(`/api/runs?include=${state.include}`);
     const data = await res.json();
     state.runs = data.runs; state.compare = data.compare;
+    state.placeholders = data.placeholders || []; state.total = data.total ?? data.runs.length;
     const lock = document.getElementById("lock");
     lock.textContent = data.lock ? `● Running now: ${data.lock.what}` : "";
     lock.className = "lock" + (data.lock ? " on" : "");
@@ -506,23 +550,33 @@ async function load(force) {
         if (state.tests) { state.tm = state.tests.selected; state.testsKey = state.key + "|" + state.tm; }
       }
     }
-    document.getElementById("updated").textContent = "Updated " + new Date().toLocaleTimeString();
-    const sig = JSON.stringify([state.view, state.approach, state.analyzer && state.analyzer.selected, state.key, state.runs, state.detail, state.tests && state.tests.selected, state.tests && state.tests.counts]);
+    lastOk = new Date().toLocaleTimeString();
+    const updated = document.getElementById("updated");
+    updated.textContent = "Updated " + lastOk; updated.className = "";
+    const sig = JSON.stringify([state.view, state.approach, state.analyzer && state.analyzer.selected, state.key, state.runs, state.placeholders, state.detail, state.tests && state.tests.selected, state.tests && state.tests.counts]);
     if (force || sig !== lastSig) { lastSig = sig; render(); }
   } catch (e) {
-    document.getElementById("updated").textContent = "Dashboard server not reachable";
+    const updated = document.getElementById("updated");
+    updated.textContent = "Dashboard server not reachable" + (lastOk ? ` (last data ${lastOk})` : ""); updated.className = "offline";
   }
 }
 
 // ---- layout ----------------------------------------------------------------------------------------------------
-const NAV = [["guide", "📘 Guide", "What everything means (opens beside the page)"], ["metrics", "📏 Metrics", "The five quality metrics, one by one"],
-             ["analyzer", "🔍 Code Quality Analyzer", "What the analyzer measured in the starting code"],
-             ["runs", "🧪 Experiment Runs", "Every refactoring run of the three approaches"], ["compare", "📊 Refactoring Comparison", "The three approaches side by side"]];
+// [id, label, tooltip, the question the page answers]; grouped as in the top bar
+const NAV = [["Runs", [["runs", "🧪 Experiment Runs", "Every refactoring run of the three approaches", "What did each run do, module by module?"]]],
+             ["Results", [["compare", "📊 Refactoring Comparison", "The three approaches side by side", "Which approach did better, and how sure can we be?"],
+                          ["metrics", "📏 Metrics", "The five quality metrics, one by one", "How did one metric change in every run?"]]],
+             ["Setup", [["analyzer", "🔍 Code Quality Analyzer", "What the analyzer measured in the starting code", "What did the runs start from?"]]],
+             ["Help", [["guide", "📘 Guide", "What everything means (opens beside the page)", "What does everything on these pages mean?"]]]];
+const ASK = Object.fromEntries(NAV.flatMap(([, items]) => items.map(([id, , , ask]) => [id, ask])));
+const ask = view => `<p class="ask">${esc(ASK[view])}</p>`;
 function renderNav() {
-  document.getElementById("nav-main").innerHTML = NAV.map(([id, label, tip]) => id === "guide"
-    ? `<button class="nav ${state.guide ? "active" : ""}" data-drawer="1" id="guide-btn" title="${esc(tip)}">${label}</button>`
-    : `<button class="nav ${state.view === id ? "active" : ""}" data-view="${id}" title="${esc(tip)}">${label}${id === "runs" ? ` <span class="n">${state.runs.length}</span>` : ""}</button>`).join("");
+  document.getElementById("nav-main").innerHTML = NAV.map(([group, items]) => `<span class="ngroup"><span class="nl">${group}</span>${items.map(([id, label, tip, question]) => id === "guide"
+    ? `<button class="nav ${state.guide ? "active" : ""}" data-drawer="1" id="guide-btn" title="${esc(question + " " + tip)}">${label}</button>`
+    : `<button class="nav ${state.view === id ? "active" : ""}" data-view="${id}" title="${esc(question + " " + tip)}">${label}${id === "runs" ? ` <span class="n">${state.runs.length}</span>` : ""}</button>`).join("")}</span>`).join("");
 }
+const SCOPE = { all: "All runs", real: "Study runs only", pilot: "Trial runs only" };
+const scopeLine = () => `<p class="scope">Showing: <b>${SCOPE[state.include] || state.include}</b> (${state.runs.length} of ${state.total ?? state.runs.length} runs) · change it with "Show" in the top bar</p>`;
 
 function render() {
   renderNav();
@@ -533,26 +587,60 @@ function render() {
   const a = APPROACH[state.approach];
   const tabs = `<div class="atabs">${VIEWS.map(id => `<button data-approach="${id}" class="${state.approach === id ? "on" : ""}">
       <b>${APPROACH[id].name}</b> <span class="n">${state.runs.filter(r => r.approach === id).length}</span><small>${APPROACH[id].short}</small></button>`).join("")}</div>`;
-  const head = `<div class="pagehead"><h1>Experiment Runs</h1><p>Every refactoring run, by approach. Pick a run on the left to see what happened.</p></div>${tabs}
-    <p class="lead" style="margin-top:-4px">${esc(a.what)} ${q("approaches", "How the three approaches differ")}</p>`;
+  const head = `<div class="pagehead"><h1>Experiment Runs</h1>${ask("runs")}<p>Every refactoring run, by approach. Pick a run on the left to see what happened.</p></div>${scopeLine()}${tabs}
+    <p class="lead" style="margin-top:-4px">${a.what} ${q("approaches", "How the three approaches differ")}</p>`;
   const runs = state.runs.filter(r => r.approach === state.approach);
   if (!runs.length) {
     main.innerHTML = head + `<p class="empty">No ${esc(a.name)} runs yet. They appear here as soon as the engine starts one.</p>`;
     return;
   }
   if (!runs.some(r => r.key === state.key)) { state.key = runs[0].key; state.detail = null; state.tests = null; state.tm = null; save(); load(true); }
-  main.innerHTML = head + `<div class="cols"><div class="list">${runs.map(renderItem).join("")}</div><div>${renderDetail()}</div></div>`;
+  main.innerHTML = head + `<div class="cols"><div class="list">${renderList(runs)}</div><div>${renderDetail()}</div></div>`;
   renderTestsBody();
 }
 
-function renderItem(run) {
-  const kind = kindOf(run), code = codeOf(run);
-  const cc = run.deltas && run.deltas.mean_cc, ccStatus = (run.metric_status || {}).mean_cc;
-  return `<div class="item ${run.key === state.key ? "sel" : ""}" data-key="${esc(run.key)}">
-    <div class="top"><span class="name">${esc(runName(run))}</span>${badge(run)}</div>
-    <div class="sub"><span title="${esc(code.tip)}">${esc(code.label)}</span> · ${esc(date(run.started_at))} · <span class="id" title="${esc(FIELD.id)}">${esc(run.run_id)}</span></div>
-    <div class="sub">${mins(run.claude_s)} of Claude work${run.usd ? " · $" + fmt(run.usd) : ""}${cc !== null && cc !== undefined ? " · complexity " + delta("mean_cc", cc, 2, ccStatus) : ""}</div>
-    ${run.status === "running" ? `<div class="sub">${esc(run.current)}</div>` : ""}
+// The list: one group per series (main, whole-project, pilot), runs ordered by ID, a run started again indented
+// under the run it repeats; runs recorded only in the ADRs (mm02) appear as dashed cards.
+function renderList(runs) {
+  const held = (state.placeholders || []).filter(p => p.approach === state.approach);
+  const all = [...runs, ...held], ids = new Set(all.map(r => r.run_id));
+  const byId = (x, y) => x.run_id.localeCompare(y.run_id, undefined, { numeric: true });
+  const parent = r => { const p = repeatOf(r); return p && ids.has(p.run_id) && p.run_id !== r.run_id ? p.run_id : null; };
+  const tree = (r, depth) => [renderItem(r, depth), ...all.filter(x => parent(x) === r.run_id).sort(byId).map(x => tree(x, depth + 1))].join("");
+  state.sc = state.sc || {};
+  return SERIES_ORDER.map(s => {
+    const members = all.filter(r => (r.series || "other") === s);
+    if (!members.length) return "";
+    const open = !state.sc[s];
+    const roots = members.filter(r => !parent(r) || !members.some(x => x.run_id === parent(r))).sort(byId);
+    return `<button class="series" data-series="${s}" title="${esc(SERIES[s].tip)}">${open ? "▾" : "▸"} ${SERIES[s].label} <span class="n">${members.length}</span></button>
+      <div class="desc">${esc(SERIES[s].tip)}</div>${open ? roots.map(r => tree(r, 0)).join("") : ""}`;
+  }).join("");
+}
+
+function renderItem(run, depth = 0) {
+  const code = codeOf(run), indent = depth ? ` redo" style="--depth:${depth}` : "";
+  if (run.placeholder) {
+    return `<div class="item held${indent}" title="Recorded in the ADRs only: there is no folder, no run.json and no runs.csv row for this run.">
+      <div class="top"><span class="name" title="${esc(idTip(run))}">${esc(run.run_id)}</span><span class="badge b-invalid" title="${esc(OUTCOME.invalid[1])}">Invalid</span></div>
+      <div class="chips">${roleChip(run)}</div>
+      <div class="sub">No records on disk. ${esc(run.relations.note)} (${esc(run.relations.source)})</div>
+    </div>`;
+  }
+  const pct = run.improvement_pct || {};
+  const tip = METRICS.map(([m, label, digits]) => `${label}: ${run.deltas && run.deltas[m] !== null && run.deltas[m] !== undefined ? (run.deltas[m] > 0 ? "+" : "") + Number(run.deltas[m]).toFixed(digits) : "–"}${pct[m] !== null && pct[m] !== undefined ? ` (${Math.abs(pct[m]).toFixed(1)} % ${pct[m] >= 0 ? "better" : "worse"})` : ""}`).join("\n");
+  const d = m => run.deltas && run.deltas[m] !== null && run.deltas[m] !== undefined ? delta(m, run.deltas[m], m === "smell_count" ? 0 : 2, (run.metric_status || {})[m]) : null;
+  const ends = run.finished_at ? ` → ${esc(new Date(run.finished_at).toDateString() === new Date(run.started_at).toDateString() ? time(run.finished_at) : date(run.finished_at))} (${dur(run.duration_s)})` : "";
+  const quality = [d("mean_cc") && "mean CC " + d("mean_cc"), d("smell_count") && "smells " + d("smell_count")].filter(Boolean).join(" · ");
+  const lines = [
+    `<span title="${esc(seriesOf(run).tip)}">${run.mode === "modules" ? "Module by module" : "Whole project"}</span> · <span title="${esc(code.tip)}">${esc(code.label)}</span> · ${esc(date(run.started_at))}${ends}`,
+    moduleLine(run),
+    `<span title="${esc(tip)}">${mins(run.claude_s)} of Claude work${run.usd ? " · $" + fmt(run.usd) : ""}${quality ? " · " + quality : ""}</span>`,
+    run.status === "running" ? esc(run.current) : ""];
+  return `<div class="item ${run.key === state.key ? "sel" : ""}${indent}" data-key="${esc(run.key)}">
+    <div class="top"><span class="name id-name" title="${esc(idTip(run))}">${esc(runName(run))}</span>${badge(run)}</div>
+    <div class="chips">${roleChip(run)}</div>
+    ${lines.filter(Boolean).map(l => `<div class="sub">${l}</div>`).join("")}
   </div>`;
 }
 
@@ -560,7 +648,8 @@ function renderItem(run) {
 function story(d) {
   const out = d.outcome, rep = repeatOf(d);
   const repeated = state.runs.find(r => r.approach === d.approach && r.run_id !== d.run_id && repeatOf(r) && repeatOf(r).run_id === d.run_id);
-  const tail = repeated ? ` It was repeated as ${esc(runName(repeated))} (${esc(repeated.run_id)}).` : "";
+  const again = ((d.relations || {}).redone_as || []).length ? d.relations.redone_as : (repeated ? [repeated.run_id] : []);
+  const tail = again.length ? ` It was started again as ${again.map(esc).join(", ")}.` : "";
   const head = rep ? `This run repeats ${esc(rep.run_id)}, which did not count. ` : "";
   if (d.status === "running") return [`${head}The run is in progress: ${esc(d.current)}`, ""];
   if (d.status === "stopped") return [`${head}The run stopped before it finished: ${esc(d.stop_reason || "")}. It has no result and does not count.${tail}`, "warn"];
@@ -582,7 +671,7 @@ function story(d) {
 function renderDetail() {
   const d = state.detail;
   if (!d || d.key !== state.key) return `<div class="panel"><p class="muted">Loading…</p></div>`;
-  const w = d.window || {}, kind = kindOf(d), code = codeOf(d), [text, tone] = story(d);
+  const w = d.window || {}, kind = seriesOf(d), code = codeOf(d), [text, tone] = story(d);
   const field = (label, tip, value, note = "") => `<div><span><span class="${tip ? "hint" : ""}" title="${esc(tip || "")}">${label}</span></span><b>${value}</b>${note ? `<em>${note}</em>` : ""}</div>`;
   const roles = d.roles ? [
     field("Subagent calls", FIELD.subagents, Object.entries(d.roles.subagent_calls || {}).map(([r, n]) => `${esc(r)} ${n}`).join(" · ") || "none"),
@@ -590,8 +679,8 @@ function renderDetail() {
     field("Blocked attempts", FIELD.blocked, (d.roles.blocked || []).length),
     field("Read-only shell commands", FIELD.shell, (d.roles.read_only_shell || []).length)].join("") : "";
   let html = `<div class="panel">
-    <div class="title"><span class="name">${esc(APPROACH[d.approach].name)} · ${esc(runName(d))}</span>${badge(d)}
-      <span class="chip" title="${esc(kind.tip)}">${esc(kind.label)}</span><span class="id" title="${esc(FIELD.id)}">${esc(d.run_id)}</span></div>
+    <div class="title"><span class="name" title="${esc(idTip(d))}">${esc(APPROACH[d.approach].name)} · ${esc(runName(d))}</span>${badge(d)}
+      <span class="chip" title="${esc(kind.tip)}">${esc(kind.one)}</span>${roleChip(d)}</div>
     <div class="subtitle">${esc(code.label)}${d.tests_modules ? `, tests of modules ${esc(d.tests_modules)}` : ""} · ${esc(kind.tip)}</div>
     ${text ? `<div class="story ${tone}">${text} ${q("outcomes", "What the outcomes mean")}</div>` : ""}
     <div class="meta">
@@ -1026,7 +1115,7 @@ function renderGrowth(a) {
 
 function renderAnalyzer() {
   const a = state.analyzer;
-  const head = `<div class="pagehead"><h1>Code Quality Analyzer</h1><p>Our analyzer reads the code with several free tools and turns their output into numbers. It measures the starting code once, and every refactoring result in exactly the same way, so before and after can be compared.</p></div>`;
+  const head = `<div class="pagehead"><h1>Code Quality Analyzer</h1>${ask("analyzer")}<p>Our analyzer reads the code with several free tools and turns their output into numbers. It measures the starting code once, and every refactoring result in exactly the same way, so before and after can be compared.</p></div>`;
   if (!a || !a.selected) return head + `<p class="empty">${a ? "No measurement of the starting code found." : "Loading…"}</p>`;
   const opts = a.baselines.map(b => `<option value="${esc(b.id)}" ${b.id === a.selected ? "selected" : ""}>${esc(baseName(b))} (${esc(b.label)}, ${b.sloc ? b.sloc.toLocaleString() + " lines" : "?"})</option>`).join("");
   const sz = a.size || {}, p = a.primary || {};
@@ -1117,14 +1206,14 @@ function renderMetricsPage() {
     const list = rows.filter(x => x.r.approach === id);
     if (!list.length) return "";
     return `<tr class="grp"><td colspan="5">${APPROACH[id].name}</td></tr>` + list.map(x => `<tr>
-      <td>${esc(runName(x.r))} <span class="id">${esc(x.r.run_id)}</span><span class="desc">${esc(codeOf(x.r).label)}</span></td>
+      <td><span title="${esc(idTip(x.r))}">${esc(runName(x.r))}</span><span class="desc">${esc(seriesOf(x.r).one)} · ${esc(codeOf(x.r).label)}</span></td>
       <td class="num">${fmt(x.start, digits)}</td><td class="num">${x.after === null ? "–" : fmt(x.after, digits)}</td>
       <td class="num">${x.pct === null ? "–" : `<span class="${x.status === "improved" ? "good" : x.status === "worse" ? "bad" : "muted"}">${x.pct > 0 ? "+" : ""}${fmt(x.pct, 1)} %</span>`}</td>
       <td style="width:34%">${bar(x)}</td></tr>`).join("");
   }).join("");
   const c = state.compare || {};
-  const means = changeChart(m, label, digits, VIEWS.map(id => ({ label: APPROACH[id].name, short: { single: "Single", iterative: "Iterative", multiagent: "Multi-Agent" }[id], v: ((c[id] || {}).deltas || {})[m] ?? null })));
-  return `<div class="pagehead"><h1>Metrics</h1><p>Pick a metric to see what it means and how it changed in every run.</p></div>
+  const means = changeChart(m, label, digits, VIEWS.map(id => ({ label: APPROACH[id].name, short: APPROACH[id].abbr, v: ((c[id] || {}).deltas || {})[m] ?? null })));
+  return `<div class="pagehead"><h1>Metrics</h1>${ask("metrics")}<p>Pick a metric to see what it means and how it changed in every run.</p></div>${scopeLine()}
     <div class="mchips">${chips}</div>
     <div class="mgrid"><div>${metricCard(m)}</div>
       <div><div class="panel"><h2>Average change per approach</h2><p class="lead">Valid runs only; a run that kept no change counts as 0.</p><div class="charts" style="grid-template-columns:1fr">${means}</div></div></div></div>
@@ -1140,7 +1229,7 @@ function renderCompare() {
   const row = (label, fn, tip) => `<tr><td${tip ? ` title="${esc(tip)}"` : ""}>${label}${tip ? `<span class="desc">${esc(tip)}</span>` : ""}</td>${VIEWS.map(id => `<td class="num">${fn(c[id] || {})}</td>`).join("")}</tr>`;
   const rate = a => a.valid ? `${a.success} / ${a.valid} (${Math.round(100 * a.success / a.valid)}%)` : "–";
   const scope = { all: "all runs, including trial runs", real: "study runs only", pilot: "trial runs only" }[state.include];
-  return `<div class="pagehead"><h1>Refactoring Comparison</h1><p>The three approaches side by side, over the finished runs (${scope}; change it at the bottom left). Only valid runs enter the means. ${q("compare", "How to read the comparison")}</p></div>
+  return `<div class="pagehead"><h1>Refactoring Comparison</h1>${ask("compare")}<p>The three approaches side by side, over the finished runs (${scope}; change it with "Show" in the top bar). Only valid runs enter the means. ${q("compare", "How to read the comparison")}</p></div>${scopeLine()}
   <div class="panel"><table>
     <tr><th></th>${VIEWS.map(id => `<th class="num">${APPROACH[id].name}</th>`).join("")}</tr>
     ${row("Finished runs (valid)", a => a.runs ? `${a.runs} (${a.valid})` : "0", "Runs that ended; in brackets those that count.")}
@@ -1156,9 +1245,9 @@ function renderCompare() {
   <p class="note">Trial runs (pilot code, scale trials) test the engine and are not comparable with the study runs; choose "Study runs only" for the study results.</p></div>
   <div class="panel"><h2>Charts</h2><p class="lead">Mean change per approach (valid runs); each chart has its own scale.</p>
     <div class="charts">${METRICS.map(([m, label, digits]) => changeChart(m, label, digits, VIEWS.map(id => ({
-      label: APPROACH[id].name, short: { single: "Single", iterative: "Iterative", multiagent: "Multi-Agent" }[id],
+      label: APPROACH[id].name, short: APPROACH[id].abbr,
       v: ((c[id] || {}).deltas || {})[m] ?? null })))).join("")}
-    ${(() => { const rates = VIEWS.map(id => { const a = c[id] || {}; return { label: APPROACH[id].name, short: { single: "Single", iterative: "Iterative", multiagent: "Multi-Agent" }[id], v: a.valid ? Math.round(100 * a.success / a.valid) : null }; });
+    ${(() => { const rates = VIEWS.map(id => { const a = c[id] || {}; return { label: APPROACH[id].name, short: APPROACH[id].abbr, v: a.valid ? Math.round(100 * a.success / a.valid) : null }; });
       return rateChart(rates); })()}
     </div></div>`;
 }
@@ -1210,7 +1299,7 @@ function renderGuide() {
     ["refactoring", "🔧", "#2f5d8a", "What is refactoring?", `${plain("Refactoring means rewriting code so that it is <b>cleaner and easier to change</b>, while the program <b>does exactly the same thing</b> as before. Nothing new is added and nothing visible changes for the user.")}
       <p class="analogy">Like reorganizing a kitchen: the same dishes come out, but the tools are easier to find and nothing is in the wrong drawer.</p>
       <p>Here the code is a Library Management System (loans, members, fees, reservations …) that an AI wrote. We ask Claude to refactor it and then check two things: <b>is it still correct</b> (the tests) and <b>is it actually better</b> (the five quality metrics).</p>`],
-    ["approaches", "🧭", "#7b4fb3", "The three ways of using Claude", `<div class="tiles">${VIEWS.map((id, i) => `<div class="tile"><b>${["①", "②", "③"][i]} ${APPROACH[id].name}</b><p>${esc(APPROACH[id].what)}</p></div>`).join("")}</div>
+    ["approaches", "🧭", "#7b4fb3", "The three ways of using Claude", `<div class="tiles">${VIEWS.map((id, i) => `<div class="tile"><b>${["①", "②", "③"][i]} ${APPROACH[id].name}</b><p>${APPROACH[id].what}</p></div>`).join("")}</div>
       ${plain("All three get the same code, the same instruction and the same model. Only the way of working differs: one try, several tries with test results, or a small team of AI roles.")}`],
     ["success", "✅", "#2e7d4f", "When is a refactoring successful?", `<div class="checks">
       <div><span>1</span>Every test that worked before <b>still works</b> (the program does the same thing).</div>
@@ -1228,10 +1317,13 @@ function renderGuide() {
       <div class="legend">${Object.entries(TEST_STATUS).map(([k, [l, t]]) => `<div><span class="pill s-${k}">${l}</span>${esc(t)}</div>`).join("")}</div>`],
     ["rounds", "🔁", "#2f5d8a", "Rounds: trying again", `${plain("Iterative and Multi-Agent may try up to three times. Every version is measured; a version that breaks a test or makes the code worse is thrown away, and the best version is kept.")}
       <p>At the end, the kept version is checked again with <b>all</b> tests, including the hidden ones.</p>`],
-    ["runs", "🏷️", "#6b6f75", "Run names and outcomes", `<div class="legend">${Object.values(KIND).map(k => `<div><span class="pill s-skipped">${k.label}</span>${esc(k.tip)}</div>`).join("")}
+    ["runs", "🏷️", "#6b6f75", "Run names and outcomes", `<p>A run is named by its ID (sm02, im01, mm03). ${esc(FIELD.id)}</p>
+      <div class="legend">${SERIES_ORDER.slice(0, 3).map(s => `<div><span class="pill s-skipped">${SERIES[s].label}</span>${esc(SERIES[s].tip)}</div>`).join("")}
       ${Object.values(CODE).map(k => `<div><span class="pill s-skipped">${k.label}</span>${esc(k.tip)}</div>`).join("")}</div>
+      <h3>Role in the analysis</h3><p>${esc(FIELD.role)} Runs that are not used say why.</p>
       <h3>Outcomes</h3><div class="legend">${Object.entries(OUTCOME).map(([k, [l, t]]) => `<div><span class="badge b-${k}">${l}</span>${esc(t)}</div>`).join("")}</div>
-      <p class="muted">${esc(FIELD.id)}</p>`],
+      <h3>Names used before December 2026</h3><p class="muted">Until then the dashboard named runs "Study run N", "Pilot run N" and "Scale trial N" from the digits of the ID. The old name of each run is in the tooltip of its ID. The old kinds were:</p>
+      <div class="legend">${Object.values(KIND).map(k => `<div><span class="pill s-skipped">${k.label}</span>${esc(k.tip)}</div>`).join("")}</div>`],
     ["cost", "⏱️", "#8a5a00", "Time, cost and usage limits", `<dl><dt>Claude time</dt><dd>${esc(FIELD.time)}</dd><dt>Cost (list price)</dt><dd>${esc(FIELD.cost)}</dd>
       <dt>5-hour usage window</dt><dd>${esc(FIELD.window)}</dd><dt>Account</dt><dd>${esc(FIELD.account)}</dd></dl>`],
     ["validity", "🛡️", "#b3261e", "When a run does not count", `${plain("Sometimes the problem is the setup, not Claude: a wrong setting, a crash, or the usage limit. Such a run is marked and repeated, never deleted.")}
@@ -1281,6 +1373,8 @@ document.addEventListener("click", e => {
   if (dr) { setDrawer(dr.dataset.drawer === "1" ? !state.guide : false); return; }
   const ap = e.target.closest("[data-approach]");
   if (ap) { state.approach = ap.dataset.approach; state.key = null; state.detail = null; state.tests = null; state.tm = null; save(); render(); load(true); return; }
+  const se = e.target.closest("[data-series]");
+  if (se) { state.sc = state.sc || {}; state.sc[se.dataset.series] = !state.sc[se.dataset.series]; save(); render(); return; }
   const gvb = e.target.closest("[data-gv]");
   if (gvb) { state.gv = gvb.dataset.gv; save(); render(); return; }
   const ms = e.target.closest("[data-modsort]");
@@ -1318,7 +1412,7 @@ const setBar = () => document.documentElement.style.setProperty("--hh", bar.offs
 try { new ResizeObserver(setBar).observe(bar); } catch (e) {}
 setBar(); addEventListener("resize", setBar);
 // theme: auto (follows the computer), light or dark; remembered in this browser
-const THEMES = ["auto", "light", "dark"], THEME_LABEL = { auto: "◐ Auto", light: "☀ Light", dark: "☾ Dark" };
+const THEMES = ["auto", "light", "dark"], THEME_LABEL = { auto: "◐ Theme: auto", light: "☀ Theme: light", dark: "☾ Theme: dark" };
 function applyTheme() {
   const t = THEMES.includes(state.theme) ? state.theme : "auto";
   if (t === "auto") document.documentElement.removeAttribute("data-theme"); else document.documentElement.setAttribute("data-theme", t);
@@ -1335,7 +1429,8 @@ exp.addEventListener("change", () => { state.noexp = !exp.checked; document.body
 setDrawer(!!state.guide);
 const include = document.getElementById("include");
 include.value = state.include;
-include.addEventListener("change", () => { state.include = include.value; state.key = null; save(); load(true); });
+// the selected run stays selected while it is still shown; otherwise the first run of the list is taken
+include.addEventListener("change", () => { state.include = include.value; save(); load(true); });
 load(true);
 setInterval(() => load(false), 3000);
 </script>

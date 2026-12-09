@@ -869,6 +869,10 @@ class Dashboard:
         roles, selection, held, links = self.context(found)
         summaries = [self.place(mark_stopped(s, lock, folder), roles, links)
                      for key, folder in found.items() if (s := summary(key, folder))]
+        total = len(summaries)
+        series = {s["run_id"]: s["series"] for s in summaries}
+        for p in held:   # a run recorded only in the ADRs belongs where the run it redoes belongs (mm02: main)
+            p["series"] = series.get(p["relations"]["redo_of"] or "", "main")
         if include == "real":
             summaries = [s for s in summaries if not s["group"]]
         elif include == "pilot":
@@ -876,7 +880,7 @@ class Dashboard:
             held = []
         summaries.sort(key=lambda s: s.get("started_at") or "", reverse=True)
         return {"runs": summaries, "compare": compare_approaches(summaries), "lock": lock,
-                "root": str(self.root), "placeholders": held, "selection": selection}
+                "root": str(self.root), "placeholders": held, "selection": selection, "total": total}
 
     def run(self, key: str) -> dict | None:
         found = find_runs(self.root)
