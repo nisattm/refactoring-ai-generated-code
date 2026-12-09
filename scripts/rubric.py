@@ -1,31 +1,53 @@
-"""Design and logic rubric (docs/metrics.md, "Design and logic rubric"): sampling, code units, blind package, kappa.
+"""Design and logic rubric (docs/metrics.md, "Design and logic rubric"): sampling, code units, blind packages, LLM
+judge, kappa.
 
     python scripts/rubric.py sample  [--modules 1-29] [--per-module 3] [--seed 20261204] [--out results/rubric]
     python scripts/rubric.py units   --sample results/rubric/sample.csv --code <folder with lms/> --label <name>
-                                     [--tests dataset/lms/tests] [--out results/rubric/units]
+                                     [--own-module] [--tests dataset/lms/tests] [--out results/rubric/units]
     python scripts/rubric.py package --sample results/rubric/sample.csv --units <label>=<units folder> ...
-                                     --out <rater package> --key <key.csv outside the package> [--seed ...]
+                                     --out <package> --key <key.csv outside the package> [--seed ...]
+    python scripts/rubric.py human   --sample results/rubric/sample.csv [--modules-csv <starting modules.csv>]
+                                     [--simple 2 --medium 4 --complex 4] [--seed ...] [--out results/rubric]
+    python scripts/rubric.py subset  --package <LLM package> --sample results/rubric/human_sample.csv --out <package>
+    python scripts/rubric.py judge   --package <LLM package> --out <judge folder> [--model claude-opus-5-5]
+                                     [--effort high] [--env-file .env] [--dry-run]
     python scripts/rubric.py kappa   <scores of rater 1.csv> <scores of rater 2.csv> [--out kappa.csv]
 
 1. ``sample`` draws ``--per-module`` requirement IDs at random from every module's case table with a fixed, recorded
-   seed. Common requirements (LIB-TECH, LIB-COM, LIB-IF) and requirements with only static cases are not drawn.
+   seed. Common requirements (LIB-TECH, LIB-COM, LIB-IF) and requirements with only static cases are not drawn. A case
+   that names several requirements ("LIB-FEE-01, LIB-COM-13") counts for the first, its own (the case ID's); a case
+   of a characterization table counts for its requirement's own module. ``--exclude`` leaves requirements out of the
+   draw (recorded in sample-excluded.txt), for example those whose tests execute no function of their own module.
 2. ``units`` finds, for one version of the code, the application code that each sampled requirement's tests execute:
    ``run_tests.py --coverage`` on the sampled cases with coverage's dynamic context ``test_function``, then every
    executed line is widened to its whole function or method. Refactoring may split, merge or rename code, so a unit is
    defined by behaviour, not by name (docs/metrics.md). Run it inside the project's Docker image, like the tests.
    The tests also call other modules to prepare their data, so a unit of the documented rule is large (460-1,255
    lines for module 9 on the starting code). ``--own-module`` keeps only the files of the requirement's module
-   (files.csv of the starting measurement); whether to use it is a team decision and must be recorded with the sample.
+   (files.csv of the starting measurement); the team chose it on 8 December 2026 (ADR 006, addendum of that day).
 3. ``package`` mixes the units of all versions (the starting code and the results of the runs), gives every
-   (requirement, version) pair a random code and writes the rater package: the code units under their codes, an empty
-   score sheet and the rubric. The key (code -> version) goes to ``--key``, which must lie outside the package; it is
-   not given to the raters until both have scored (blind scoring).
-4. ``kappa`` compares the score sheets of the two raters: Cohen's kappa per dimension, unweighted and with quadratic
-   weights (the scores 1-5 are ordered).
+   (requirement, version) pair a random code and writes the package: the code units under their codes, an empty
+   score sheet, ``lines.csv`` (lines per unit) and the rubric with the total number of lines. The key (code ->
+   version) goes to ``--key``, which must lie outside the package; it is not given to anyone who scores (blind).
+4. ``human`` draws the human raters' sample from inside the LLM sample, by complexity level (levels of the starting
+   measurement's modules.csv): ``--simple``, ``--medium`` and ``--complex`` modules at random, one of each chosen
+   module's sampled requirements. ``subset`` copies these requirements' folders out of the LLM package under the same
+   codes, so the human package is part of the LLM package, the same key applies and the shared units can be compared
+   directly.
+5. ``judge`` lets the LLM judge score the package: one Claude Code call per requirement (the units of all versions of
+   that requirement under their codes, as a rater sees them), in the Docker image with the account's ``--env-file``
+   (passed to docker, never read), no tools and an empty working folder, so the judge sees nothing but the prompt.
+   The answer must be JSON with a whole score 1-5 per dimension for every code. Writes ``raw/<requirement>.json``
+   (the Claude Code result), ``scores.csv`` (rater = the model), ``prompt-template.md`` and ``judge.json`` (model,
+   effort, Claude Code version, prompt hash, calls). A requirement with a raw result is not asked again, so a stopped
+   judge can be started again; ``--dry-run`` writes the prompts and prints the command without calling Claude Code.
+6. ``kappa`` compares two score sheets: Cohen's kappa per dimension, unweighted and with quadratic weights (the
+   scores 1-5 are ordered). Only units on both sheets count, so the judge's sheet can be compared with a human sheet.
 
-Standard library only; ``units`` also needs pytest and coverage (Docker image). Exit codes: 0 done, 2 usage error or
-missing input, 3 the key would be inside the package. A unit that contains a version label as a whole word only gets a
-warning (labels such as "baseline" can be ordinary words in the code).
+Standard library only; ``units`` also needs pytest and coverage (Docker image), ``judge`` needs docker and the image.
+Exit codes: 0 done, 2 usage error or missing input, 3 the key would be inside the package, 4 the judge left
+requirements without valid scores (usage limit, error or an answer that could not be read; start it again). A unit
+that contains a version label as a whole word only gets a warning (labels such as "baseline" can be ordinary words).
 """
 
 from __future__ import annotations
@@ -33,6 +55,7 @@ from __future__ import annotations
 import argparse
 import ast
 import csv
+import hashlib
 import json
 import os
 import random
@@ -40,11 +63,14 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import cost  # noqa: E402  (summarize: tokens and model of a Claude Code result)
 import run_tests  # noqa: E402  (TABLE_MODULES, COMMON_PREFIXES, CHAR_PREFIX, case_id)
 
 DIMENSIONS = ("responsibility", "duplication", "abstraction", "error_handling", "readability")
@@ -63,6 +89,13 @@ SCORE_COLUMNS = ["rater", "requirement", "code"] + list(DIMENSIONS) + ["note"]
 ROW = re.compile(r"^\|\s*(T-[^|]+?)\s*\|\s*(LIB-[^|]+?)\s*\|.*\|\s*([a-z-]+)\s*\|\s*$")
 COVERAGE_RC = "[run]\ndynamic_context = test_function\n"
 DEFAULT_SEED = 20261204
+NL = "\n"
+BASELINE = REPO / "results" / "baseline" / "final" / "v0-ai-baseline-ct"
+LINES_MARK = re.compile(r"^# lines (\d+)-(\d+)$", re.M)
+JUDGE_MODEL = "claude-opus-5-5"            # decision of 8 December 2026 (ADR 006); the code was written by Sonnet 5.5
+JUDGE_EFFORT = "high"
+JUDGE_FLAGS = ("--safe-mode", "--permission-mode", "dontAsk", "--output-format", "json", "--tools", "")
+LIMIT_PATTERN = re.compile(r"usage limit|rate.?limit|limit reached|quota|too many requests|\b429\b", re.I)
 
 
 # --- 1. sampling ---------------------------------------------------------------------------------------------------
@@ -82,8 +115,12 @@ def parse_modules(text: str) -> set[str] | None:
 
 
 def requirements_by_module(cases_dir: Path) -> dict[str, dict[str, list[str]]]:
-    """module number -> requirement -> its case IDs (feedback and held-out only), from the case tables."""
-    result: dict[str, dict[str, list[str]]] = {}
+    """module number -> requirement -> its case IDs (feedback and held-out only), from the case tables.
+
+    A requirement belongs to the module whose own table lists it. A characterization table (``char_<table>.md``) may
+    name requirements of other modules (char_reports.md: the report requirements of messaging, programs, ...); such a
+    case counts for the requirement's own module, so no requirement is in two modules."""
+    rows: list[tuple[str, bool, str, str]] = []
     for md in sorted(cases_dir.glob("*.md")):
         module = run_tests.TABLE_MODULES.get(md.stem.removeprefix(run_tests.CHAR_PREFIX))
         if module is None or not module.isdigit():
@@ -92,21 +129,26 @@ def requirements_by_module(cases_dir: Path) -> dict[str, dict[str, list[str]]]:
             match = ROW.match(line)
             if not match:
                 continue
-            case, requirement, kind = match.group(1), match.group(2), match.group(3)
+            case, kind = match.group(1), match.group(3)
+            requirement = match.group(2).split(",")[0].strip()      # "LIB-FEE-01, LIB-COM-13": the case's own ID
             if requirement.startswith(run_tests.COMMON_PREFIXES) or kind not in ("feedback", "held-out"):
                 continue
-            result.setdefault(module, {}).setdefault(requirement, []).append(case)
+            rows.append((module, md.stem.startswith(run_tests.CHAR_PREFIX), requirement, case))
+    owner = {requirement: module for module, char, requirement, _ in rows if not char}
+    result: dict[str, dict[str, list[str]]] = {}
+    for module, _, requirement, case in rows:
+        result.setdefault(owner.get(requirement, module), {}).setdefault(requirement, []).append(case)
     return result
 
 
 def draw(by_module: dict[str, dict[str, list[str]]], modules: set[str] | None, per_module: int,
-         seed: int) -> list[dict]:
+         seed: int, exclude: set[str] = frozenset()) -> list[dict]:
     rows = []
     for module in sorted(by_module, key=int):
         if modules is not None and module not in modules:
             continue
         rng = random.Random(f"{seed}-{module}")         # one stream per module: adding a module changes no other
-        requirements = sorted(by_module[module])
+        requirements = sorted(set(by_module[module]) - set(exclude))
         for requirement in sorted(rng.sample(requirements, min(per_module, len(requirements)))):
             rows.append({"module": module, "requirement": requirement,
                          "cases": " ".join(sorted(set(by_module[module][requirement]))), "seed": seed})
@@ -115,15 +157,24 @@ def draw(by_module: dict[str, dict[str, list[str]]], modules: set[str] | None, p
 
 def cmd_sample(args) -> int:
     by_module = requirements_by_module(Path(args.cases))
-    rows = draw(by_module, parse_modules(args.modules), args.per_module, args.seed)
+    exclude = {r.strip() for r in args.exclude.split(",") if r.strip()}
+    unknown = exclude - {r for reqs in by_module.values() for r in reqs}
+    if unknown:
+        print(f"error: --exclude names unknown requirements: {', '.join(sorted(unknown))}", file=sys.stderr)
+        return 2
+    rows = draw(by_module, parse_modules(args.modules), args.per_module, args.seed, exclude)
     if not rows:
         print("error: no requirement found", file=sys.stderr)
         return 2
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     write_rows(out / "sample.csv", ["module", "requirement", "cases", "seed"], rows)
-    print(f"{len(rows)} requirements from {len({r['module'] for r in rows})} modules (seed {args.seed}) "
-          f"-> {out / 'sample.csv'}")
+    print(f"{len(rows)} requirements from {len({r['module'] for r in rows})} modules (seed {args.seed}"
+          + (f", left out: {', '.join(sorted(exclude))}" if exclude else "") + f") -> {out / 'sample.csv'}")
+    if exclude:
+        (out / "sample-excluded.txt").write_text(
+            "Left out of the draw (their tests execute no function of their own module, so the unit would be "
+            "empty):" + NL + "".join(r + NL for r in sorted(exclude)), encoding="utf-8", newline=NL)
     return 0
 
 
@@ -283,20 +334,39 @@ def cmd_units(args) -> int:
 
 # --- 3. blind package ----------------------------------------------------------------------------------------------
 
-def rubric_text() -> str:
-    lines = ["# Design and logic rubric: scoring instructions", "",
-             "Score every code unit from 1 (poor) to 5 (good) on each of the five dimensions "
+def unit_lines(text: str) -> int:
+    """Lines of code in a unit file: the sum of its ``# lines a-b`` blocks (the same count as units.csv)."""
+    return sum(int(b) - int(a) + 1 for a, b in LINES_MARK.findall(text))
+
+
+def rubric_text(units: int | None = None, lines: int | None = None) -> str:
+    lines_out = ["# Design and logic rubric: scoring instructions", ""]
+    if units is not None:
+        lines_out += [f"This package has {units} units with {lines:,} lines of code in total (`lines.csv`).", ""]
+    return "\n".join(lines_out) + _rubric_body()
+
+
+def _rubric_body() -> str:
+    lines = ["Score every code unit from 1 (poor) to 5 (good) on each of the five dimensions "
              "(docs/metrics.md, \"Design and logic rubric\"). A unit is the application code that the tests of "
              "one requirement execute; the files and line numbers are shown above each function.", "",
              "You do not know which version produced a unit, and the codes are random. Do not try to find out "
              "(for example from the repository's tags), and do not discuss scores with the other rater before "
-             "both sheets are handed in.", "",
+             "both sheets are handed in. Read the code yourself and ask no AI tool while you score.", "",
              "| Column | Dimension | 1 (poor) | 5 (good) |", "| --- | --- | --- | --- |"]
     lines += [f"| `{k}` | {v[0]} | {v[1]} | {v[2]} |" for k, v in DIMENSION_TEXT.items()]
     lines += ["", "Fill in `scores.csv`: your name in `rater`, one whole number 1-5 per dimension, and an optional "
               "short `note`. Leave no score empty. Units of the same requirement are in one folder, so you can "
               "compare them."]
     return "\n".join(lines) + "\n"
+
+
+def write_package_texts(out: Path, rows: list[dict]) -> int:
+    """lines.csv and README.md of a package; rows have requirement, code and lines. Returns the total."""
+    total = sum(r["lines"] for r in rows)
+    write_rows(out / "lines.csv", ["requirement", "code", "lines"], rows)
+    (out / "README.md").write_text(rubric_text(len(rows), total), encoding="utf-8", newline="\n")
+    return total
 
 
 def cmd_package(args) -> int:
@@ -315,7 +385,7 @@ def cmd_package(args) -> int:
     rng = random.Random(args.seed)
     used_codes: set[str] = set()
     warnings: list[str] = []
-    key_rows, score_rows = [], []
+    key_rows, score_rows, line_rows = [], [], []
     (out / "units").mkdir(parents=True, exist_ok=True)
     for row in sample:
         requirement = row["requirement"]
@@ -340,17 +410,286 @@ def cmd_package(args) -> int:
             (folder / f"{code}.py.txt").write_text(text, encoding="utf-8", newline="\n")
             key_rows.append({"code": code, "requirement": requirement, "module": row["module"], "version": label})
             score_rows.append({"rater": "", "requirement": requirement, "code": code})
+            line_rows.append({"requirement": requirement, "code": code, "lines": unit_lines(text)})
     write_rows(out / "scores.csv", SCORE_COLUMNS, score_rows)
-    (out / "README.md").write_text(rubric_text(), encoding="utf-8", newline="\n")
+    total = write_package_texts(out, line_rows)
     key.parent.mkdir(parents=True, exist_ok=True)
     write_rows(key, ["code", "requirement", "module", "version"], key_rows)
     for warning in warnings:
         print(f"warning: {warning}", file=sys.stderr)
-    print(f"{len(key_rows)} units ({len(sample)} requirements x {len(versions)} versions) -> {out}; key -> {key}")
+    print(f"{len(key_rows)} units ({len(sample)} requirements x {len(versions)} versions), {total:,} lines -> {out}; "
+          f"key -> {key}")
     return 0
 
 
-# --- 4. agreement --------------------------------------------------------------------------------------------------
+# --- 4. human sample and its package ------------------------------------------------------------------------------
+
+def module_levels(modules_csv: Path) -> dict[str, str]:
+    """module number -> complexity level, from the analyzer's modules.csv of the starting measurement."""
+    return {r["module_no"]: r["level"] for r in read_rows(modules_csv) if str(r.get("module_no", "")).isdigit()}
+
+
+def draw_human(sample: list[dict], levels: dict[str, str], counts: dict[str, int], seed: int) -> list[dict]:
+    """``counts[level]`` modules of each level at random, then one of each chosen module's requirements in ``sample``.
+    Raises ValueError if a level has fewer sampled modules than asked."""
+    by_module: dict[str, list[dict]] = {}
+    for row in sample:
+        by_module.setdefault(row["module"], []).append(row)
+    chosen: list[dict] = []
+    for level, count in counts.items():
+        modules = sorted((m for m in by_module if levels.get(m) == level), key=int)
+        if count > len(modules):
+            raise ValueError(f"{count} {level} module(s) asked, the sample has {len(modules)}")
+        for module in sorted(random.Random(f"{seed}-human-{level}").sample(modules, count), key=int):
+            rows = sorted(by_module[module], key=lambda r: r["requirement"])
+            row = random.Random(f"{seed}-human-{module}").choice(rows)
+            chosen.append({**row, "level": level, "seed": seed})
+    return sorted(chosen, key=lambda r: int(r["module"]))
+
+
+def cmd_human(args) -> int:
+    try:
+        sample = read_rows(Path(args.sample))
+        rows = draw_human(sample, module_levels(Path(args.modules_csv)),
+                          {"simple": args.simple, "medium": args.medium, "complex": args.complex}, args.seed)
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    write_rows(out / "human_sample.csv", ["module", "level", "requirement", "cases", "seed"], rows)
+    print(f"{len(rows)} requirements for the human raters (seed {args.seed}): "
+          + ", ".join(f"{r['module']} {r['requirement']}" for r in rows) + f" -> {out / 'human_sample.csv'}")
+    return 0
+
+
+def cmd_subset(args) -> int:
+    package, out = Path(args.package).resolve(), Path(args.out).resolve()
+    if out == package or package in out.parents or out in package.parents:
+        print("error: --out must be a folder of its own, not inside or around --package", file=sys.stderr)
+        return 2
+    try:
+        wanted = [r["requirement"] for r in read_rows(Path(args.sample))]
+        scores = read_rows(package / "scores.csv")
+        lines = {(r["requirement"], r["code"]): int(r["lines"]) for r in read_rows(package / "lines.csv")}
+    except (OSError, KeyError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    missing = [r for r in wanted if not (package / "units" / r).is_dir()]
+    if missing:
+        print(f"error: not in the package: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    score_rows, line_rows = [], []
+    for requirement in wanted:
+        target = out / "units" / requirement
+        target.mkdir(parents=True, exist_ok=True)
+        for unit in sorted((package / "units" / requirement).glob("*.py.txt")):
+            (target / unit.name).write_text(unit.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
+        for row in scores:
+            if row["requirement"] == requirement:
+                score_rows.append({"rater": "", "requirement": requirement, "code": row["code"]})
+                line_rows.append({"requirement": requirement, "code": row["code"],
+                                  "lines": lines[(requirement, row["code"])]})
+    write_rows(out / "scores.csv", SCORE_COLUMNS, score_rows)
+    total = write_package_texts(out, line_rows)
+    print(f"{len(score_rows)} units of {len(wanted)} requirements, {total:,} lines per rater -> {out} "
+          "(same codes and key as the LLM package)")
+    return 0
+
+
+# --- 5. LLM judge --------------------------------------------------------------------------------------------------
+
+JUDGE_PROMPT = """You are scoring the design of Python code. Below are {count} code units, each shown under its code \
+name. All units implement the same requirement of the same application ({requirement}). A unit is the application \
+code that the tests of this requirement execute; the file names and line numbers are shown above each function. You \
+do not know where a unit comes from, and you must not guess it.
+
+Score every unit from 1 (poor) to 5 (good) on each of the five dimensions below. Judge each unit on its own merits; \
+you may compare the units with each other.
+
+{dimensions}
+
+Answer with JSON only, no other text, in exactly this form:
+
+{{"units": [{{"code": "<code name>", "responsibility": <1-5>, "duplication": <1-5>, "abstraction": <1-5>, \
+"error_handling": <1-5>, "readability": <1-5>, "note": "<one short sentence>"}}, ...]}}
+
+Give exactly one entry for each of these codes: {codes}. Every score is a whole number from 1 to 5.
+
+{units}
+"""
+
+
+def judge_dimensions() -> str:
+    return "\n".join(f"- {k} ({v[0]}): 1 = {v[1]}; 5 = {v[2]}." for k, v in DIMENSION_TEXT.items())
+
+
+def judge_prompt(requirement: str, units: list[tuple[str, str]]) -> str:
+    body = "\n".join(f"===== UNIT {code} =====\n{text.rstrip()}\n===== END OF UNIT {code} =====\n"
+                     for code, text in units)
+    return JUDGE_PROMPT.format(count=len(units), requirement=requirement, dimensions=judge_dimensions(),
+                               codes=", ".join(code for code, _ in units), units=body)
+
+
+def judge_template() -> str:
+    """The prompt with its placeholders; its hash is recorded in judge.json."""
+    return JUDGE_PROMPT.replace("{dimensions}", judge_dimensions())
+
+
+def parse_judge(text: str, codes: list[str]) -> dict[str, dict]:
+    """The scores of a judge answer (JSON, possibly inside a ``` fence); raises ValueError if anything is missing."""
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("no JSON object in the answer")
+    data = json.loads(text[start:end + 1])
+    result: dict[str, dict] = {}
+    for entry in data.get("units") or []:
+        code = str(entry.get("code", "")).strip()
+        if code not in codes or code in result:
+            raise ValueError(f"unknown or repeated code {code!r}")
+        values = {}
+        for d in DIMENSIONS:
+            value = entry.get(d)
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 5:
+                raise ValueError(f"{code} / {d}: {value!r} is not a whole number 1-5")
+            values[d] = value
+        values["note"] = " ".join(str(entry.get("note") or "").split())
+        result[code] = values
+    missing = [c for c in codes if c not in result]
+    if missing:
+        raise ValueError(f"no scores for {', '.join(missing)}")
+    return result
+
+
+def judge_command(args, workdir: Path, session: Path) -> list[str]:
+    claude = ["claude", "-p", "--model", args.model, "--effort", args.effort, *JUDGE_FLAGS]
+    if args.claude_command:
+        return [*args.claude_command.split(), *claude[1:]]
+    return ["docker", "run", "--rm", "-i", "--env-file", str(Path(args.env_file).resolve()),
+            "-e", "CLAUDE_CONFIG_DIR=/session", "-e", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1",
+            "-v", f"{workdir}:/work", "-v", f"{session}:/session", "-w", "/work", args.image, *claude]
+
+
+def claude_version(args) -> str:
+    """``claude --version`` in the same image (or of --claude-command); recorded in judge.json."""
+    cmd = ([*args.claude_command.split(), "--version"] if args.claude_command
+           else ["docker", "run", "--rm", args.image, "claude", "--version"])
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return proc.stdout.strip()
+
+
+def judge_call(args, prompt: str) -> tuple[dict | None, str]:
+    """One Claude Code call with the prompt on stdin, in an empty working folder; returns (result JSON, stderr)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        workdir, session = Path(tmp) / "work", Path(tmp) / "session"
+        workdir.mkdir()
+        session.mkdir()
+        cwd = workdir if args.claude_command else None
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=str(session)) if args.claude_command else None
+        try:
+            proc = subprocess.run(judge_command(args, workdir, session), input=prompt, capture_output=True,
+                                  text=True, encoding="utf-8", timeout=args.timeout, cwd=cwd, env=env, check=False)
+        except subprocess.TimeoutExpired:
+            return None, f"timeout after {args.timeout} s"
+    try:
+        return json.loads(proc.stdout), proc.stderr
+    except json.JSONDecodeError:
+        return None, (proc.stderr or proc.stdout)[-2000:]
+
+
+def cmd_judge(args) -> int:
+    package, out = Path(args.package).resolve(), Path(args.out).resolve()
+    if out == package or package in out.parents:
+        print("error: --out must lie outside the package", file=sys.stderr)
+        return 2
+    if not args.claude_command and not args.dry_run and not Path(args.env_file).is_file():
+        print(f"error: --env-file {args.env_file} not found (it is passed to docker, never read)", file=sys.stderr)
+        return 2
+    try:
+        rows = read_rows(package / "scores.csv")
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    codes_by_requirement: dict[str, list[str]] = {}
+    for row in rows:
+        codes_by_requirement.setdefault(row["requirement"], []).append(row["code"])
+    only = set(args.requirements.split(",")) if args.requirements else None
+    raw = out / "raw"
+    raw.mkdir(parents=True, exist_ok=True)
+    (out / "prompt-template.md").write_text(judge_template(), encoding="utf-8", newline="\n")
+    record_path = out / "judge.json"
+    record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {"calls": {}}
+    record.update({"model": args.model, "effort": args.effort, "flags": list(JUDGE_FLAGS), "package": str(package),
+                   "prompt_template_sha256": hashlib.sha256(judge_template().encode("utf-8")).hexdigest(),
+                   "image": None if args.claude_command else args.image})
+    if not args.dry_run:
+        record["claude_code_version"] = claude_version(args)
+    scores: dict[str, dict[str, dict]] = {}
+    failed: list[str] = []
+    for requirement, codes in codes_by_requirement.items():
+        if only is not None and requirement not in only:
+            continue
+        units = [(c, (package / "units" / requirement / f"{c}.py.txt").read_text(encoding="utf-8")) for c in codes]
+        prompt = judge_prompt(requirement, units)
+        if args.dry_run:
+            (raw / f"{requirement}.prompt.txt").write_text(prompt, encoding="utf-8", newline="\n")
+            continue
+        raw_file = raw / f"{requirement}.json"
+        if raw_file.is_file():
+            result = json.loads(raw_file.read_text(encoding="utf-8"))
+        else:
+            started = time.monotonic()
+            result, stderr = judge_call(args, prompt)
+            entry = {"prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+                     "seconds": round(time.monotonic() - started, 1),
+                     "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            if result is None:
+                entry["error"] = ("usage limit: " if LIMIT_PATTERN.search(stderr or "") else "") + stderr.strip()[-500:]
+                record["calls"][requirement] = entry
+                failed.append(requirement)
+                print(f"{requirement}: no result ({entry['error'][:120]})", file=sys.stderr)
+                if LIMIT_PATTERN.search(stderr or ""):
+                    break
+                continue
+            summary = cost.summarize(result, expected_model=args.model)
+            entry.update({"models": sorted(result.get("modelUsage") or {}), "problems": summary.get("note", ""),
+                          "output_tokens": summary.get("output_tokens"), "usd_list_price": summary.get("usd")})
+            record["calls"][requirement] = entry
+            if result.get("is_error") or result.get("subtype") != "success":
+                failed.append(requirement)
+                print(f"{requirement}: the call returned an error; not saved, start the judge again", file=sys.stderr)
+                if LIMIT_PATTERN.search(str(result.get("result") or "")):
+                    break
+                continue
+            raw_file.write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n", encoding="utf-8",
+                                newline="\n")
+        try:
+            scores[requirement] = parse_judge(str(result.get("result") or ""), codes)
+        except (ValueError, json.JSONDecodeError) as exc:
+            failed.append(requirement)
+            record["calls"].setdefault(requirement, {})["unreadable"] = str(exc)
+            raw_file.replace(raw / f"{requirement}.unreadable.json")      # asked again on the next start
+            print(f"{requirement}: answer not usable ({exc}); asked again on the next start", file=sys.stderr)
+    if args.dry_run:
+        print(f"dry run: prompts in {raw}; command: "
+              + " ".join(judge_command(args, Path("<empty folder>"), Path("<empty folder>"))))
+        return 0
+    score_rows = [{"rater": args.model, "requirement": r, "code": c, **scores[r][c]}
+                  for r in codes_by_requirement if r in scores for c in codes_by_requirement[r]]
+    write_rows(out / "scores.csv", SCORE_COLUMNS, score_rows)
+    record["scored_requirements"] = sorted(scores)
+    record["failed_requirements"] = sorted(set(failed))
+    record_path.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    todo = [r for r in codes_by_requirement if (only is None or r in only) and r not in scores]
+    print(f"{len(score_rows)} units of {len(scores)} requirements scored by {args.model} -> {out / 'scores.csv'}"
+          + (f"; {len(todo)} requirement(s) left, start the judge again" if todo else ""))
+    return 4 if todo else 0
+
+
+# --- 6. agreement --------------------------------------------------------------------------------------------------
 
 def cohen_kappa(a: list[int], b: list[int], categories: list[int], weighted: bool) -> float | None:
     """Cohen's kappa of two raters; with ``weighted`` quadratic weights over the ordered categories."""
@@ -430,6 +769,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--cases", default=str(REPO / "dataset" / "lms" / "tests" / "cases"))
     p.add_argument("--modules", default="", help="e.g. 1-29 or 1-14 (default: every module with a case table)")
     p.add_argument("--per-module", type=int, default=3)
+    p.add_argument("--exclude", default="", help="requirements not to draw, comma-separated (recorded in "
+                   "sample-excluded.txt), e.g. those whose own-module unit is empty")
     p.add_argument("--seed", type=int, default=DEFAULT_SEED)
     p.add_argument("--out", default=str(REPO / "results" / "rubric"))
     p = sub.add_parser("units", help="extract the code units of one version")
@@ -449,12 +790,37 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", required=True)
     p.add_argument("--key", required=True, help="key file; must be outside --out")
     p.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    p = sub.add_parser("human", help="draw the human raters' requirements by level, from inside the LLM sample")
+    p.add_argument("--sample", required=True, help="sample.csv of the LLM layer")
+    p.add_argument("--modules-csv", default=str(BASELINE / "modules.csv"), help="level of every module")
+    p.add_argument("--simple", type=int, default=2)
+    p.add_argument("--medium", type=int, default=4)
+    p.add_argument("--complex", type=int, default=4)
+    p.add_argument("--seed", type=int, default=DEFAULT_SEED)
+    p.add_argument("--out", default=str(REPO / "results" / "rubric"))
+    p = sub.add_parser("subset", help="copy the human raters' requirements out of the LLM package")
+    p.add_argument("--package", required=True, help="the LLM package (output of package)")
+    p.add_argument("--sample", required=True, help="human_sample.csv")
+    p.add_argument("--out", required=True)
+    p = sub.add_parser("judge", help="let the LLM judge score a package")
+    p.add_argument("--package", required=True)
+    p.add_argument("--out", required=True, help="folder for raw results, scores.csv and judge.json")
+    p.add_argument("--model", default=JUDGE_MODEL)
+    p.add_argument("--effort", default=JUDGE_EFFORT)
+    p.add_argument("--image", default="refactoring-env")
+    p.add_argument("--env-file", default=str(REPO / ".env"), help="token file of the account, passed to docker "
+                   "(never read)")
+    p.add_argument("--claude-command", default="", help="run this command instead of claude in docker (tests)")
+    p.add_argument("--timeout", type=int, default=1800, help="seconds per call")
+    p.add_argument("--requirements", default="", help="only these requirements, comma-separated")
+    p.add_argument("--dry-run", action="store_true", help="write the prompts, call nothing")
     p = sub.add_parser("kappa", help="agreement of two raters")
     p.add_argument("rater1")
     p.add_argument("rater2")
     p.add_argument("--out", default="")
     args = parser.parse_args(argv)
-    return {"sample": cmd_sample, "units": cmd_units, "package": cmd_package, "kappa": cmd_kappa}[args.command](args)
+    return {"sample": cmd_sample, "units": cmd_units, "package": cmd_package, "human": cmd_human,
+            "subset": cmd_subset, "judge": cmd_judge, "kappa": cmd_kappa}[args.command](args)
 
 
 if __name__ == "__main__":
