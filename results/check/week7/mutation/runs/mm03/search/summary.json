@@ -1,0 +1,16 @@
+{
+  "module": "search",
+  "code": ".work/runs/mm03/dataset/lms/generated",
+  "seconds": 2820,
+  "killed": 256,
+  "survived": 42,
+  "total": 298,
+  "no_tests": 0,
+  "skipped": 0,
+  "suspicious": 0,
+  "timeout": 0,
+  "check_was_interrupted_by_user": 0,
+  "segfault": 0,
+  "score": 0.8591,
+  "score_timeout_killed": 0.8591
+}
