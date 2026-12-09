@@ -215,6 +215,17 @@ body.noexp .lead, body.noexp .desc, body.noexp .meta em { display: none; }
 .chart svg { display: block; width: 100%; height: auto; margin-top: 4px; }
 .chart text { font: 10.5px "Segoe UI", system-ui, sans-serif; fill: var(--muted); }
 .chart text.v { fill: var(--ink); font-weight: 600; }
+/* one-axis charts of a run: legend in words and shapes, text at least 11-12 px */
+.clegend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12.5px; color: var(--muted); margin: 6px 0 4px; }
+.clegend b { font-size: 13px; }
+.clegend i.band, .band { fill: color-mix(in srgb, var(--muted) 16%, transparent); }
+.clegend i.band { display: inline-block; width: 18px; height: 10px; border-radius: 2px; vertical-align: -1px; margin-right: 4px; background: color-mix(in srgb, var(--muted) 22%, transparent); }
+svg.strip { display: block; width: 100%; max-width: 880px; height: auto; margin-top: 4px; }
+svg.strip text, .chart svg text.mut, .chart svg text.bad { font: 12.5px "Segoe UI", system-ui, sans-serif; }
+svg.strip text.ml { fill: var(--ink); font-weight: 600; } svg.strip text.v { fill: var(--ink); font-weight: 600; }
+svg.strip text.mut, .chart svg text.mut { fill: var(--muted); font-size: 11.5px; }
+.chart svg text.bad { fill: var(--bad); font-size: 14px; }
+.charts.wide { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 .viewtoggle { display: inline-flex; gap: 4px; margin-left: auto; }
 .viewtoggle button { font: inherit; font-size: 12px; border: 1px solid var(--line); background: var(--panel); color: var(--muted); padding: 2px 10px; border-radius: 12px; cursor: pointer; }
 .viewtoggle button.on { background: var(--accent-bg); border-color: var(--accent); color: var(--accent); }
@@ -433,7 +444,7 @@ const FIELD = {
   time: "Time Claude spent working (all calls), without the time our engine spent measuring.",
   cost: "What the tokens would cost at Anthropic's API list prices. We pay a flat Claude Pro subscription, so this is a size measure, not a bill.",
   window: "Share of the account's 5-hour usage limit at the start and after the last call. A run may only start below 10 %.",
-  account: "Anonymous label of the Claude Pro account that ran it (exp-1, exp-2 …).",
+  account: "Label of the Claude account that ran it: an anonymous label (exp-1, exp-2 …) or a named account (nisa-max).",
   model: "Claude model and reasoning effort; the same in every run.",
   subagents: "How often the orchestrator called each subagent.",
   testruns: "How often the orchestrator ran the feedback test command, and the budget.",
@@ -454,10 +465,17 @@ if (!["overview", "tests", "rounds"].includes(state.rtab)) state.rtab = "overvie
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const md = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>");
-const fmt = (v, d = 2) => (v === null || v === undefined || v === "") ? "–" : Number(v).toFixed(d);
+// Numbers: "–" when there is no value (never 0), no "-0.00", one minus sign (U+2212) everywhere
+const fmt = (v, d = 2) => {
+  if (v === null || v === undefined || v === "" || Number.isNaN(Number(v))) return "–";
+  const s = Number(v).toFixed(d);
+  return /^-0(\.0+)?$/.test(s) ? s.slice(1) : s.replace(/^-/, "−");
+};
+const isZero = s => /^0(\.0+)?$/.test(s);
+const sgn = (v, d = 2) => { const s = fmt(v, d); return Number(v) > 0 && !isZero(s) ? "+" + s : s; };
 const time = iso => iso ? new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-const date = iso => iso ? new Date(iso).toLocaleString([], { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
-const mins = s => s ? (s < 60 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`) : "–";
+const date = iso => iso ? new Date(iso).toLocaleString([], { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", timeZoneName: "short" }) : "";
+const mins = s => s ? dur(s) : "–";
 const q = (anchor, tip) => `<a class="q" data-guide="${anchor}" title="${esc(tip || "Explain")}">?</a>`;
 function save() { try { localStorage.setItem("dash2", JSON.stringify({ view: state.view, approach: state.approach, key: state.key, include: state.include, tf: state.tf, ts: state.ts, mv: state.mv, guide: state.guide, noexp: state.noexp, theme: state.theme, rtab: state.rtab, metric: state.metric, gv: state.gv, sc: state.sc })); } catch (e) {} }
 
@@ -516,10 +534,14 @@ function badge(run) {
 }
 function delta(metric, d, digits, status) {
   if (d === null || d === undefined) return `<span class="muted">–</span>`;
-  const better = HIGHER.has(metric) ? d > 0 : d < 0, same = Math.abs(d) < 1e-9;
+  const better = HIGHER.has(metric) ? d > 0 : d < 0, same = isZero(fmt(Math.abs(d), digits));
   const cls = status ? ({ improved: "good", worse: "bad" }[status] || "muted") : (same ? "muted" : (better ? "good" : "bad"));
-  return `<span class="${cls}">${d > 0 ? "+" : ""}${Number(d).toFixed(digits)}</span>`;
+  return `<span class="${cls}">${sgn(d, digits)}</span>`;
 }
+// Percent improvement against the start, positive = better for every metric (MI's sign flipped): scripts/stats.py
+const improvement = (m, start, after) => typeof start === "number" && typeof after === "number" && start !== 0
+  ? (HIGHER.has(m) ? 1 : -1) * (after - start) / Math.abs(start) * 100 : null;
+const pctText = p => p === null ? "no data" : isZero(fmt(Math.abs(p), 1)) ? "0.0 %" : `${fmt(Math.abs(p), 1)} % ${p > 0 ? "better" : "worse"}`;
 function verdictWord(status) {
   return { improved: `<span class="good">better</span>`, worse: `<span class="bad">worse</span>`, same: `<span class="muted">same</span>` }[status] || "–";
 }
@@ -628,7 +650,7 @@ function renderItem(run, depth = 0) {
     </div>`;
   }
   const pct = run.improvement_pct || {};
-  const tip = METRICS.map(([m, label, digits]) => `${label}: ${run.deltas && run.deltas[m] !== null && run.deltas[m] !== undefined ? (run.deltas[m] > 0 ? "+" : "") + Number(run.deltas[m]).toFixed(digits) : "–"}${pct[m] !== null && pct[m] !== undefined ? ` (${Math.abs(pct[m]).toFixed(1)} % ${pct[m] >= 0 ? "better" : "worse"})` : ""}`).join("\n");
+  const tip = METRICS.map(([m, label, digits]) => `${label}: ${run.deltas && run.deltas[m] !== null && run.deltas[m] !== undefined ? sgn(run.deltas[m], digits) : "–"}${pct[m] !== null && pct[m] !== undefined ? ` (${pctText(pct[m])})` : ""}`).join("\n");
   const d = m => run.deltas && run.deltas[m] !== null && run.deltas[m] !== undefined ? delta(m, run.deltas[m], m === "smell_count" ? 0 : 2, (run.metric_status || {})[m]) : null;
   const ends = run.finished_at ? ` → ${esc(new Date(run.finished_at).toDateString() === new Date(run.started_at).toDateString() ? time(run.finished_at) : date(run.finished_at))} (${dur(run.duration_s)})` : "";
   const quality = [d("mean_cc") && "mean CC " + d("mean_cc"), d("smell_count") && "smells " + d("smell_count")].filter(Boolean).join(" · ");
@@ -701,7 +723,7 @@ function renderDetail() {
                 ["rounds", d.approach === "single" ? "Calls & timeline" : "Rounds, calls & timeline"]];
   html += `<div class="rtabs">${tabs.map(([id, l]) => `<button data-rtab="${id}" class="${state.rtab === id ? "on" : ""}">${l}</button>`).join("")}</div>`;
   html += renderLive(d);
-  if (state.rtab === "overview") html += renderProblems(d) + renderChanges(d) + renderMetrics(d);
+  if (state.rtab === "overview") html += renderProblems(d) + renderChanges(d) + renderMetrics(d) + progressCharts(d);
   else if (state.rtab === "tests") html += renderTests(d);
   else html += renderRounds(d) + renderCalls(d) + renderTimeline(d);
   return html;
@@ -762,7 +784,7 @@ function renderChanges(d) {
     const word = v.status === "improved" ? "better" : v.status === "worse" ? "worse" : "about the same";
     return `<div class="mline ${tone}"><span class="arrow">${tone === "good" ? "✓" : tone === "bad" ? "✗" : "="}</span>
       <span><b>${label}</b> got <b>${word}</b>: ${fmt(before, digits)} → ${fmt(v.after, digits)}<span class="desc" style="display:inline"> · ${esc(g.question)}</span></span>
-      <small>${pct > 0 ? "+" : ""}${pct} %</small></div>`;
+      <small>${sgn(pct, 0)} %</small></div>`;
   }).join("");
   const smellRows = Object.entries(ch.smells || {}).filter(([, v]) => v.before || v.after)
     .sort((a, b) => Math.abs(b[1].after - b[1].before) - Math.abs(a[1].after - a[1].before))
@@ -790,9 +812,11 @@ function renderMetrics(d) {
   const after = vals => Object.fromEntries(Object.entries(vals || {}).map(([m, v]) => [m, v && typeof v === "object" ? v.after : v]));
   const cols = [["Start", d.start_metrics]];
   let ref = null;
+  const modules = d.mode === "modules", counted = d.status === "finished" && d.valid !== false;
   if (f.best) {
     if (f.round1 && f.round1.round !== f.best.round) cols.push(["Round 1", after(f.round1.metrics), f.round1.metrics]);
-    cols.push([d.approach === "single" ? "After" : `Best${d.best_round ? " (round " + d.best_round + ")" : ""}`, after(f.best.metrics), f.best.metrics]);
+    // module mode keeps the code of the last accepted module check: the final code (ADR 006, M-d)
+    cols.push([modules ? "Final (kept code)" : d.approach === "single" ? "After" : `Best${d.best_round ? " (round " + d.best_round + ")" : ""}`, after(f.best.metrics), f.best.metrics]);
     if (f.last && f.last.round !== f.best.round) cols.push([`Last (round ${f.last.round})`, after(f.last.metrics), f.last.metrics]);
     ref = f.best.metrics;
   } else if (f.last || f.round1) {
@@ -800,8 +824,10 @@ function renderMetrics(d) {
     cols.push([`Round ${x.round} (not kept)`, after(x.metrics), x.metrics]);
     ref = x.metrics;
   } else if ((d.rounds_detail || []).length) {
-    const last = d.rounds_detail[d.rounds_detail.length - 1];
-    cols.push([`Round ${last.round}${d.status === "running" ? " (so far)" : ""}`, after(last.metrics), last.metrics]);
+    // no final check: the last accepted check is where the code stands (D18); a run that does not count says so (B11)
+    const kept = d.rounds_detail.filter(r => r.accepted === true), last = kept[kept.length - 1] || d.rounds_detail[d.rounds_detail.length - 1];
+    const where = last.module !== null && last.module !== undefined ? `module check ${last.round}: module ${last.module}, attempt ${last.attempt}` : `round ${last.round}`;
+    cols.push([`Last measured (${where}${d.status === "running" ? ", so far" : counted ? "" : ", run not counted"})`, after(last.metrics), last.metrics]);
     ref = last.metrics;
   }
   if (cols.length === 1 && d.status === "finished") return "";
@@ -814,17 +840,14 @@ function renderMetrics(d) {
   const best = f.best;
   const succ = best ? (best.run_successful ? `<span class="good">meets the success rule</span>` :
     `<span class="bad">does not meet the success rule</span>${(best.reasons || []).length ? ": " + esc(best.reasons.join("; ")) : ""}`) : "";
-  const statusCols = cols.map(([l, , st]) => st);
-  const shortOf = l => l.replace(/^Best.*/, "Best").replace(/^Last.*/, "Last").replace(/ \(.*\)$/, "").replace("Round ", "R");
-  const charts = METRICS.map(([m, label, digits]) => metricChart(m, label, digits,
-    cols.map(([l, vals], i) => ({ label: l, short: shortOf(l), v: vals && typeof vals[m] === "number" ? vals[m] : null,
-                                  status: i > 0 && statusCols[i] ? (statusCols[i][m] || {}).status : null })))).join("");
+  const shortOf = l => l.replace(/^Best.*/, "Best").replace(/^Last measured.*/, "Last").replace(/^Last.*/, "Last").replace(/^Final.*/, "Final").replace(/ \(.*\)$/, "").replace("Round ", "R");
+  const strip = dotStrip(d.start_metrics || {}, cols.slice(1).map(([l, vals, st]) => ({ label: l, short: shortOf(l), vals, st })));
   const mode = state.mv || "both";
   const toggle = `<span class="viewtoggle">${["both", "table", "chart"].map(v => `<button data-mv="${v}" class="${mode === v ? "on" : ""}">${{ both: "Table + chart", table: "Table", chart: "Chart" }[v]}</button>`).join("")}</span>`;
   return `<div class="panel"><h2>Code quality ${q("metrics", "What each metric measures")}${toggle}</h2>
     <p class="lead">The five metrics that decide success, before and after refactoring. Green is better, red is worse.</p>
     ${mode !== "chart" ? `<table><tr><th>Metric</th>${cols.map(([l]) => `<th class="num">${l}</th>`).join("")}<th class="num">Change</th><th class="num">Decision</th></tr>${rows}</table>` : ""}
-    ${mode !== "table" ? `<div class="charts">${charts}</div>` : ""}
+    ${mode !== "table" ? strip : ""}
     ${succ ? `<p class="note">${d.approach === "single" ? "The result" : "The best result"} ${succ}. ${q("success", "The success rule")}</p>` : ""}
     <p class="note">Successful = no test that passed at the start fails now, no metric is worse, at least one is better, and the API is unchanged.</p></div>`;
 }
@@ -853,8 +876,8 @@ function metricChart(metric, label, digits, bars) {
       color = st === "improved" ? "var(--good)" : st === "worse" ? "var(--bad)" : (b.v === base ? "var(--muted)" : ((higher ? b.v > base : b.v < base) ? "var(--good)" : "var(--bad)"));
       if (st === "same") color = "var(--muted)";
     } else if (i === 0) color = "var(--accent)";
-    return `<rect x="${x}" y="${yy}" width="${bw}" height="${H - bottom - yy}" rx="2" fill="${color}" opacity="${i === 0 ? 0.55 : 0.85}"><title>${esc(b.label)}: ${Number(b.v).toFixed(digits)}</title></rect>
-      <text class="v" x="${x + bw / 2}" y="${yy - 4}" text-anchor="middle">${Number(b.v).toFixed(digits)}</text>
+    return `<rect x="${x}" y="${yy}" width="${bw}" height="${H - bottom - yy}" rx="2" fill="${color}" opacity="${i === 0 ? 0.55 : 0.85}"><title>${esc(b.label)}: ${fmt(b.v, digits)}</title></rect>
+      <text class="v" x="${x + bw / 2}" y="${yy - 4}" text-anchor="middle">${fmt(b.v, digits)}</text>
       <text x="${x + bw / 2}" y="${H - 8}" text-anchor="middle">${esc(b.short || b.label)}</text>`;
   }).join("");
   return `<div class="chart"><div class="ct">${esc(label)}</div><div class="cs">${higher ? "higher is better" : "lower is better"} · axis zoomed</div>
@@ -872,12 +895,111 @@ function changeChart(metric, label, digits, values) {
     if (typeof b.v !== "number") return `<text x="${x + bw / 2}" y="${mid - 4}" text-anchor="middle">no data</text><text x="${x + bw / 2}" y="${H - 4}" text-anchor="middle">${esc(b.short)}</text>`;
     const h = Math.abs(b.v) / m * span, good = higher ? b.v > 0 : b.v < 0;
     const yy = b.v >= 0 ? mid - h : mid;
-    return `<rect x="${x}" y="${yy}" width="${bw}" height="${Math.max(h, 1)}" rx="2" fill="${b.v === 0 ? "var(--muted)" : good ? "var(--good)" : "var(--bad)"}" opacity=".85"><title>${esc(b.label)}: ${b.v > 0 ? "+" : ""}${Number(b.v).toFixed(digits)}</title></rect>
-      <text class="v" x="${x + bw / 2}" y="${b.v >= 0 ? yy - 4 : yy + h + 11}" text-anchor="middle">${b.v > 0 ? "+" : ""}${Number(b.v).toFixed(digits)}</text>
+    return `<rect x="${x}" y="${yy}" width="${bw}" height="${Math.max(h, 1)}" rx="2" fill="${b.v === 0 ? "var(--muted)" : good ? "var(--good)" : "var(--bad)"}" opacity=".85"><title>${esc(b.label)}: ${sgn(b.v, digits)}</title></rect>
+      <text class="v" x="${x + bw / 2}" y="${b.v >= 0 ? yy - 4 : yy + h + 11}" text-anchor="middle">${sgn(b.v, digits)}</text>
       <text x="${x + bw / 2}" y="${H - 4}" text-anchor="middle">${esc(b.short)}</text>`;
   }).join("");
   return `<div class="chart"><div class="ct">${esc(label)}</div><div class="cs">mean change · ${higher ? "higher" : "lower"} is better</div>
     <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)}"><line x1="0" x2="${W}" y1="${mid}" y2="${mid}" stroke="var(--line)"/>${bars}</svg></div>`;
+}
+
+// ---- charts of one run: one unit for all five metrics -----------------------------------------------------------
+// % improvement against the start, positive = better (scripts/stats.py); the shaded band is compare.py's "same".
+const THRESHOLD_VALUE = { mean_cc: 0.01, mean_cognitive: 0.01, mi_weighted: 0.1, duplication_pct: 0.05, smell_count: 1 };
+const bandPct = (m, start) => typeof start === "number" && start ? THRESHOLD_VALUE[m] / Math.abs(start) * 100 : 0;
+function niceStep(span, n = 4) {
+  const raw = span / n, p = Math.pow(10, Math.floor(Math.log10(raw || 1)));
+  return [1, 2, 2.5, 5, 10].map(f => f * p).find(s => s >= raw) || 10 * p;
+}
+const MARK = { improved: "▲", worse: "▼", same: "●" };
+function marker(x, y, status, r = 6) {
+  const color = status === "improved" ? "var(--good)" : status === "worse" ? "var(--bad)" : "var(--muted)";
+  if (status === "improved") return `<path d="M${x} ${y - r}L${x + r} ${y + r * 0.8}L${x - r} ${y + r * 0.8}Z" fill="${color}"/>`;
+  if (status === "worse") return `<path d="M${x} ${y + r}L${x + r} ${y - r * 0.8}L${x - r} ${y - r * 0.8}Z" fill="${color}"/>`;
+  return `<circle cx="${x}" cy="${y}" r="${r * 0.75}" fill="${color}"/>`;
+}
+const LEGEND = `<div class="clegend"><span><b class="good">▲</b> better</span><span><b class="bad">▼</b> worse</span>
+  <span><b class="muted">●</b> about the same</span><span><i class="band"></i> counts as the same (smaller than the threshold of compare.py)</span></div>`;
+
+// Start → result of every metric on one shared axis: no bar is zoomed or cut, the value is printed.
+function dotStrip(start, cols) {
+  const rows = METRICS.map(([m, label, digits, desc, tool]) => ({ m, label, digits, desc, tool, s: start[m],
+    pts: cols.map(c => ({ ...c, after: (c.vals || {})[m], status: ((c.st || {})[m] || {}).status,
+                          p: improvement(m, start[m], (c.vals || {})[m]) })).filter(p => p.p !== null) }));
+  if (!rows.some(r => r.pts.length)) return "";
+  // the axis spans the values, the "same" bands and zero, so zero is always on it
+  const vals = rows.flatMap(r => [...r.pts.map(p => p.p), bandPct(r.m, r.s), -bandPct(r.m, r.s)]);
+  const step = niceStep(Math.max(Math.max(...vals, 0) - Math.min(...vals, 0), 1), 4);
+  const lo = Math.floor((Math.min(...vals, 0) - step * 0.25) / step) * step, hi = Math.ceil((Math.max(...vals, 0) + step * 0.25) / step) * step;
+  const W = 760, L = 200, R = 560, rowH = 40, top = 8, H = top + rows.length * rowH + 40;
+  const x = p => L + (p - lo) / (hi - lo) * (R - L);
+  const ticks = []; for (let t = lo; t <= hi + 1e-9; t += step) ticks.push(t);
+  const body = rows.map((r, i) => {
+    const y = top + i * rowH + rowH / 2, band = Math.min(bandPct(r.m, r.s), hi - lo);
+    const spread = r.pts.length > 1 ? 9 : 0;
+    const dots = r.pts.map((p, k) => {
+      const yy = y + (k - (r.pts.length - 1) / 2) * spread;
+      const abs = r.m === "duplication_pct" ? `${sgn(p.after - r.s, r.digits)} points` : sgn(p.after - r.s, r.digits);
+      return `<g>${marker(x(p.p), yy, p.status || (Math.abs(p.p) <= bandPct(r.m, r.s) ? "same" : p.p > 0 ? "improved" : "worse"))}
+        <title>${esc(r.label)}, ${esc(p.label)}: ${fmt(r.s, r.digits)} → ${fmt(p.after, r.digits)} (${abs}), ${pctText(p.p)}</title></g>`;
+    }).join("");
+    const text = r.pts.map(p => `${r.pts.length > 1 ? esc(p.short) + " " : ""}${sgn(p.p, 1)} %`).join(" · ");
+    return `<g><title>${esc(r.desc + " Tool: " + r.tool + ".")}</title><text x="0" y="${y + 4}" class="ml">${esc(r.label)}</text></g>
+      <rect x="${x(-band)}" y="${y - rowH / 2 + 6}" width="${x(band) - x(-band)}" height="${rowH - 12}" class="band"><title>A change smaller than ${THRESHOLD[r.m]} counts as the same.</title></rect>
+      <line x1="${L}" x2="${R}" y1="${y}" y2="${y}" stroke="var(--line)" stroke-dasharray="2 3"/>${dots}
+      <text x="${R + 14}" y="${y + 4}" class="v">${text}</text>
+      <text x="${R + 14}" y="${y + 17}" class="mut">${fmt(r.s, r.digits)} → ${r.pts.map(p => fmt(p.after, r.digits)).join(" / ")}</text>`;
+  }).join("");
+  const axisY = top + rows.length * rowH + 4;
+  const axis = ticks.map(t => `<line x1="${x(t)}" x2="${x(t)}" y1="${top}" y2="${axisY}" stroke="${Math.abs(t) < 1e-9 ? "var(--muted)" : "var(--line)"}"/>
+    <text x="${x(t)}" y="${axisY + 14}" text-anchor="middle" class="mut">${Math.abs(t) < 1e-9 ? "0" : sgn(t, step < 1 ? 1 : 0) + " %"}</text>`).join("");
+  return `${LEGEND}<svg class="strip" viewBox="0 0 ${W} ${H}" role="img" aria-label="Change of the five metrics against the start, in percent">
+    ${axis}${body}<text x="${L}" y="${axisY + 30}" class="mut">← worse</text><text x="${R}" y="${axisY + 30}" text-anchor="end" class="mut">better →</text>
+    <text x="${(L + R) / 2}" y="${axisY + 30}" text-anchor="middle" class="mut">% improvement against the start (one axis for all five)</text></svg>`;
+}
+
+// Module mode: the whole project measured at every module check, against the start (a running total). Filled dots
+// are kept checks joined by a line, hollow dots failed attempts, × modules skipped after three attempts; dashed lines
+// mark usage-limit cuts; the last dot is the final check; a stopped run shades the modules it never reached.
+function progressCharts(d) {
+  const checks = (d.rounds_detail || []).filter(r => r.module !== null && r.module !== undefined);
+  if (d.mode !== "modules" || !checks.length) return "";
+  const mods = Object.fromEntries((d.modules || []).map(m => [m.no, m])), N = d.modules_total || (d.modules || []).length;
+  const reached = (d.progress || {}).reached ?? N;
+  const cuts = ((d.history || {}).limit_cuts || []).map(c => (mods[c.module] || {}).position).filter(Boolean);
+  const skipped = (d.modules || []).filter(m => m.result === "skipped").map(m => m.position);
+  const fin = ((d.final || {}).best || (d.final || {}).last || {}).metrics || {};
+  const charts = METRICS.map(([m, label, digits]) => {
+    const s = (d.start_metrics || {})[m];
+    const pts = checks.map(r => ({ r, pos: (mods[r.module] || {}).position, after: ((r.metrics || {})[m] || {}).after }))
+      .map(p => ({ ...p, p: improvement(m, s, p.after) })).filter(p => p.p !== null && p.pos);
+    const fp = improvement(m, s, (fin[m] || {}).after);
+    const vals = [0, bandPct(m, s), -bandPct(m, s), ...pts.map(p => p.p), ...(fp === null ? [] : [fp])];
+    let lo = Math.min(...vals), hi = Math.max(...vals); const padv = (hi - lo) * 0.12 || 1; lo -= padv; hi += padv;
+    const W = 330, H = 170, L = 42, R = 318, T = 10, B = 140;
+    const x = pos => L + (pos - 0.5) / (N + 1) * (R - L), y = v => T + (hi - v) / (hi - lo) * (B - T);
+    const step = niceStep(hi - lo, 3), ticks = []; for (let t = Math.ceil(lo / step) * step; t <= hi; t += step) ticks.push(t);
+    const kept = pts.filter(p => p.r.accepted === true);
+    const line = kept.length ? `<polyline fill="none" stroke="var(--accent)" stroke-width="1.5" points="${[[0.5, 0], ...kept.map(p => [p.pos, p.p]), ...(fp === null ? [] : [[N + 1, fp]])].map(([a, b]) => `${x(a)},${y(b)}`).join(" ")}"/>` : "";
+    const dots = pts.map(p => { const name = `Module ${p.r.module} · ${p.r.module_name || ""} (${p.pos} of ${N}), attempt ${p.r.attempt}`;
+      return `<circle cx="${x(p.pos)}" cy="${y(p.p)}" r="3.2" fill="${p.r.accepted ? "var(--accent)" : "var(--panel)"}" stroke="var(--accent)"><title>${esc(name)}: ${p.r.accepted ? "kept" : "not kept"} · ${esc(label)} ${fmt(p.after, digits)} (${pctText(p.p)} against the start)</title></circle>`; }).join("");
+    const xs = skipped.map(pos => `<text x="${x(pos)}" y="${B - 3}" text-anchor="middle" class="bad">×<title>${esc(`Module ${(Object.values(mods).find(o => o.position === pos) || {}).no}: skipped after 3 attempts`)}</title></text>`).join("");
+    const cutl = cuts.map(pos => `<line x1="${x(pos) - 4}" x2="${x(pos) - 4}" y1="${T}" y2="${B}" stroke="var(--warn)" stroke-dasharray="3 3"><title>Usage-limit cut: the module started again from its clean state</title></line>`).join("");
+    const shade = reached < N ? `<rect x="${x(reached + 0.5)}" y="${T}" width="${x(N + 0.5) - x(reached + 0.5)}" height="${B - T}" fill="var(--soft)"><title>Modules not reached: the run stopped</title></rect>` : "";
+    const band = `<rect x="${L}" y="${y(bandPct(m, s))}" width="${R - L}" height="${Math.max(y(-bandPct(m, s)) - y(bandPct(m, s)), 1)}" class="band"><title>A change smaller than ${THRESHOLD[m]} counts as the same.</title></rect>`;
+    const yt = ticks.map(t => `<line x1="${L}" x2="${R}" y1="${y(t)}" y2="${y(t)}" stroke="${Math.abs(t) < 1e-9 ? "var(--muted)" : "var(--line)"}" stroke-width="${Math.abs(t) < 1e-9 ? 1 : 0.6}"/><text x="${L - 4}" y="${y(t) + 4}" text-anchor="end" class="mut">${Math.abs(t) < 1e-9 ? "0" : sgn(t, step < 1 ? 1 : 0) + " %"}</text>`).join("");
+    const labelled = [1, ...Array.from({ length: Math.floor(N / 7) }, (_, i) => (i + 1) * 7).filter(p => p < N - 3), N];
+    const xt = labelled.map(pos => `<text x="${x(pos)}" y="${B + 14}" text-anchor="middle" class="mut">${(Object.values(mods).find(o => o.position === pos) || {}).no ?? ""}</text>`).join("");
+    const final = fp === null ? "" : `<circle cx="${x(N + 1)}" cy="${y(fp)}" r="4.5" fill="var(--ink)"><title>Final check (whole project): ${esc(label)} ${fmt((fin[m] || {}).after, digits)}, ${pctText(fp)}</title></circle><text x="${x(N + 1)}" y="${B + 14}" text-anchor="middle" class="mut">final</text>`;
+    return `<div class="chart"><div class="ct">${esc(label)}</div>
+      <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(label)} over the modules">${shade}${band}${yt}${cutl}${line}${dots}${xs}${final}${xt}
+      <text x="${(L + R) / 2}" y="${H - 2}" text-anchor="middle" class="mut">module, in processing order</text></svg></div>`;
+  }).join("");
+  return `<div class="panel"><h2>Progress over the modules ${q("rounds", "Module checks")}</h2>
+    <p class="lead">Each point is the whole project measured at a module check, against the start (a running total, % improvement; up is better). The step from one kept point to the next is that module's own effect. The numbers under the axis are module numbers.</p>
+    <div class="clegend"><span><b style="color:var(--accent)">●</b> kept check</span><span><b style="color:var(--accent)">○</b> failed attempt</span>
+      <span><b class="bad">×</b> module skipped</span><span><b style="color:var(--warn)">┆</b> usage-limit cut</span><span><b>●</b> final check</span><span><i class="band"></i> counts as the same</span>${reached < N ? `<span><i class="band" style="background:var(--soft)"></i> not reached</span>` : ""}</div>
+    <div class="charts wide">${charts}</div></div>`;
 }
 
 // Success rate per approach, 0–100 %.
@@ -1029,17 +1151,20 @@ function renderRounds(d) {
   if (!(d.rounds_detail || []).length || d.approach === "single") return "";
   const rows = d.rounds_detail.map(r => {
     const verdict = r.accepted === true ? `<span class="good">kept</span>` : r.accepted === false ? `<span class="bad">${d.approach === "multiagent" ? "not kept" : "undone"}</span>` : "–";
-    const changes = METRICS.map(([m, , digits]) => { const v = r.metrics[m]; return v ? delta(m, v.delta, digits, v.status) : "–"; }).join(" · ");
+    // one column per metric: the change of the whole project against the start at this check (a running total)
+    const changes = METRICS.map(([m, , digits]) => { const v = r.metrics[m]; return `<td class="num">${v ? delta(m, v.delta, digits, v.status) : "–"}</td>`; }).join("");
     const why = r.accepted === false ? esc((r.accept_reasons || []).join("; ")) : "";
-    return `<tr><td>${r.round}</td><td>${r.source ? esc(r.source) : "call " + r.call}</td><td>${verdict}${why ? `<div class="note">${why}</div>` : ""}</td>
-      <td class="num">${r.regressions.length ? `<span class="bad">${r.regressions.length}</span>` : 0}</td><td class="num">${changes}</td><td class="num">${mins(r.wall_s)}</td></tr>
-      ${r.feedback ? `<tr><td></td><td colspan="5"><details><summary>Test feedback Claude received after this round</summary><pre>${esc(r.feedback)}</pre></details></td></tr>` : ""}`;
+    const name = r.module !== null && r.module !== undefined
+      ? `${r.round}<span class="desc" style="display:block" title="${esc(r.tag || "")}">${esc(r.label)}</span>` : `<span title="${esc(r.tag || "")}">${r.round}</span>`;
+    return `<tr><td>${name}</td><td>${r.source ? esc(r.source) : "call " + r.call}</td><td>${verdict}${why ? `<div class="note">${why}</div>` : ""}</td>
+      <td class="num">${r.regressions.length ? `<span class="bad">${r.regressions.length}</span>` : 0}</td>${changes}<td class="num">${mins(r.wall_s)}</td></tr>
+      ${r.feedback ? `<tr><td></td><td colspan="${5 + METRICS.length}"><details><summary>Test feedback Claude received after this round</summary><pre>${esc(r.feedback)}</pre></details></td></tr>` : ""}`;
   }).join("");
   const lead = d.approach === "multiagent"
     ? "Code saved and measured each time the orchestrator ran the tests; the best round is kept."
     : "One round per Claude call that changed code; a round that makes things worse is undone.";
-  return `<div class="panel"><h2>Rounds ${q("rounds", "Rounds and the keep rule")}</h2><p class="lead">${lead}</p><table>
-    <tr><th>Round</th><th>${d.approach === "multiagent" ? "From" : "Call"}</th><th>Decision</th><th class="num">Tests broken</th><th class="num">Complexity · Cognitive · MI · Duplication · Smells (vs start)</th><th class="num">Measured in</th></tr>
+  return `<div class="panel"><h2>Rounds ${q("rounds", "Rounds and the keep rule")}</h2><p class="lead">${lead} The metric columns are the change of the whole project against the start at that point (a running total).</p><table>
+    <tr><th>Round</th><th>${d.approach === "multiagent" ? "From" : "Call"}</th><th>Decision</th><th class="num">Tests broken</th>${METRICS.map(([m, label, , desc]) => `<th class="num" title="${esc(desc)}">${esc(label)}</th>`).join("")}<th class="num">Measuring time</th></tr>
     ${rows}</table></div>`;
 }
 
@@ -1080,13 +1205,13 @@ function renderGrowth(a) {
   const row = (label, p, f, digits = 0, note = "") => {
     const ratio = typeof p === "number" && p ? f / p : null;
     return `<tr><td>${label}${note ? `<span class="mdesc">${note}</span>` : ""}</td><td class="num">${typeof p === "number" ? (digits ? fmt(p, digits) : p.toLocaleString()) : "–"}</td>
-      <td class="num">${typeof f === "number" ? (digits ? fmt(f, digits) : f.toLocaleString()) : "–"}</td><td class="num">${ratio === null ? "–" : (digits ? (f - p > 0 ? "+" : "") + fmt(f - p, digits) : "×" + fmt(ratio, 1))}</td></tr>`;
+      <td class="num">${typeof f === "number" ? (digits ? fmt(f, digits) : f.toLocaleString()) : "–"}</td><td class="num">${ratio === null ? "–" : (digits ? sgn(f - p, digits) : "×" + fmt(ratio, 1))}</td></tr>`;
   };
   const metricRows = METRICS.map(([m, label, digits]) => {
     const p = P.primary[m], f = F.primary[m];
     const worse = typeof p === "number" && typeof f === "number" && (HIGHER.has(m) ? f < p : f > p);
     return `<tr><td>${label}<span class="mdesc">${METRIC_GUIDE[m].question}</span></td><td class="num">${fmt(p, digits)}</td><td class="num">${fmt(f, digits)}</td>
-      <td class="num"><span class="${worse ? "bad" : "good"}">${f - p > 0 ? "+" : ""}${fmt(f - p, digits)}</span></td></tr>`;
+      <td class="num"><span class="${worse ? "bad" : "good"}">${sgn(f - p, digits)}</span></td></tr>`;
   }).join("");
   const x = (F.sloc / P.sloc).toFixed(1);
   const mode = state.gv || "table";
@@ -1208,7 +1333,7 @@ function renderMetricsPage() {
     return `<tr class="grp"><td colspan="5">${APPROACH[id].name}</td></tr>` + list.map(x => `<tr>
       <td><span title="${esc(idTip(x.r))}">${esc(runName(x.r))}</span><span class="desc">${esc(seriesOf(x.r).one)} · ${esc(codeOf(x.r).label)}</span></td>
       <td class="num">${fmt(x.start, digits)}</td><td class="num">${x.after === null ? "–" : fmt(x.after, digits)}</td>
-      <td class="num">${x.pct === null ? "–" : `<span class="${x.status === "improved" ? "good" : x.status === "worse" ? "bad" : "muted"}">${x.pct > 0 ? "+" : ""}${fmt(x.pct, 1)} %</span>`}</td>
+      <td class="num">${x.pct === null ? "–" : `<span class="${x.status === "improved" ? "good" : x.status === "worse" ? "bad" : "muted"}">${sgn(x.pct, 1)} %</span>`}</td>
       <td style="width:34%">${bar(x)}</td></tr>`).join("");
   }).join("");
   const c = state.compare || {};
