@@ -228,6 +228,9 @@ svg.strip text.mut, .chart svg text.mut { fill: var(--muted); font-size: 11.5px;
 .charts.wide { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 th .desc { display: block; font-weight: 400; }
 .timeline.tall { max-height: 640px; }
+.md { font-size: 13.5px; max-width: 900px; } .md p { margin: 4px 0; } .md h3, .md h4, .md h5 { margin: 12px 0 4px; text-transform: none; letter-spacing: 0; color: var(--ink); font-size: 14px; }
+pre.file { max-height: 640px; }
+table.files td { padding: 3px 8px; }
 .tn.warn { background: var(--warn-bg); color: var(--warn); } .tn:not(.bad):not(.warn) { background: var(--soft); color: var(--muted); }
 .timeline .tgroup { display: block; padding: 6px 0 2px; border-bottom: 1px solid var(--line); }
 .timeline .tgroup > b { display: block; font-size: 12.5px; margin-bottom: 2px; }
@@ -474,7 +477,7 @@ try { const saved = JSON.parse(localStorage.getItem("dash2") || "{}"); Object.as
 if (VIEWS.includes(state.view)) { state.approach = state.view; state.view = "runs"; }
 if (!["metrics", "analyzer", "runs", "compare"].includes(state.view)) state.view = "runs";
 if (!VIEWS.includes(state.approach)) state.approach = "single";
-if (!["overview", "tests", "modules", "rounds", "calls", "timeline"].includes(state.rtab)) state.rtab = "overview";
+if (!["overview", "tests", "modules", "rounds", "calls", "timeline", "notes"].includes(state.rtab)) state.rtab = "overview";
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const md = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>");
@@ -795,7 +798,8 @@ function renderDetail() {
     .filter(([n]) => n).map(([n, w, cls, tip]) => `<span class="tn ${cls}" title="${tip}">${n} ${w}</span>`).join(" ");
   const tabs = [["overview", "Overview"], ["tests", `Tests${nTests ? " " + badges : ""}`],
                 ...(modular ? [["modules", `Modules <span class="n">${d.modules.length}</span>`]] : hasRounds ? [["rounds", "Rounds"]] : []),
-                ["calls", `Claude calls <span class="n">${nCalls}</span>`], ["timeline", `Timeline <span class="n">${nEvents}</span>`]];
+                ["calls", `Claude calls <span class="n">${nCalls}</span>`], ["timeline", `Timeline <span class="n">${nEvents}</span>`],
+                ["notes", `Notes & files${d.has_notes ? ' <span class="n" title="This run has hand-written notes">✎</span>' : ""}`]];
   html += `<div class="rtabs">${tabs.map(([id, l]) => `<button data-rtab="${id}" class="${tab === id ? "on" : ""}">${l}</button>`).join("")}</div>`;
   html += renderLive(d);   // above every tab, so what Claude is doing now is never hidden by the chosen tab
   if (tab === "overview") html += renderResult(d) + renderProblems(d) + renderChanges(d) + renderMetrics(d) + progressCharts(d);
@@ -803,6 +807,7 @@ function renderDetail() {
   else if (tab === "modules") html += renderModules(d);
   else if (tab === "rounds") html += renderRounds(d);
   else if (tab === "calls") html += renderCalls(d);
+  else if (tab === "notes") html += renderNotes(d);
   else html += renderTimeline(d);
   return html;
 }
@@ -1334,7 +1339,77 @@ function renderRounds(d, flat = false) {
 const RESULT = { passed: ["passed", "good"], no_change: ["no change", "muted"], skipped: ["skipped after 3 attempts", "bad"],
                  unfinished: ["unfinished", "bad"], not_reached: ["not reached", "muted"] };
 const SKIP = { analyzer_none: "the Analyzer found nothing to improve, so there was no call", analyzer_missing: "the Analyzer wrote no usable findings for it, so there was no call" };
-const filePath = p => `<span class="id" title="File of this run on disk">${esc(p)}</span>`;
+// a file of the run: a click opens it in the viewer of the "Notes & files" tab
+const filePath = p => `<a href="#" class="id" data-file="${esc(p)}" title="Open this file of the run">${esc(p)}</a>`;
+const docLink = (p, label) => `<a href="#" data-doc="${esc(p)}" title="${esc(p)}">${esc(label || p)}</a>`;
+// A small, safe markdown renderer for the notes and reports (text is escaped first)
+function mdBlock(text) {
+  const inline = s => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
+  const out = []; let list = null, table = [];
+  const flush = () => { if (list) { out.push(`<ul>${list.join("")}</ul>`); list = null; }
+    if (table.length) { out.push(`<pre>${esc(table.join("\n"))}</pre>`); table = []; } };
+  String(text).split("\n").forEach(line => {
+    if (/^\s*\|/.test(line)) { if (list) { out.push(`<ul>${list.join("")}</ul>`); list = null; } table.push(line); return; }
+    if (table.length) flush();
+    const h = /^(#{1,4})\s+(.*)/.exec(line), li = /^\s*[-*]\s+(.*)/.exec(line) || /^\s*\d+\.\s+(.*)/.exec(line);
+    if (h) { flush(); out.push(`<h${Math.min(h[1].length + 2, 5)}>${inline(h[2])}</h${Math.min(h[1].length + 2, 5)}>`); }
+    else if (li) { (list = list || []).push(`<li>${inline(li[1])}</li>`); }
+    else if (!line.trim()) flush();
+    else { if (list) flush(); out.push(`<p>${inline(line)}</p>`); }
+  });
+  flush();
+  return `<div class="md">${out.join("")}</div>`;
+}
+
+// ---- Notes & files tab: what people wrote about the run, its history, the reports that name it, every file -------
+async function openFile(kind, path) {
+  state.fileView = { kind, path, data: null };
+  state.rtab = "notes"; render();
+  const url = kind === "doc" ? `/api/doc?path=${encodeURIComponent(path)}` : `/api/file?key=${encodeURIComponent(state.key)}&path=${encodeURIComponent(path)}`;
+  const r = await fetch(url);
+  state.fileView.data = r.ok ? await r.json() : { error: "This file cannot be opened here." };
+  render();
+  const v = document.getElementById("viewer"); if (v) v.scrollIntoView({ block: "start" });
+}
+function renderNotes(d) {
+  const n = state.notes && state.notes.key === d.key ? state.notes.data : null;
+  if (!n) {
+    if (!state.notesLoading) { state.notesLoading = true;
+      fetch(`/api/notes?key=${encodeURIComponent(d.key)}`).then(r => r.ok ? r.json() : null)
+        .then(j => { state.notes = { key: d.key, data: j || { notes: [], reports: [], files: [] } }; state.notesLoading = false; render(); }); }
+    return `<div class="panel"><p class="muted">Loading…</p></div>`;
+  }
+  const v = state.fileView, h = d.history || {};
+  const viewer = v ? `<div class="panel" id="viewer"><h2>${esc(v.path)} <span class="viewtoggle"><button data-closefile="1">Close ✕</button></span></h2>
+    ${!v.data ? `<p class="muted">Loading…</p>` : v.data.error ? `<p class="bad">${esc(v.data.error)}</p>` : `
+      <p class="note">${Number(v.data.size).toLocaleString()} bytes${v.data.truncated ? ` · the first ${(200000).toLocaleString()} bytes are shown` : ""} ·
+        <a target="_blank" href="${v.kind === "doc" ? `/api/doc?path=${encodeURIComponent(v.path)}&raw=1` : `/api/file?key=${encodeURIComponent(state.key)}&path=${encodeURIComponent(v.path)}&raw=1`}">open the full file</a></p>
+      ${/\.md$/i.test(v.path) ? mdBlock(v.data.text) : `<pre class="file">${esc(v.data.text)}</pre>`}`}</div>` : "";
+  const notes = (n.notes || []).map(x => `<details open><summary><b>${esc(x.path)}</b></summary>${mdBlock(x.text)}</details>`).join("")
+    + (h.note ? `<details open><summary><b>run.json: note</b></summary><p>${esc(h.note)}</p></details>` : "")
+    + ((h.notes || []).length ? `<details open><summary><b>run.json: notes</b></summary><ul>${h.notes.map(x => `<li>${esc(typeof x === "string" ? x : JSON.stringify(x))}</li>`).join("")}</ul></details>` : "");
+  const list = (title, items, show) => (items || []).length ? `<h3>${title}</h3><ul>${items.map(x => `<li>${show(x)}</li>`).join("")}</ul>` : "";
+  const js = x => esc(typeof x === "string" ? x : JSON.stringify(x));
+  const history = [
+    list("Decisions", h.decisions, x => js(x)),
+    list("Usage-limit cuts", h.limit_cuts, x => `module ${esc(x.module ?? "–")} · ${esc(x.kind || "")} · cut ${esc(date(x.cut_at))}, window again ${esc(date(x.resets_at))}${(x.discarded_calls || []).length ? ` · discarded calls ${x.discarded_calls.join(", ")}` : ""}`),
+    list("Resumes", h.resumes, js), list("Resumed after a crash", h.resumed_after_crash, js),
+    list("Start restored", h.start_restored, js), list("Network retries", h.network_retries, js),
+    (d.csv_rows || []).length ? `<h3>Rows of this run in runs.csv (${d.csv_rows.length})</h3>${d.csv_rows.map((row, i) => `<details><summary>row ${i + 1}: ${esc(row.outcome || "")}${row.note ? " · " + esc(row.note.slice(0, 120)) : ""}</summary><table>${Object.entries(row).map(([k, val]) => `<tr><td class="id">${esc(k)}</td><td>${esc(val)}</td></tr>`).join("")}</table></details>`).join("")}` : ""].join("");
+  const reports = (n.reports || []).map(r => `<li>${docLink(r.path, r.title)} <span class="muted">· ${esc(r.path)} · names the run ${r.mentions} time(s)</span>
+    ${(r.rows || []).length ? `<table>${Object.keys(r.rows[0]).map(k => `<tr><td class="id">${esc(k)}</td>${r.rows.map(row => `<td>${esc(row[k])}</td>`).join("")}</tr>`).join("")}</table>` : ""}</li>`).join("");
+  const q2 = (state.fq || "").toLowerCase();
+  const files = (n.files || []).filter(f => !q2 || f.path.toLowerCase().includes(q2));
+  const shownFiles = state.fall ? files : files.slice(0, 300);
+  return `${viewer}
+    <div class="panel"><h2>Notes</h2><p class="lead">Written by hand by the team; the engine records never are.</p>${notes || `<p class="muted">No hand-written note for this run.</p>`}</div>
+    <div class="panel"><h2>History</h2><p class="lead">What happened to the run besides Claude's work, as recorded.</p>${history || `<p class="muted">Nothing besides the calls.</p>`}</div>
+    <div class="panel"><h2>Week 7 reports that name this run</h2><p class="lead">Committed analysis files that mention ${esc(d.run_id)}; a click opens them here.</p>${reports ? `<ul>${reports}</ul>` : `<p class="muted">None.</p>`}</div>
+    <div class="panel"><h2>Files of this run <span class="n">${(n.files || []).length}</span></h2><p class="lead">Every file in the run folder on this computer (raw logs are not committed, so other computers have fewer). A click opens a file.</p>
+      <div class="toolbar"><input id="fq" type="search" placeholder="Filter by path, e.g. modules/m14 or retry.txt" value="${esc(state.fq || "")}"></div>
+      <table class="files">${shownFiles.map(f => `<tr><td>${filePath(f.path)}</td><td class="num">${f.size.toLocaleString()} B</td></tr>`).join("")}</table>
+      ${files.length > shownFiles.length ? `<p class="note">${shownFiles.length} of ${files.length} shown. <a href="#" data-fall="1">Show all</a></p>` : ""}</div>`;
+}
 function renderModules(d) {
   const mods = d.modules || [], N = mods.length;
   const metric = METRICS.some(x => x[0] === state.mm) ? state.mm : "mean_cc";
@@ -1855,12 +1930,18 @@ document.addEventListener("click", e => {
   const v = e.target.closest("[data-view]");
   if (v) { e.preventDefault(); state.view = v.dataset.view; state.key = null; state.detail = null; state.tests = null; state.tm = null; save(); render(); load(true); return; }
   const item = e.target.closest("[data-key]");
-  if (item) { state.key = item.dataset.key; state.detail = null; state.tests = null; state.tm = null; state.tq = ""; state.open.clear(); state.mopen = new Set(); state.copen = new Set(); state.tmod = ""; save(); render(); load(true); return; }
+  if (item) { state.key = item.dataset.key; state.detail = null; state.tests = null; state.tm = null; state.tq = ""; state.open.clear(); state.mopen = new Set(); state.copen = new Set(); state.tmod = ""; state.fileView = null; state.fq = ""; state.fall = false; save(); render(); load(true); return; }
   const c = e.target.closest("[data-case]");
   if (c) { e.preventDefault(); showCase(c.dataset.case); return; }
   const mo = e.target.closest("[data-mopen]");
   if (mo && !e.target.closest("a, summary, select")) { const no = Number(mo.dataset.mopen); state.mopen = state.mopen || new Set();
     state.mopen.has(no) ? state.mopen.delete(no) : state.mopen.add(no); render(); return; }
+  const fl = e.target.closest("[data-file]");
+  if (fl) { e.preventDefault(); openFile("run", fl.dataset.file); return; }
+  const dc = e.target.closest("[data-doc]");
+  if (dc) { e.preventDefault(); openFile("doc", dc.dataset.doc); return; }
+  if (e.target.closest("[data-closefile]")) { state.fileView = null; render(); return; }
+  if (e.target.closest("[data-fall]")) { e.preventDefault(); state.fall = true; render(); return; }
   const co = e.target.closest("[data-copen]");
   if (co && !e.target.closest("a, summary")) { const n = Number(co.dataset.copen); state.copen = state.copen || new Set();
     state.copen.has(n) ? state.copen.delete(n) : state.copen.add(n); render(); return; }
@@ -1883,6 +1964,7 @@ document.addEventListener("click", e => {
 });
 document.addEventListener("input", e => {
   if (e.target.id === "tq") { state.tq = e.target.value; state.tall = false; renderTestsBody(); }
+  if (e.target.id === "fq") { state.fq = e.target.value; state.fall = false; const pos = e.target.selectionStart; render(); const f = document.getElementById("fq"); if (f) { f.focus(); f.setSelectionRange(pos, pos); } }
 });
 document.addEventListener("change", e => {
   if (e.target.id === "ts") { state.ts = e.target.value; save(); renderTestsBody(); }

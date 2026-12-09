@@ -1108,6 +1108,60 @@ def placeholders(table: dict[str, dict], found_ids: set[str]) -> list[dict]:
             for rid, row in table.items() if row.get("record") == "placeholder" and rid not in found_ids]
 
 
+# --- notes, reports and files of a run (read-only; every path is checked to stay inside its folder) ----------------
+
+PREVIEW_BYTES = 200_000
+DOC_ROOTS = ("results/analysis/week7/", "results/check/week7/", "results/experiments/", "docs/decisions/",
+             "metrics/cost-log.csv")
+DOC_KINDS = {".md", ".csv", ".json", ".txt", ".svg", ".log", ".patch", ".diff"}
+
+
+def inside(base: Path, relative: str) -> Path | None:
+    """``base / relative`` when it is a file inside ``base`` after resolving ``..`` and links, else None."""
+    if not relative or relative.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", relative):
+        return None
+    target = (base / relative).resolve()
+    root = base.resolve()
+    return target if root in target.parents and target.is_file() else None
+
+
+def file_payload(path: Path, shown_as: str, raw: bool = False) -> dict:
+    data = path.read_bytes()
+    text = data[:None if raw else PREVIEW_BYTES].decode("utf-8", errors="replace")
+    return {"path": shown_as, "size": len(data), "truncated": not raw and len(data) > PREVIEW_BYTES, "text": text}
+
+
+def notes_of(folder: Path, root: Path) -> list[dict]:
+    """Hand-written notes: the markdown files of the run folder and of the folders above it up to the experiment
+    root (mm01/NOTE.md, im01/tur-analizi.md, pilot/pilot-ozeti.md)."""
+    out, here = [], folder
+    while True:
+        for md in sorted(here.glob("*.md")):
+            out.append(file_payload(md, md.relative_to(REPO).as_posix() if REPO in md.parents else md.name))
+        if here == root or root not in here.parents:
+            break
+        here = here.parent
+    return out
+
+
+def reports_of(run_id: str) -> list[dict]:
+    """Committed Week 7 reports that name this run: their path, title and how often the run is named."""
+    pattern = re.compile(rf"(?<![\w-]){re.escape(run_id)}(?![\w-])")
+    out = []
+    for base in ("results/analysis/week7", "results/check/week7"):
+        for path in sorted((REPO / base).rglob("*.md")):
+            text = read_text(path, 2_000_000)
+            hits = len(pattern.findall(text))
+            if hits:
+                title = next((line.lstrip("# ").strip() for line in text.splitlines() if line.startswith("#")), path.name)
+                out.append({"path": path.relative_to(REPO).as_posix(), "title": title, "mentions": hits})
+    rows = [r for r in read_csv_rows(REPO / "results/analysis/week7/functional/runs.csv") if r.get("run_id") == run_id]
+    if rows:
+        out.append({"path": "results/analysis/week7/functional/runs.csv", "title": "Functional analysis, row of this run",
+                    "mentions": len(rows), "rows": rows})
+    return out
+
+
 # --- web server --------------------------------------------------------------------------------------------------
 
 class Dashboard:
@@ -1169,6 +1223,34 @@ class Dashboard:
         folder = find_runs(self.root).get(key)
         return tests_view(folder, measurement, self.cases_dir) if folder else None
 
+    def notes(self, key: str) -> dict | None:
+        """The run's hand-written notes, the Week 7 reports that name it, and every file of its folder."""
+        folder = find_runs(self.root).get(key)
+        if not folder:
+            return None
+        record = read_json(folder / "run.json") or {}
+        files = sorted(({"path": p.relative_to(folder).as_posix(), "size": p.stat().st_size}
+                        for p in folder.rglob("*") if p.is_file()), key=lambda f: f["path"])
+        return {"notes": notes_of(folder, self.root), "reports": reports_of(record.get("run_id", "")), "files": files}
+
+    def file(self, key: str, path: str, raw: bool = False) -> dict | None:
+        """One file of a run folder; None when the path leaves the folder or is not a file."""
+        folder = find_runs(self.root).get(key)
+        target = inside(folder, path) if folder else None
+        return file_payload(target, path, raw) if target else None
+
+    @staticmethod
+    def doc(path: str, raw: bool = False) -> dict | None:
+        """A committed report or decision record from the allow-list (DOC_ROOTS), read-only."""
+        target = inside(REPO, path)
+        if target is None:
+            return None
+        # the allow-list is checked on the resolved path, so "allowed/../other" cannot leave it
+        shown = target.relative_to(REPO.resolve()).as_posix()
+        if not shown.startswith(DOC_ROOTS) or target.suffix.lower() not in DOC_KINDS:
+            return None
+        return file_payload(target, shown, raw)
+
 
 def handler_for(board: Dashboard):
     class Handler(BaseHTTPRequestHandler):
@@ -1202,6 +1284,25 @@ def handler_for(board: Dashboard):
                 data = board.tests((query.get("key") or [""])[0], (query.get("m") or [None])[0])
                 if data is None:
                     self.send(404, b'{"error": "unknown run"}', "application/json")
+                else:
+                    self.send(200, json.dumps(data).encode("utf-8"), "application/json")
+            elif url.path in ("/api/notes", "/api/file", "/api/doc"):
+                key, path = (query.get("key") or [""])[0], (query.get("path") or [""])[0]
+                raw = (query.get("raw") or [""])[0] == "1"
+                data = (board.notes(key) if url.path == "/api/notes" else board.file(key, path, raw)
+                        if url.path == "/api/file" else board.doc(path, raw))
+                if data is None:
+                    self.send(404, b'{"error": "not found or not allowed"}', "application/json")
+                elif raw and url.path != "/api/notes":
+                    # the whole file, to read or save; never rendered by the page
+                    name = PurePosixPath(data["path"]).name.replace('"', "")
+                    body = data["text"].encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/plain; charset=utf-8")
+                    self.send_header("Content-Disposition", f'inline; filename="{name}"')
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
                 else:
                     self.send(200, json.dumps(data).encode("utf-8"), "application/json")
             elif url.path == "/api/run":

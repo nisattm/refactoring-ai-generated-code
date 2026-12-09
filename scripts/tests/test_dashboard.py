@@ -303,6 +303,37 @@ def test_module_measurements_are_labelled_and_grouped(tmp_path):
     assert dashboard.measurements({**record, "mode": None}, folder)[0]["kind"] == "final"   # whole project: as before
 
 
+def test_notes_and_files_stay_inside_their_folder(tmp_path):
+    """Notes, reports and files of a run are read-only and no path leaves the run folder or the allow-list."""
+    root = tmp_path / "experiments"
+    folder = write_module_run(root)
+    (folder / "NOTE.md").write_bytes(b"# Stopped by hand\n")
+    (root / "multiagent" / "README.md").write_text("approach notes")
+    (folder / "modules" / "m09" / "a1").mkdir(parents=True)
+    (folder / "modules" / "m09" / "a1" / "retry.txt").write_text("x" * (dashboard.PREVIEW_BYTES + 10))
+    (tmp_path / "secret.txt").write_text("outside")
+    board = dashboard.Dashboard(root, tmp_path / ".run.lock")
+    notes = board.notes("multiagent/mm09")
+    assert [n["text"] for n in notes["notes"]] == ["# Stopped by hand\n", "approach notes"]   # run folder, then above
+    assert {"path": "NOTE.md", "size": 18} in notes["files"]
+    preview = board.file("multiagent/mm09", "modules/m09/a1/retry.txt")
+    assert preview["truncated"] and len(preview["text"]) == dashboard.PREVIEW_BYTES
+    assert len(board.file("multiagent/mm09", "modules/m09/a1/retry.txt", raw=True)["text"]) == dashboard.PREVIEW_BYTES + 10
+    for bad in ("../../../secret.txt", "..\\..\\..\\secret.txt", str(tmp_path / "secret.txt"), "/etc/passwd",
+                "C:/Windows/win.ini", "modules", ""):
+        assert board.file("multiagent/mm09", bad) is None, bad
+    try:
+        (folder / "link.txt").symlink_to(tmp_path / "secret.txt")
+        assert board.file("multiagent/mm09", "link.txt") is None                   # a link out of the folder
+    except (OSError, NotImplementedError):
+        pass                                                                        # no symlinks on this system
+    assert board.file("unknown/run", "NOTE.md") is None
+    assert board.doc("docs/decisions/006-week7-module-mode.md")["path"] == "docs/decisions/006-week7-module-mode.md"
+    for bad in ("README.md", "experiments/dashboard.py", "results/analysis/week7/../../../README.md",
+                "docs/decisions/../plan.md", "results/experiments/../../experiments/common.py"):
+        assert dashboard.Dashboard.doc(bad) is None, bad
+
+
 def write_record(root: Path, approach: str, run_id: str, **fields) -> None:
     folder = root / approach / run_id
     folder.mkdir(parents=True)
