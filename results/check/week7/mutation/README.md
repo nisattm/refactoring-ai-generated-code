@@ -18,6 +18,19 @@ Mutation testing on one module per complexity level ([`docs/testing.md`](../../.
 - No mutant ended as "no tests", "suspicious" or "segfault" in any module, so every mutant was checked.
 - Most of the time of Search and Reports is preparation, not mutants: mutmut runs the whole suite twice first (once to record which test reaches which function, once without mutants). The mutants themselves took about 5 min (Search) and 2 min (Reports). This preparation does not depend on the module, so each module costs at least about 40 minutes.
 
+## Result table (analysis runs)
+
+One analysis run per approach (decision of 8 December); "Single range" is the minimum–maximum over the Single main runs that were measured (Search and Reports: sm02–sm04; Reservations: sm02 only). Score = killed / total; mutants in brackets.
+
+| Module (level) | Starting code | Single **sm02** | Iterative **im01** | Multi-Agent **mm03** | Single range |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Search (simple) | 83.8 % (272) | 81.9 % (320) | 85.3 % (299) | 85.9 % (298) | 81.9–86.3 % |
+| Reports (medium) | 73.8 % (511) | 74.7 % (530) | 77.6 % (575) | 77.2 % (662) | 74.1–74.7 % |
+| Reservations (complex) | 75.1 % (864) | 76.9 % (941) | 75.9 % (875) | 76.7 % (939) | — (sm02 only) |
+
+- All three approaches stay close to the starting code; the differences are a few points and are described, not tested (decision of 7 December). Iterative and Multi-Agent are above the starting code in Search and Reports; Single sm02 is above it in Reports and below it in Search, where it is the lowest of the Single runs (81.9–86.3 %).
+- **Reservations on the analysis runs** (9–10 December, one after another, no sleep): no timeouts, "no tests", "suspicious" or "segfault"; 4 h 10 min (sm02), 4 h 28 min (im01), 4 h 24 min (mm03). The refactored code splits `create_reservation` into smaller functions, so its survivors move there: most survivors are in `_check_book` (sm02, 32), `_check_creation_rules` (im01, 70) and `_check_can_reserve` (mm03, 57); `fulfil_for_loan` keeps 23 survivors in all three runs, as in the starting code.
+
 ## Where the tests are weak (survived mutants per function)
 
 | Module | Function | Survived |
@@ -49,19 +62,19 @@ The monthly summary report is the weakest place: 90 of its mutants survive, so t
 
 Final tag of each run (`exp/<approach>/<run>/final`), measured with `scripts/mutation/run_mutation.sh` and the tests of `main`. Files: `runs/<run>/<module>/` (`code` in `info.txt` is the folder the final tag was extracted to).
 
-| Run | Approach | Search | Reports | Note |
-| --- | --- | ---: | ---: | --- |
-| *starting code* | — | *83.8 % (272)* | *73.8 % (511)* | reference |
-| sm01b | Single | 85.4 % (281) | 76.2 % (554) | Not one of the five main runs (prompts before M-e/M-f, ADR 006); measured for information. Search time includes a sleep of the computer. |
-| sm02 | Single | 81.9 % (320) | 74.7 % (530) | **Analysis run** (main run, repetition 1) |
-| sm03 | Single | 84.6 % (298) | 74.1 % (533) | Main run, repetition 2 (Single range) |
-| sm04 | Single | 86.3 % (292) | 74.4 % (538) | Main run, repetition 3 (Single range) |
-| im01 | Iterative | 85.3 % (299) | 77.6 % (575) | **Analysis run** |
-| mm03 | Multi-Agent | 85.9 % (298) | 77.2 % (662) | **Analysis run** |
+| Run | Approach | Search | Reports | Reservations | Note |
+| --- | --- | ---: | ---: | ---: | --- |
+| *starting code* | — | *83.8 % (272)* | *73.8 % (511)* | *75.1 % (864)* | reference |
+| sm01b | Single | 85.4 % (281) | 76.2 % (554) | — | Not one of the five main runs (prompts before M-e/M-f, ADR 006); measured for information. Search time includes a sleep of the computer. |
+| sm02 | Single | 81.9 % (320) | 74.7 % (530) | 76.9 % (941) | **Analysis run** (main run, repetition 1) |
+| sm03 | Single | 84.6 % (298) | 74.1 % (533) | — | Main run, repetition 2 (Single range) |
+| sm04 | Single | 86.3 % (292) | 74.4 % (538) | — | Main run, repetition 3 (Single range) |
+| im01 | Iterative | 85.3 % (299) | 77.6 % (575) | 75.9 % (875) | **Analysis run** |
+| mm03 | Multi-Agent | 85.9 % (298) | 77.2 % (662) | 76.7 % (939) | **Analysis run** |
 
 Numbers in brackets: mutants. No timeouts, "no tests", "suspicious" or "segfault" in any of these runs. A run's code has a different number of mutants than the starting code, because the refactoring changes the functions.
 
-Still to measure: Reservations on **sm02**, **im01** and **mm03** (running one after another); sm05 (Search and Reports, for the Single range; its first try stopped at once because its confirmed regression T-ILL-25-b fails on its code, so it is measured with that test left out). sm01b is not used in the analysis (ADR 006 threat 5; left out by `stats.NOT_MAIN_RUNS`).
+Still to measure (optional, when time allows): sm05 (Search and Reports, for the Single range; its first try stopped at once because its confirmed regression T-ILL-25-b fails on its code, so it is measured with that test left out). sm01b is not used in the analysis (ADR 006 threat 5; left out by `stats.NOT_MAIN_RUNS`).
 
 ## Method
 
