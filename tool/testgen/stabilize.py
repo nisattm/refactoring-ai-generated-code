@@ -16,7 +16,8 @@ Usage (in the ``refactoring-pynguin`` image, see ``run_pynguin.sh``)::
 
     python stabilize.py <tests.py> --code <code folder> --module <name> --out <folder> [--runs 2] [--coverage]
 
-Writes ``<out>/test_<module>.py`` (stable tests) and ``<out>/summary.json``.
+Writes the stable tests to ``<out>/<name of the input file>`` (``test_<module>.py`` if the input name does
+not start with ``test_``) and ``<out>/summary.json``.
 """
 
 from __future__ import annotations
@@ -106,7 +107,8 @@ def stabilize(tests: Path, code: Path, module: str, out: Path, runs: int = 2, co
 
     filt = AssertionFilter()
     tree = ast.fix_missing_locations(filt.visit(tree))
-    target = out / f"test_{module.replace('.', '_')}.py"
+    name = tests.name if tests.name.startswith("test_") else f"test_{module.replace('.', '_')}.py"
+    target = out / name
     target.write_text(ast.unparse(tree) + "\n", encoding="utf-8")
 
     failing: set[str] = set()

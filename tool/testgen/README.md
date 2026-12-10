@@ -32,7 +32,23 @@ The generated tests are only used by the stopper after `stabilize.py` (called by
 
 Result in `stable/`: `test_<module>.py` and `summary.json` (tests generated and kept, dropped tests, assertions kept and removed by reason, line coverage).
 
-Tests of the script:
+## Pynguin + Claude (`generate.sh`)
+
+The full test generation for one module (tasks 2 and 4):
+
+1. Pynguin and `stabilize.py` (as above).
+2. `claude_tests.py` lists the public functions that still have uncovered lines after Pynguin's stable tests, and writes the prompt. If Pynguin produced no tests, every public function is listed (**plan B**, `"plan": "claude-only"` in the summary).
+3. Claude (`refactoring-env`, Sonnet 5.5, tools Read and Write only, no shell) writes `test_<module>_claude.py` for those functions. This call is separate from the refactoring and never sees it. Claude cannot run the code, so a wrong expected value is possible; such tests fail on the original code and are dropped by step 4.
+4. `stabilize.py` on Claude's tests.
+5. The stable tests of both are run together for the combined coverage.
+
+```
+sh tool/testgen/generate.sh tool/testgen/samples inventory .work/testgen/inventory-full 60
+```
+
+Needs the token file `.env` ([`docs/environment.md`](../../docs/environment.md), 4a; `ENV_FILE=...` for another path). Claude's container has network for the model calls only; the tests always run without network. Output: `stable/` (Pynguin), `claude/` (targets, prompt, answer, `stable/`), `summary.json` (plan, tests kept per source, combined line coverage, seconds).
+
+Tests of the scripts:
 
 ```
 docker run --rm --network none -v "$PWD/tool/testgen:/tool:ro" -w /tmp refactoring-pynguin python -m pytest /tool/tests -q -p no:cacheprovider
@@ -48,6 +64,14 @@ Pynguin 0.45.0 works in its own image (Python 3.10), without network and with re
 | Generated tests | 30 tests, 221 assertions |
 | On the original code | all pass (24 passed, 6 xfailed) |
 | Line coverage | 97 % (84 of 87 statements) |
+
+First run of the full generation (`generate.sh`, same file, 10 December):
+
+| | |
+| --- | --- |
+| Pynguin | 33 stable tests, 90.8 % line coverage, 13 s (it stopped before 60 s: its coverage goal was reached) |
+| Claude | 3 functions left with uncovered lines (`Inventory.receive`, `Inventory.ship`, `parse_line`); 25 tests, all stable, 19 s, 0.043 USD |
+| Together | 58 tests, **100 %** line coverage, **32 s** in total (target: under 2 minutes) |
 
 Notes for the next steps:
 

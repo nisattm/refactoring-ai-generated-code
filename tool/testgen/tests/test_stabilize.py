@@ -70,3 +70,49 @@ def test_filters_internal_assertions_and_drops_unstable_tests(tmp_path, monkeypa
     assert "assert box_0.n == 3" in kept
     assert "test_case_raises" in kept
     assert json.loads((tmp_path / "out" / "summary.json").read_text())["tests_kept"] == 3
+
+
+spec2 = importlib.util.spec_from_file_location("claude_tests", HERE.parent / "claude_tests.py")
+claude_tests = importlib.util.module_from_spec(spec2)
+spec2.loader.exec_module(claude_tests)
+
+SOURCE = '''
+def add(a, b):
+    if a < 0:
+        return 0
+    return a + b
+
+
+def _helper():
+    return 1
+
+
+class Box:
+    def __init__(self, n):
+        self.n = n
+
+    def double(self):
+        return self.n * 2
+
+    def _hidden(self):
+        return 0
+'''
+
+
+def test_claude_targets_uncovered_functions_and_plan_b(tmp_path):
+    code = tmp_path / "code"
+    code.mkdir()
+    (code / "box.py").write_text(SOURCE)
+    source = claude_tests.module_file(code, "box")
+
+    every = claude_tests.targets(source, None)
+    assert [t["function"] for t in every] == ["add", "Box.__init__", "Box.double"]
+    assert every[0]["reason"].startswith("plan B")
+
+    coverage = {"files": {"/code/box.py": {"missing_lines": [4, 8, 17]}}}
+    gaps = claude_tests.targets(source, coverage)
+    assert gaps == [{"function": "add", "reason": "uncovered lines", "lines": [4]},
+                    {"function": "Box.double", "reason": "uncovered lines", "lines": [17]}]
+
+    text = claude_tests.prompt("box", "/work/code/box.py", "/work/out/test_box_claude.py", gaps)
+    assert "`add` (uncovered lines 4)" in text and "import box" in text
