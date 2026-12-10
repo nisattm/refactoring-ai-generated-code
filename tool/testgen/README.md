@@ -18,9 +18,25 @@ Generate tests for a module, without network, read-only code, 60 s search:
 sh tool/testgen/run_pynguin.sh tool/testgen/samples inventory .work/testgen/inventory 60
 ```
 
-The output folder gets the generated tests (`test_*.py`), Pynguin's log (`pynguin.log`, `pynguin.out`), the test run on the original code with coverage (`pytest.out`) and `info.txt` (exit codes and seconds).
+The output folder gets the generated tests (`test_<module>.py`), Pynguin's log (`pynguin.log`, `pynguin.out`), `info.txt` (exit codes and seconds) and `stable/` (see below).
 
 `samples/inventory.py` is a small standard-library module for the first try; İlay's trial code (300 and 500 lines) comes next.
+
+## Stable tests (`stabilize.py`)
+
+The generated tests are only used by the stopper after `stabilize.py` (called by `run_pynguin.sh`):
+
+1. Assertions on internal details are removed, because a refactoring may change them without changing the behaviour: the qualified type name (`__module__`, `__qualname__`), private attributes (`x._name`) and attributes read on a class (`module_0.Item.quantity`).
+2. The tests are run twice on the original code; a test that fails in either run is dropped (unstable, or wrong on the original).
+3. The kept tests are run once more with coverage.
+
+Result in `stable/`: `test_<module>.py` and `summary.json` (tests generated and kept, dropped tests, assertions kept and removed by reason, line coverage).
+
+Tests of the script:
+
+```
+docker run --rm --network none -v "$PWD/tool/testgen:/tool:ro" -w /tmp refactoring-pynguin python -m pytest /tool/tests -q -p no:cacheprovider
+```
 
 ## Stage 0 result (10 December)
 
@@ -36,5 +52,5 @@ Pynguin 0.45.0 works in its own image (Python 3.10), without network and with re
 Notes for the next steps:
 
 - The 6 `xfail(strict=True)` tests are calls that raise an exception (for example a wrong argument type); they check that some exception is raised, not which one.
-- Some assertions depend on internal details (the exact `history` list, the qualified class name, `Item.quantity` on the class). A refactoring could break them without changing the behaviour, so such assertions are to be filtered before the tests are used by the stopper (task: stable tests).
+- Some assertions depend on internal details (the exact `history` list, the qualified class name, `Item.quantity` on the class). A refactoring could break them without changing the behaviour, so such assertions are filtered by `stabilize.py` (above).
 - Still open in stage 0: code that only runs on Python 3.11+ (Pynguin on 3.10 cannot import it; then only Claude's tests), and the times on İlay's 300 and 500 line files.
