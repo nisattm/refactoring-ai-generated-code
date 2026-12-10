@@ -1,0 +1,7 @@
+run_id,approach,redo_of,record,note,source
+mm02,multiagent,mm01,placeholder,"Invalid before any module ran (0 of 29 modules, Analyzer call of 30.5 min): the engine ran the shell check on the Analyzer call, fixed in PR #206. No folder, no runs.csv row and no cost-log row.",ADR 005 addendum of 2026-12-06 point 1
+mm03,multiagent,mm02,,,ADR 005 addendum of 2026-12-06 point 1 (the next run is mm03)
+m01c,multiagent,m01b,,"Single-piece trial run on the final code, kept as a comparison of the modes.",ADR 006 K6
+scale-s01,single,,,"Single-piece trial run on the final code, kept as a comparison of the modes; it first checked whether one run fits in the usage limit of a Claude Pro account.",ADR 006 K6; ADR 004 W8
+scale-i01,iterative,,,"Single-piece trial run on the final code, kept as a comparison of the modes.",ADR 006 K6
+pilot-mm02,multiagent,,,Pilot on the pilot code that checked the prompts of M-e and M-f before mm03.,ADR 006 addendum of 2026-12-08

@@ -1,0 +1,9 @@
+module=reservations
+code=.work/runs/im01/dataset/lms/generated
+children=8
+left_out=test_t_inv_20_a 
+python=3.14.10
+mutmut=3.8.1
+pytest=9.2.0
+started_utc=2026-12-09T21:32:10Z
+seconds=16097

@@ -1,0 +1,80 @@
+# Test generation (Week 8)
+
+Automatic characterization tests for the refactoring tool (plan of 9 December, Şevval's part): Pynguin first, Claude for what Pynguin does not cover.
+
+## Stage 0: does Pynguin work?
+
+Pynguin supports Python 3.10 (3.11–3.14 experimental), so it runs in its own image, not in `refactoring-env` (Python 3.14).
+
+Build once (needs internet):
+
+```
+docker build -t refactoring-pynguin tool/testgen
+```
+
+Generate tests for a module, without network, read-only code, 60 s search:
+
+```
+sh tool/testgen/run_pynguin.sh tool/testgen/samples inventory .work/testgen/inventory 60
+```
+
+The output folder gets the generated tests (`test_<module>.py`), Pynguin's log (`pynguin.log`, `pynguin.out`), `info.txt` (exit codes and seconds) and `stable/` (see below).
+
+`samples/inventory.py` is a small standard-library module for the first try; İlay's trial code (300 and 500 lines) comes next.
+
+## Stable tests (`stabilize.py`)
+
+The generated tests are only used by the stopper after `stabilize.py` (called by `run_pynguin.sh`):
+
+1. Assertions on internal details are removed, because a refactoring may change them without changing the behaviour: the qualified type name (`__module__`, `__qualname__`), private attributes (`x._name`) and attributes read on a class (`module_0.Item.quantity`).
+2. The tests are run twice on the original code; a test that fails in either run is dropped (unstable, or wrong on the original).
+3. The kept tests are run once more with coverage.
+
+Result in `stable/`: `test_<module>.py` and `summary.json` (tests generated and kept, dropped tests, assertions kept and removed by reason, line coverage).
+
+## Pynguin + Claude (`generate.sh`)
+
+The full test generation for one module (tasks 2 and 4):
+
+1. Pynguin and `stabilize.py` (as above).
+2. `claude_tests.py` lists the public functions that still have uncovered lines after Pynguin's stable tests, and writes the prompt. If Pynguin produced no tests, every public function is listed (**plan B**, `"plan": "claude-only"` in the summary).
+3. Claude (`refactoring-env`, Sonnet 5.5, tools Read and Write only, no shell) writes `test_<module>_claude.py` for those functions. This call is separate from the refactoring and never sees it. Claude cannot run the code, so a wrong expected value is possible; such tests fail on the original code and are dropped by step 4.
+4. `stabilize.py` on Claude's tests.
+5. The stable tests of both are run together for the combined coverage.
+
+```
+sh tool/testgen/generate.sh tool/testgen/samples inventory .work/testgen/inventory-full 60
+```
+
+Needs the token file `.env` ([`docs/environment.md`](../../docs/environment.md), 4a; `ENV_FILE=...` for another path). Claude's container has network for the model calls only; the tests always run without network. Output: `stable/` (Pynguin), `claude/` (targets, prompt, answer, `stable/`), `summary.json` (plan, tests kept per source, combined line coverage, seconds).
+
+Tests of the scripts:
+
+```
+docker run --rm --network none -v "$PWD/tool/testgen:/tool:ro" -w /tmp refactoring-pynguin python -m pytest /tool/tests -q -p no:cacheprovider
+```
+
+## Stage 0 result (10 December)
+
+Pynguin 0.45.0 works in its own image (Python 3.10), without network and with read-only code.
+
+| | `samples/inventory.py` (111 lines) |
+| --- | --- |
+| Generation time | 65 s (60 s search + about 5 s start and assertions) |
+| Generated tests | 30 tests, 221 assertions |
+| On the original code | all pass (24 passed, 6 xfailed) |
+| Line coverage | 97 % (84 of 87 statements) |
+
+First run of the full generation (`generate.sh`, same file, 10 December):
+
+| | |
+| --- | --- |
+| Pynguin | 33 stable tests, 90.8 % line coverage, 13 s (it stopped before 60 s: its coverage goal was reached) |
+| Claude | 3 functions left with uncovered lines (`Inventory.receive`, `Inventory.ship`, `parse_line`); 25 tests, all stable, 19 s, 0.043 USD |
+| Together | 58 tests, **100 %** line coverage, **32 s** in total (target: under 2 minutes) |
+
+Notes for the next steps:
+
+- The 6 `xfail(strict=True)` tests are calls that raise an exception (for example a wrong argument type); they check that some exception is raised, not which one.
+- Some assertions depend on internal details (the exact `history` list, the qualified class name, `Item.quantity` on the class). A refactoring could break them without changing the behaviour, so such assertions are filtered by `stabilize.py` (above).
+- Still open in stage 0: code that only runs on Python 3.11+ (Pynguin on 3.10 cannot import it; then only Claude's tests), and the times on İlay's 300 and 500 line files.

@@ -83,6 +83,355 @@ def test_live_view_of_a_running_call(tmp_path, monkeypatch):
                                {"tool": "Edit", "target": "lms/loans/service.py"}]
 
 
+def test_running_run_without_its_engine_is_stopped(tmp_path, monkeypatch):
+    root = make_runs(tmp_path, monkeypatch)
+    folder = root / "iterative" / "i01"
+    record = json.loads((folder / "run.json").read_text())
+    record.update({"status": "running", "calls": record["calls"][:1]})
+    record["events"].append({"at": "2026-11-21T16:00:00+03:00", "text": "call 2 (round-n) started"})
+    (folder / "run.json").write_text(json.dumps(record))
+    for stream in folder.glob("calls/*/stream.jsonl"):
+        stream.unlink()                                                     # only the last event is a sign of life
+    lock = tmp_path / ".run.lock"
+    board = dashboard.Dashboard(root, lock)
+
+    def shown():
+        listed = {s["key"]: s for s in board.runs("real")["runs"]}["iterative/i01"]
+        return listed["status"], board.run("iterative/i01")
+
+    status, one = shown()                       # no lock and nothing written since 21 November: the engine is gone
+    assert status == "stopped" and one["status"] == "stopped" and one["live"] is None
+    assert "has written nothing since 2026-11-21" in one["stop_reason"]
+    lock.write_text("who=x\nwhat=run_single.py s09\nstart=2026-11-21T13:00:00Z\npid=1\n")
+    assert shown()[0] == "stopped"                                          # the lock is held by another run
+    lock.write_text("who=x\nwhat=run_iterative.py i01\nstart=2026-11-21T13:00:00Z\npid=1\n")
+    status, one = shown()
+    assert status == "running" and one["live"]["call"] == 2                 # its engine holds the lock
+    assert json.loads((folder / "run.json").read_text())["status"] == "running"   # the record is not changed
+
+    # W13: the engine frees the lock during every Claude call; a run that wrote something lately is still running
+    data = {"status": "running", "run_id": "i01", "last_event_at": "2026-11-21T16:00:00+03:00", "live": {}}
+    at = dashboard.dt.datetime.fromisoformat("2026-11-21T16:00:00+03:00")
+    quiet = dashboard.dt.timedelta(seconds=dashboard.QUIET_S)
+    assert dashboard.mark_stopped(dict(data), None, folder, at + quiet)["status"] == "running"
+    late = dashboard.mark_stopped(dict(data), None, folder, at + quiet + dashboard.dt.timedelta(minutes=1))
+    assert late["status"] == "stopped" and late["live"] is None
+    stream = folder / "calls" / "call-2" / "stream.jsonl"                   # a call writes its stream, not events
+    stream.write_text("{}\n")
+    assert dashboard.mark_stopped(dict(data), None, folder)["status"] == "running"
+
+
+# The keys the API returned before the fields for the clearer page were added: none may disappear (plan, PR 1).
+SUMMARY_KEYS = {"accepted", "account", "approach", "best_metrics", "calls", "claude_s", "current", "deltas",
+                "finished_at", "group", "key", "metric_status", "outcome", "reasons", "regressions", "rounds", "run_id",
+                "start_metrics", "start_ref", "start_sha", "started_at", "status", "tests_modules", "usd", "valid",
+                "window"}
+DETAIL_KEYS = SUMMARY_KEYS | {"best_round", "best_tag", "budget", "calls_detail", "changes", "effort", "events", "final",
+                              "live", "model", "roles", "rounds_detail", "stop_reason"}
+COMPARE_KEYS = {"claude_min", "deltas", "outcomes", "runs", "success", "usd", "valid", "window_used"}
+
+
+def test_no_api_key_disappears(tmp_path, monkeypatch):
+    root = make_runs(tmp_path, monkeypatch)
+    board = dashboard.Dashboard(root, tmp_path / ".run.lock")
+    data = board.runs("all")
+    assert {"compare", "lock", "root", "runs"} <= set(data)
+    for listed in data["runs"]:
+        assert SUMMARY_KEYS <= set(listed), SUMMARY_KEYS - set(listed)
+        assert DETAIL_KEYS <= set(board.run(listed["key"])), DETAIL_KEYS - set(board.run(listed["key"]))
+    for approach in dashboard.APPROACHES:
+        assert COMPARE_KEYS <= set(data["compare"][approach])
+    write_module_run(root)
+    assert SUMMARY_KEYS <= set(board.run("multiagent/mm09")) and DETAIL_KEYS <= set(board.run("multiagent/mm09"))
+
+
+def metrics(**after):
+    return {"primary": {m: {"after": v} for m, v in after.items()}}
+
+
+START = {"mean_cc": 3.0, "mean_cognitive": 2.0, "mi_weighted": 40.0, "duplication_pct": 3.0, "smell_count": 360}
+
+
+def write_module_run(root: Path, **changes) -> Path:
+    """A hand-written module-mode Multi-Agent record (shape of run_modules.py): module 9 passed, module 14 passed
+    after a retry, module 10 skipped after 3 attempts, module 17 unfinished, module 23 not reached; one call cut by the
+    usage limit."""
+    folder = root / "multiagent" / "mm09"
+    folder.mkdir(parents=True, exist_ok=True)
+    attempt = lambda n, ok: {"attempt": n, "calls": [n], "passed": ok, "reasons": [] if ok else ["openapi"]}  # noqa: E731
+    record = {
+        "approach": "multiagent", "run_id": "mm09", "repetition": "2", "mode": "modules", "order": [9, 14, 10, 17, 23],
+        "max_attempts": 3, "start_ref": "v0-ai-baseline", "start_sha": "3bd14129262d562e9f66eb899737119ce7d6c586",
+        "started_at": "2026-12-06T16:00:00+03:00", "finished_at": "2026-12-07T04:30:00+03:00",
+        "status": "finished", "outcome": "success", "valid": True, "baseline_primary": START,
+        "best_facts": metrics(mean_cc=2.4, mean_cognitive=1.5, mi_weighted=42.0, duplication_pct=1.5, smell_count=354),
+        "modules": [
+            {"no": 9, "name": "Search", "attempts": [attempt(1, True)], "result": "passed"},
+            {"no": 14, "name": "API layer", "attempts": [attempt(1, False), attempt(2, True)], "result": "passed"},
+            {"no": 10, "name": "Notifications", "attempts": [attempt(k, False) for k in (1, 2, 3)], "result": "skipped"},
+            {"no": 17, "name": "Digital resources", "attempts": [attempt(1, False)]}],
+        "rounds": [{"round": 1, "module": 9, "attempt": 1, "accepted": True,
+                    "facts": metrics(mean_cc=2.9, mean_cognitive=1.9, mi_weighted=40.5, duplication_pct=2.9,
+                                     smell_count=358)}],
+        "calls": [{"number": 1, "kind": "analyzer-prep", "status": "finished", "usd_diff": 7.5, "wall_s": 1800},
+                  {"number": 2, "kind": "multiagent-m09-a1", "status": "limit", "usd_diff": 4.0, "wall_s": 5400},
+                  {"number": 3, "kind": "multiagent-m09-a1", "status": "finished", "usd_diff": 2.0, "wall_s": 600}],
+        "limit_cuts": [{"module": 9, "kind": "five_hour", "discarded_calls": [2]}], "wait_s": 3600.0, "pauses": 1,
+        "events": [{"at": "2026-12-07T04:30:00+03:00", "text": "final check: success"}],
+        **changes}
+    (folder / "run.json").write_text(json.dumps(record))
+    return folder
+
+
+def test_module_run_structure(tmp_path):
+    folder = write_module_run(tmp_path)
+    (tmp_path / "runs.csv").write_text("run_id,approach,repetition,note\nmm09,multiagent,2,first\nmm09,multiagent,2,"
+                                       "rejudged\nsm09,single,1,\n")
+    s = dashboard.summary("multiagent/mm09", folder)
+    assert (s["mode"], s["series"], s["repetition"]) == ("modules", "main", "2")
+    assert s["code"] == {"id": "full", "label": "Full code", "ref": "v0-ai-baseline", "sha": "3bd14129262d"}
+    assert s["modules_total"] == 5 and s["progress"] == {"reached": 4, "of": 5}
+    assert s["module_results"] == {"passed": 2, "passed_after_retry": 1, "no_change": 0, "skipped": 1,
+                                   "unfinished": 1, "not_reached": 1}
+    assert s["duration_s"] == 12.5 * 3600 and s["wait_s"] == 3600.0 and s["limit_cuts"] == 1
+    assert s["calls_discarded"] == [2] and s["usd_lost"] == 4.0
+    assert s["kept_source"] == "final code (module mode)" and s["kept_metrics"]["smell_count"] == 354
+    assert s["improvement_pct"] == {"mean_cc": 20.0, "mean_cognitive": 25.0, "mi_weighted": 5.0,
+                                    "duplication_pct": 50.0, "smell_count": 1.67}
+    assert s["last_measured"] is None
+    assert [r["note"] for r in s["csv_rows"]] == ["first", "rejudged"]                # every row of the run
+    assert s["has_notes"] is False
+    (folder / "NOTE.md").write_text("stopped by hand")
+    assert dashboard.summary("multiagent/mm09", folder)["has_notes"] is True
+
+
+def test_kept_result_and_last_measured(tmp_path):
+    stopped = dashboard.summary("multiagent/mm09", write_module_run(
+        tmp_path, status="running", outcome=None, valid=None, finished_at=None, best_facts=None))
+    assert stopped["kept_metrics"] is None and stopped["duration_s"] is None
+    assert stopped["last_measured"] == {"round": 1, "module": 9, "attempt": 1, "accepted": True, "metrics": {
+        "mean_cc": 2.9, "mean_cognitive": 1.9, "mi_weighted": 40.5, "duplication_pct": 2.9, "smell_count": 358}}
+    # whole project, no round kept: the starting code is the result, not the measured round (D15)
+    whole = dashboard.summary("multiagent/mm09", write_module_run(
+        tmp_path, mode=None, order=None, modules=None, outcome="no_improvement",
+        rounds=[{"round": 1, "accepted": False, "facts": metrics(smell_count=361)}],
+        best_facts=metrics(smell_count=361)))
+    assert (whole["mode"], whole["series"], whole["module_results"]) == ("whole_project", "whole_project", None)
+    assert whole["kept_source"] == "start: no round kept" and whole["kept_metrics"] == START
+    assert whole["improvement_pct"]["smell_count"] == 0.0 and whole["best_metrics"]["smell_count"] == 361
+    pilot = dashboard.summary("multiagent/mm09", write_module_run(tmp_path, start_ref="ce03f54", start_sha="ce03f54ab"))
+    assert pilot["series"] == "pilot" and pilot["code"]["label"] == "Pilot code"
+
+
+def test_module_detail(tmp_path):
+    """Modules in processing order with their attempts, module checks, files, inner rounds and module calls; calls
+    attributed to their module (also a discarded one); all events; the last accepted check as the result (D18)."""
+    root = tmp_path / "experiments"
+    folder = write_module_run(root, approach="iterative", status="running", outcome=None, valid=None, final=None,
+                              best_facts=None, finished_at=None, state=None)
+    record = json.loads((folder / "run.json").read_text())
+    numbers = iter(range(3, 9))                                 # module 9 keeps call 1; then 3, 4, 5 ... in order
+    for module in record["modules"][1:]:
+        for a in module["attempts"]:
+            a["calls"] = [next(numbers)]
+    record["modules"][0]["attempts"][0]["rounds"] = [
+        {"round": 1, "call": 1, "accepted": False, "regressions": 1, "reasons": ["tests"], "metric_rule": {"accepted": False},
+         "folder": "modules\\m09\\a1\\r1", "wall_s": 60, "feedback_lines": 2},
+        {"round": 2, "call": 3, "accepted": True, "regressions": 0, "reasons": [], "folder": "modules/m09/a1/r2"}]
+    record["rounds"][0]["facts"]["folder"] = "modules/m09/a1"
+    record["rounds"].append({"round": 2, "module": 14, "attempt": 1, "accepted": False, "stopper_reasons": ["openapi"],
+                             "facts": {"folder": "modules/m14/a1", "primary": {}}})
+    record["module_calls"] = [{"module": 14, "attempt": 1, "call": 3, "returns": 1, "reviewer_verdicts": ["REJECT", "APPROVE"]}]
+    record["resumed_after_crash"] = [{"module": 17, "attempt": 1, "discarded_calls": [9]}]
+    record["calls"].append({"number": 9, "kind": "iterative-m17-c1", "status": "ok"})
+    record["events"] = [{"at": "2026-12-07T04:30:00+03:00", "text": f"event {i}"} for i in range(75)]
+    (folder / "run.json").write_text(json.dumps(record))
+    (folder / "state.json").write_text(json.dumps({"modules": [{"no": 9, "name": "Search", "level": "simple"},
+                                                              {"no": 14, "name": "API layer", "level": "complex"}]}))
+    a1 = folder / "modules" / "m09" / "a1"
+    (a1 / "r1").mkdir(parents=True)
+    (a1 / "r1" / "feedback.txt").write_text("T-SRCH-01-a failed\nexpected 200\n")
+    (a1 / "diff.patch").write_text("diff")
+    (folder / "modules" / "m14" / "a1" / "openapi").mkdir(parents=True)
+    (folder / "modules" / "m14" / "a1" / "openapi" / "diff.txt").write_text("GET /x changed")
+    (folder / "modules" / "m14" / "a1" / "retry.txt").write_text("the API changed")
+    (folder / "modules" / "m09" / "a1" / "compare").mkdir()
+    (folder / "modules" / "m09" / "a1" / "compare" / "compare.json").write_text(json.dumps(
+        {"inventory": {"added": [f"f{i}" for i in range(50)], "removed": []}}))
+    d = dashboard.detail("iterative/mm09", folder)
+    mods = {m["no"]: m for m in d["modules"]}
+    assert [m["no"] for m in d["modules"]] == [9, 14, 10, 17, 23] and mods[14]["position"] == 2
+    assert (mods[9]["name"], mods[9]["level"], mods[14]["level"]) == ("Search", "simple", "complex")
+    assert [mods[n]["result"] for n in (9, 14, 10, 17, 23)] == ["passed", "passed", "skipped", "unfinished", "not_reached"]
+    rounds = mods[9]["attempts"][0]["rounds"]
+    assert rounds[0]["feedback"] == {"text": "T-SRCH-01-a failed\nexpected 200\n", "truncated": False}  # aK/rN (D8)
+    assert rounds[1]["feedback"]["text"] == "" and rounds[0]["metric_rule"] == {"accepted": False}
+    assert mods[9]["attempts"][0]["files"] == {"diff_patch": "modules/m09/a1/diff.patch"}
+    assert mods[9]["attempts"][0]["check"]["metrics_total"]["smell_count"] == 358
+    failed = mods[14]["attempts"][0]
+    assert failed["files"] == {"retry": "modules/m14/a1/retry.txt", "openapi_diff": "modules/m14/a1/openapi/diff.txt"}
+    assert failed["check"]["stopper_reasons"] == ["openapi"] and failed["ma"][0]["reviewer_verdicts"] == ["REJECT", "APPROVE"]
+    calls = {c["number"]: c for c in d["calls_detail"]}
+    assert (calls[1]["role_label"], calls[1]["module"]) == ("Analyzer call", 9)    # listed in module 9's attempt
+    assert calls[2]["discarded"]["by"] == "usage limit" and calls[9]["discarded"]["by"] == "crash"
+    assert (calls[9]["module"], calls[9]["attempt"], calls[3]["module_name"]) == (17, 1, "API layer")
+    assert d["calls_discarded"] == [2, 9]
+    assert d["events_total"] == 75 and len(d["events"]) == 75                     # not cut to the last 60
+    assert d["rounds_detail"][1]["label"] == "Module 14 · API layer, attempt 1"
+    assert d["changes"]["source"] == "last accepted check (module 9, attempt 1)" and len(d["changes"]["added_names"]) == 50
+    assert d["history"]["resumed_after_crash"][0]["discarded_calls"] == [9] and d["settings"]["max_attempts"] == 3
+
+
+def test_module_measurements_are_labelled_and_grouped(tmp_path):
+    """Module mode: the final check first, then every module check in processing order with its module and test
+    scope, each followed by Iterative's inner rounds; folders without test results are not offered."""
+    folder = write_module_run(tmp_path, final={"best": {"folder": "final", "round": 1}})
+    record = json.loads((folder / "run.json").read_text())
+    record["modules"][0]["tests"] = {"cases": 15, "source": "feedback", "modules": [9, 14], "note": ""}
+    record["modules"][0]["attempts"][0]["rounds"] = [{"round": 1, "folder": "modules\\m09\\a1\\r1", "accepted": True},
+                                                     {"round": 2, "folder": "modules/m09/a1/r2", "accepted": False}]
+    record["rounds"][0]["facts"]["folder"] = "modules/m09/a1"
+    (folder / "run.json").write_text(json.dumps(record))
+    for sub in ("final", "modules/m09/a1", "modules/m09/a1/r1", "modules/m14/a2"):
+        (folder / sub / "tests").mkdir(parents=True)
+    options = dashboard.measurements(record, folder)
+    assert [(o["group"], o["folder"]) for o in options] == [
+        ("final", "final"), ("module", "modules/m09/a1"), ("inner_round", "modules/m09/a1/r1"), ("module", "modules/m14/a2")]
+    assert options[1]["label"] == "1. Module 9 · Search, attempt 1 — module check (15 module tests)"
+    assert options[2]["label"] == "1. Module 9 · Search, attempt 1, round 1 — module tests"
+    assert options[1]["scope"]["modules"] == [9, 14] and options[3]["position"] == 2
+    assert dashboard.measurements({**record, "mode": None}, folder)[0]["kind"] == "final"   # whole project: as before
+
+
+def test_notes_and_files_stay_inside_their_folder(tmp_path):
+    """Notes, reports and files of a run are read-only and no path leaves the run folder or the allow-list."""
+    root = tmp_path / "experiments"
+    folder = write_module_run(root)
+    (folder / "NOTE.md").write_bytes(b"# Stopped by hand\n")
+    (root / "multiagent" / "README.md").write_text("approach notes")
+    (folder / "modules" / "m09" / "a1").mkdir(parents=True)
+    (folder / "modules" / "m09" / "a1" / "retry.txt").write_text("x" * (dashboard.PREVIEW_BYTES + 10))
+    (tmp_path / "secret.txt").write_text("outside")
+    board = dashboard.Dashboard(root, tmp_path / ".run.lock")
+    notes = board.notes("multiagent/mm09")
+    assert [n["text"] for n in notes["notes"]] == ["# Stopped by hand\n", "approach notes"]   # run folder, then above
+    assert {"path": "NOTE.md", "size": 18} in notes["files"]
+    preview = board.file("multiagent/mm09", "modules/m09/a1/retry.txt")
+    assert preview["truncated"] and len(preview["text"]) == dashboard.PREVIEW_BYTES
+    assert len(board.file("multiagent/mm09", "modules/m09/a1/retry.txt", raw=True)["text"]) == dashboard.PREVIEW_BYTES + 10
+    for bad in ("../../../secret.txt", "..\\..\\..\\secret.txt", str(tmp_path / "secret.txt"), "/etc/passwd",
+                "C:/Windows/win.ini", "modules", ""):
+        assert board.file("multiagent/mm09", bad) is None, bad
+    try:
+        (folder / "link.txt").symlink_to(tmp_path / "secret.txt")
+        assert board.file("multiagent/mm09", "link.txt") is None                   # a link out of the folder
+    except (OSError, NotImplementedError):
+        pass                                                                        # no symlinks on this system
+    assert board.file("unknown/run", "NOTE.md") is None
+    assert board.doc("docs/decisions/006-week7-module-mode.md")["path"] == "docs/decisions/006-week7-module-mode.md"
+    assert dashboard.Dashboard.doc("docs/metrics.md")["path"] == "docs/metrics.md"     # the Guide links to the docs
+    for bad in ("README.md", "experiments/dashboard.py", "results/analysis/week7/../../../README.md",
+                "docs/../README.md", "results/experiments/../../experiments/common.py", "docs/decisions/../../.git/config"):
+        assert dashboard.Dashboard.doc(bad) is None, bad
+
+
+def fake_summary(run_id, approach, *, code="full", mode="modules", status="finished", valid=True, outcome="success",
+                 smells=None, usd=10.0, group=""):
+    start = {m: 100.0 for m in dashboard.PRIMARY}
+    kept = None if smells is None else {**start, "smell_count": smells}
+    return {"run_id": run_id, "key": f"{approach}/{run_id}", "approach": approach, "group": group,
+            "code": {"id": code}, "mode": mode, "series": "main", "status": status, "valid": valid, "outcome": outcome,
+            "role": {"kind": "x", "label": "x", "reason": "because"}, "accepted": 1,
+            "deltas": {m: (None if kept is None else kept[m] - 100.0) for m in dashboard.PRIMARY},
+            "improvement_pct": dashboard.improvement_pct(start, kept), "kept_metrics": kept, "kept_source": "final",
+            "start_metrics": start, "usd": usd, "usd_lost": 0.0, "claude_s": 600, "duration_s": 3600, "wait_s": None,
+            "limit_cuts": 0, "repetition": None, "window": {"used": None}}
+
+
+def test_comparison_by_scope_keeps_the_old_numbers():
+    runs = [fake_summary("sm02", "single", smells=90), fake_summary("sm03", "single", smells=80),
+            fake_summary("sm05", "single", smells=95, outcome="failed"),
+            fake_summary("mm01", "multiagent", status="stopped", valid=None, outcome=None, usd=46.0),
+            fake_summary("mm03", "multiagent", smells=99, usd=33.0),
+            fake_summary("pilot-sm01b", "single", code="pilot", group="pilot", smells=110, outcome="no_improvement")]
+    selection = {"used": ["sm02", "sm03", "sm05", "mm03"], "analysis_runs": {"single": "sm02", "multiagent": "mm03"},
+                 "left_out": []}
+    view = dashboard.compare_view(runs, selection, "analysis")
+    assert view["n"] == 4 and {x[0] for x in view["left_out"]} == {"mm01", "pilot-sm01b"}
+    single, multi = view["compare"]["single"], view["compare"]["multiagent"]
+    old = dashboard.compare_approaches([r for r in runs if r["run_id"] in selection["used"]])
+    for approach in dashboard.APPROACHES:      # today's keys and values are still there, unchanged (M17)
+        assert {k: view["compare"][approach][k] for k in old[approach]} == old[approach]
+    assert single["analysis"]["run_id"] == "sm02" and single["analysis"]["improvement_pct"]["smell_count"] == 10.0
+    assert single["range"]["smell_count"] == {"min": 5.0, "max": 20.0, "n": 3}             # the failed sm05 is in the range
+    assert multi["effort"]["spent_full_code_usd"] == 79.0 and multi["effort"]["runs_full_code"] == 2   # stopped mm01 too
+    assert multi["effort"]["cost_per_success_usd"] == 79.0
+    assert dashboard.compare_view(runs, selection, "pilot_code")["n"] == 1
+    assert dashboard.compare_view(runs, selection, "real")["n"] == 5 and dashboard.compare_view(runs, selection, "?")["scope"] == "analysis"
+
+
+def test_analyzer_defaults_to_the_code_the_runs_used(tmp_path):
+    root = tmp_path / "experiments"
+    write_module_run(root, baseline="results/baseline/final/v0-ai-baseline-ct")
+    view = dashboard.analyzer_view(root, None)
+    assert view["selected"] == "results/baseline/final/v0-ai-baseline-ct" and view["runs_from_here"] == ["mm09"]
+    chosen = next(b for b in view["baselines"] if b["id"] == view["selected"])
+    assert chosen["characterization"] == {"feedback": 30, "heldout": 28}               # 905 / 795 with the 58
+    assert any(b["trial"] for b in view["baselines"])                                  # trial baselines selectable
+    types = {t["id"]: t["status"] for t in view["smell_types"]}
+    assert len(types) == 23 and types["S06"] == "metric" and types["S01"] == "counted" and types["S04"] == "not_measured"
+    assert view["order"] == [9, 14, 10, 17, 23] and view["smells_total"] == len(view["smells"])   # nothing cut
+    assert dashboard.Dashboard.doc(view["files"][0]["path"]) is not None                # its files can be opened
+
+
+def write_record(root: Path, approach: str, run_id: str, **fields) -> None:
+    folder = root / approach / run_id
+    folder.mkdir(parents=True)
+    (folder / "run.json").write_text(json.dumps({"approach": approach, "run_id": run_id, "status": "finished",
+                                                 "start_ref": "v0-ai-baseline", **fields}))
+
+
+def test_role_in_the_analysis_and_relations(tmp_path):
+    root = tmp_path / "experiments"
+    runs = [("single", "sm01", "1", "false", "modules", "2026-12-01"), ("single", "sm01b", "1", "true", "modules",
+            "2026-12-02"), ("single", "sm02", "1", "true", "modules", "2026-12-03"),
+            ("single", "sm03", "2", "true", "modules", "2026-12-04"), ("multiagent", "m01c", "", "true", "", "2026-11-24")]
+    for approach, rid, rep, valid, mode, started in runs:
+        write_record(root, approach, rid, mode=mode, valid=valid == "true", repetition=rep, started_at=started)
+    write_record(root, "multiagent", "mm01", status="running", mode="modules")
+    write_record(root, "multiagent", "mm03", mode="modules", valid=True, repetition="1", started_at="2026-12-06")
+    (root / "runs.csv").write_text("run_id,approach,repetition,start_ref,valid,modules,started_at\n" + "".join(
+        f"{rid},{a},{rep},v0-ai-baseline,{valid},,{started}\n" for a, rid, rep, valid, _, started in runs)
+        + "mm03,multiagent,1,v0-ai-baseline,true,,2026-12-06\n")
+    write_record(root / "pilot", "single", "pilot-sm01b", start_ref="ce03f54", mode="modules", valid=True)
+    (root / "pilot" / "runs.csv").write_text("run_id,approach,start_ref,valid\npilot-sm01b,single,ce03f54,true\n")
+    (root / dashboard.RELATIONS_FILE).write_text(
+        "run_id,approach,redo_of,record,note,source\nmm02,multiagent,mm01,placeholder,invalid before any module,ADR 005\n"
+        "mm03,multiagent,mm02,,,ADR 005\nm01c,multiagent,m01b,,trial on the final code,ADR 006 K6\n")
+    board = dashboard.Dashboard(root, tmp_path / ".run.lock")
+    data = board.runs("all")
+    role = {s["run_id"]: (s["role"]["kind"], s["role"]["reason"]) for s in data["runs"]}
+    assert role == {"sm02": ("analysis", ""), "sm03": ("range", ""), "mm03": ("analysis", ""),
+                    "sm01": ("left_out", "not valid"), "sm01b": ("left_out", dashboard.STATS.NOT_MAIN_RUNS["sm01b"]),
+                    "m01c": ("left_out", "not a modules run"), "pilot-sm01b": ("left_out", "starts from ce03f54"),
+                    "mm01": ("no_row", "no row in runs.csv (status stopped)")}
+    assert data["selection"]["analysis_runs"] == {"single": "sm02", "multiagent": "mm03"}
+    used, left_out = dashboard.STATS.select(dashboard.STATS.read_rows([root / "runs.csv"]), dashboard.REPO,
+                                            "v0-ai-baseline", "modules", set(), set())
+    assert data["selection"]["used"] == [r["run_id"] for r in used]                 # the same rule as stats.py
+    assert [rid for rid, _ in left_out] == [rid for rid, _ in data["selection"]["left_out"]][:len(left_out)]
+    links = {s["run_id"]: s["relations"] for s in data["runs"]}
+    assert links["sm01b"]["redo_of"] == "sm01" and links["sm01"]["redone_as"] == ["sm01b"]    # letter suffix
+    assert links["m01c"] == {"redo_of": "m01b", "redone_as": [], "note": "trial on the final code",
+                             "source": "ADR 006 K6"}                                # given, though m01b has no folder
+    assert links["mm01"]["redone_as"] == ["mm02"] and links["mm03"]["redo_of"] == "mm02"
+    [held] = data["placeholders"]
+    assert (held["run_id"], held["placeholder"], held["relations"]["redone_as"]) == ("mm02", True, ["mm03"])
+    assert board.runs("pilot")["placeholders"] == []
+    assert board.run("single/sm02")["role"]["label"] == "Run of the analysis" and not board.run("single/sm02")[
+        "placeholder"]
+
+
 def test_compare_counts_only_finished_runs(tmp_path, monkeypatch):
     root = make_runs(tmp_path, monkeypatch)
     board = dashboard.Dashboard(root, tmp_path / ".run.lock")
@@ -232,3 +581,21 @@ def test_growth_from_pilot_to_full_code():
     assert g["pilot"]["sloc"] < g["full"]["sloc"] and g["pilot"]["modules"] < g["full"]["modules"]
     assert set(g["full"]["primary"]) >= {"mean_cc", "smell_count"}
     assert dashboard.growth([]) is None
+
+
+def test_pipeline_graph_page(tmp_path):
+    # the interactive graph of the whole process (experiments/pipeline-graph.html) at /graph, and the Pipeline page
+    root = tmp_path / "experiments"
+    write_module_run(root)
+    server = dashboard.ThreadingHTTPServer(("127.0.0.1", 0), dashboard.handler_for(
+        dashboard.Dashboard(root, tmp_path / ".run.lock")))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        graph = urllib.request.urlopen(base + "/graph").read().decode("utf-8")
+        assert "Refactoring AI-generated code" in graph and "Multi-Agent" in graph
+        page = urllib.request.urlopen(base + "/").read().decode("utf-8")
+        assert '"pipeline"' in page and 'src="/graph"' in page
+    finally:
+        server.shutdown()
+        server.server_close()
