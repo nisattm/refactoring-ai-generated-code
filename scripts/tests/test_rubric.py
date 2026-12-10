@@ -429,3 +429,78 @@ def test_judge_dry_run_calls_nothing(tmp_path: Path, package, capsys):
                         "--env-file", str(tmp_path / "missing.env")]) == 0
     assert len(list((out / "raw").glob("*.prompt.txt"))) == 2
     assert "--model claude-opus-5-5" in capsys.readouterr().out
+
+
+# --- analysis ------------------------------------------------------------------------------------------------------
+
+def write(path: Path, header: list[str], data: list[list]) -> Path:
+    with path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle, lineterminator="\n")
+        writer.writerow(header)
+        writer.writerows(data)
+    return path
+
+
+@pytest.fixture()
+def judged(tmp_path: Path) -> dict[str, Path]:
+    """Three modules (one per level) with two requirements each, three versions: v0 scores 2, v1 3, v2 4 on every
+    dimension, except that v2 scores 3 on duplication in module 3."""
+    key, scores = [], []
+    modules = {"1": "simple", "2": "medium", "3": "complex"}
+    for module in modules:
+        for r in (1, 2):
+            requirement = f"LIB-M{module}-{r:02d}"
+            for i, version in enumerate(("v0", "v1", "v2")):
+                code = f"U{module}{r}{i}"
+                key.append([code, requirement, module, version])
+                values = [2 + i] * 5
+                if version == "v2" and module == "3":
+                    values[1] = 3
+                scores.append(["judge", requirement, code] + values + [""])
+    paths = {"key": write(tmp_path / "key.csv", ["code", "requirement", "module", "version"], key),
+             "scores": write(tmp_path / "scores.csv", rubric.SCORE_COLUMNS, scores),
+             "modules": write(tmp_path / "modules.csv", ["module_no", "level"], [[m, l] for m, l in modules.items()]),
+             "second": write(tmp_path / "second.csv", rubric.SCORE_COLUMNS, scores[:6])}
+    return paths
+
+
+def analyze(judged: dict[str, Path], out: Path, *extra: str) -> int:
+    return rubric.main(["analyze", "--scores", str(judged["scores"]), "--key", str(judged["key"]),
+                        "--modules-csv", str(judged["modules"]), "--versions", "v0,v1,v2", "--out", str(out),
+                        *extra])
+
+
+def test_analyze_unblinds_and_compares_the_versions(tmp_path: Path, judged):
+    out = tmp_path / "analysis"
+    assert analyze(judged, out, "--second", str(judged["second"])) == 0
+    units = rows(out / "unit_scores.csv")
+    assert len(units) == 18 and {u["level"] for u in units} == {"simple", "medium", "complex"}
+    versions = {r["version"]: r for r in rows(out / "versions.csv")}
+    assert float(versions["v0"]["mean_responsibility"]) == 2 and float(versions["v1"]["mean_mean"]) == 3
+    assert float(versions["v2"]["mean_duplication"]) == pytest.approx((4 * 4 + 3 * 2) / 6)
+    levels = {(r["level"], r["version"]): r for r in rows(out / "levels.csv")}
+    assert levels[("complex", "v2")]["modules"] == "1" and float(levels[("complex", "v2")]["mean_mean"]) == 3.8
+    assert len(rows(out / "modules.csv")) == 9
+    friedman = {(r["layer"], r["score"]): r for r in rows(out / "friedman.csv")}
+    assert friedman[("module", "mean")]["blocks"] == "3" and friedman[("requirement", "mean")]["blocks"] == "6"
+    assert float(friedman[("module", "responsibility")]["friedman_q"]) == pytest.approx(6.0)   # same order everywhere
+    pairs = [r for r in rows(out / "pairwise.csv") if r["layer"] == "module" and r["score"] == "duplication"]
+    assert [(r["a"], r["b"], r["a_higher"], r["b_higher"]) for r in pairs] == [
+        ("v0", "v1", "0", "3"), ("v0", "v2", "0", "3"), ("v1", "v2", "0", "2")]   # module 3: v1 = v2 = 3
+    assert all(float(r["p_holm"]) >= float(r["p"]) for r in pairs)
+    kappa = {r["dimension"]: r for r in rows(out / "consistency.csv")}
+    assert kappa["all"]["units"] == "30" and float(kappa["all"]["kappa"]) == 1.0
+    report = (out / "rubric-week7.md").read_text(encoding="utf-8")
+    assert "not human scores" in report and "## Main test: modules as blocks" in report
+    assert "## Requirement level (exploratory)" in report and "## Consistency of the judge" in report
+
+
+def test_analyze_refuses_missing_codes_and_versions(tmp_path: Path, judged):
+    assert analyze(judged, tmp_path / "a", "--second", "") == 0
+    assert not (tmp_path / "a" / "consistency.csv").exists()
+    assert rubric.main(["analyze", "--scores", str(judged["scores"]), "--key", str(judged["key"]),
+                        "--modules-csv", str(judged["modules"]), "--versions", "v0,v1", "--second", "",
+                        "--out", str(tmp_path / "b")]) == 2                          # v2 is not named
+    key = rows(judged["key"])[1:]
+    write(judged["key"], ["code", "requirement", "module", "version"], [list(r.values()) for r in key])
+    assert analyze(judged, tmp_path / "c", "--second", "") == 2                   # a scored code is not in the key

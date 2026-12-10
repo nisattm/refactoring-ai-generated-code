@@ -12,6 +12,9 @@ judge, kappa.
     python scripts/rubric.py judge   --package <LLM package> --out <judge folder> [--model claude-opus-5-5]
                                      [--effort high] [--env-file .env] [--dry-run]
     python scripts/rubric.py kappa   <scores of rater 1.csv> <scores of rater 2.csv> [--out kappa.csv]
+    python scripts/rubric.py analyze [--scores results/rubric/judge/scores.csv] [--key results/rubric/key.csv]
+                                     [--second results/rubric/judge-round2/scores.csv]
+                                     [--out results/analysis/week7/rubric]
 
 1. ``sample`` draws ``--per-module`` requirement IDs at random from every module's case table with a fixed, recorded
    seed. Common requirements (LIB-TECH, LIB-COM, LIB-IF) and requirements with only static cases are not drawn. A case
@@ -43,6 +46,12 @@ judge, kappa.
    judge can be started again; ``--dry-run`` writes the prompts and prints the command without calling Claude Code.
 6. ``kappa`` compares two score sheets: Cohen's kappa per dimension, unweighted and with quadratic weights (the
    scores 1-5 are ordered). Only units on both sheets count, so the judge's sheet can be compared with a human sheet.
+7. ``analyze`` unblinds the judge's scores with the key and compares the versions: means per version, dimension and
+   complexity level; the main test with the modules as blocks (each module's mean over its sampled requirements;
+   Friedman over the versions, then pairwise Wilcoxon signed-rank with Holm, the tests of stats.py); the same tests
+   with the requirements as blocks (exploratory, requirements of one module are not independent); the kappa between
+   the judge's two rounds (its self-consistency). Writes CSV tables and a report that calls the scores LLM-judge
+   scores (ADR 006, addendum of 9 December 2026).
 
 Standard library only; ``units`` also needs pytest and coverage (Docker image), ``judge`` needs docker and the image.
 Exit codes: 0 done, 2 usage error or missing input, 3 the key would be inside the package, 4 the judge left
@@ -60,6 +69,7 @@ import json
 import os
 import random
 import re
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -72,6 +82,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cost  # noqa: E402  (summarize: tokens and model of a Claude Code result)
 import run_tests  # noqa: E402  (TABLE_MODULES, COMMON_PREFIXES, CHAR_PREFIX, case_id)
+import stats  # noqa: E402  (friedman, wilcoxon, holm: the tests of the analysis of the runs)
 
 DIMENSIONS = ("responsibility", "duplication", "abstraction", "error_handling", "readability")
 DIMENSION_TEXT = {
@@ -756,12 +767,29 @@ def read_scores(path: Path) -> dict[tuple[str, str], dict[str, int]]:
     return scores
 
 
+KAPPA_COLUMNS = ["dimension", "units", "kappa", "kappa_quadratic", "exact_agreement"]
+
+
 def cmd_kappa(args) -> int:
     try:
         first, second = read_scores(Path(args.rater1)), read_scores(Path(args.rater2))
     except (OSError, ValueError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    rows = agreement(first, second)
+    unscored = sorted(set(first) ^ set(second))
+    for r in rows:
+        print(f"{r['dimension']:15} n={r['units']:4}  kappa={_f(r['kappa'])}  quadratic={_f(r['kappa_quadratic'])}"
+              f"  agreement={_f(r['exact_agreement'])}")
+    if unscored:
+        print(f"warning: {len(unscored)} unit(s) are on only one sheet", file=sys.stderr)
+    if args.out:
+        write_rows(Path(args.out), KAPPA_COLUMNS, rows)
+    return 0
+
+
+def agreement(first: dict, second: dict) -> list[dict]:
+    """Cohen's kappa per dimension and pooled over the dimensions, on the units of both sheets."""
     rows = []
     pooled_a: list[int] = []
     pooled_b: list[int] = []
@@ -779,14 +807,247 @@ def cmd_kappa(args) -> int:
                  "kappa_quadratic": cohen_kappa(pooled_a, pooled_b, [1, 2, 3, 4, 5], True),
                  "exact_agreement": sum(x == y for x, y in zip(pooled_a, pooled_b)) / len(pooled_a)
                  if pooled_a else None})
-    unscored = sorted(set(first) ^ set(second))
-    for r in rows:
-        print(f"{r['dimension']:15} n={r['units']:4}  kappa={_f(r['kappa'])}  quadratic={_f(r['kappa_quadratic'])}"
-              f"  agreement={_f(r['exact_agreement'])}")
-    if unscored:
-        print(f"warning: {len(unscored)} unit(s) are on only one sheet", file=sys.stderr)
-    if args.out:
-        write_rows(Path(args.out), ["dimension", "units", "kappa", "kappa_quadratic", "exact_agreement"], rows)
+    return rows
+
+
+# --- 7. analysis ---------------------------------------------------------------------------------------------------
+
+VERSION_LABELS = {"baseline": "Starting code", "sm02": "Single", "im01": "Iterative", "mm03": "Multi-Agent"}
+SCORES = DIMENSIONS + ("mean",)
+LEVELS = ("simple", "medium", "complex")
+
+
+def unblind(scores: dict, key: list[dict], levels: dict[str, str]) -> list[dict]:
+    """One row per scored unit: requirement, module, level, version, code, the five scores and their mean."""
+    by_code = {r["code"]: r for r in key}
+    units = []
+    for (requirement, code), values in sorted(scores.items()):
+        if code not in by_code:
+            raise ValueError(f"code {code} is not in the key")
+        if set(values) != set(DIMENSIONS):
+            raise ValueError(f"{code} has no score for {', '.join(sorted(set(DIMENSIONS) - set(values)))}")
+        k = by_code[code]
+        if k["requirement"] != requirement:
+            raise ValueError(f"code {code} belongs to {k['requirement']} in the key, not to {requirement}")
+        units.append({"requirement": requirement, "module": k["module"], "level": levels.get(k["module"], ""),
+                      "version": k["version"], "code": code, **values,
+                      "mean": sum(values.values()) / len(DIMENSIONS)})
+    return units
+
+
+def _mean(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+def blocks_of(units: list[dict], field: str, versions: list[str]) -> dict[str, dict[str, dict[str, float]]]:
+    """block (requirement or module) -> version -> score -> mean over the block's units of that version. Only
+    blocks with units of every version are kept (complete blocks, as the Friedman test needs)."""
+    groups: dict[str, dict[str, list[dict]]] = {}
+    for u in units:
+        groups.setdefault(u[field], {}).setdefault(u["version"], []).append(u)
+    return {b: {v: {s: _mean([u[s] for u in by_version[v]]) for s in SCORES} for v in versions}
+            for b, by_version in groups.items() if all(v in by_version for v in versions)}
+
+
+def block_tests(blocks: dict, versions: list[str], layer: str) -> tuple[list[dict], list[dict]]:
+    """Friedman test over the versions (blocks as blocks) and pairwise Wilcoxon signed-rank tests with the Holm
+    correction over the pairs of a score."""
+    order = sorted(blocks, key=lambda b: (0, int(b), "") if b.isdigit() else (1, 0, b))
+    friedman_rows, pair_rows = [], []
+    pairs = [(a, b) for i, a in enumerate(versions) for b in versions[i + 1:]]
+    for s in SCORES:
+        f = stats.friedman([[blocks[b][v][s] for v in versions] for b in order])
+        friedman_rows.append({"layer": layer, "score": s, "blocks": len(order), "friedman_q": f["q"], "p": f["p"],
+                              "p_method": f["p_method"]})
+        results = []
+        for a, b in pairs:
+            xa, xb = [blocks[k][a][s] for k in order], [blocks[k][b][s] for k in order]
+            w = stats.wilcoxon(xa, xb)
+            results.append({"layer": layer, "score": s, "a": a, "b": b, "blocks": len(order),
+                            "a_higher": sum(x > y for x, y in zip(xa, xb)),
+                            "b_higher": sum(y > x for x, y in zip(xa, xb)),
+                            "median_b_minus_a": statistics.median(y - x for x, y in zip(xa, xb)),
+                            "w_plus": w["w_plus"], "p": w["p"], "p_method": w["p_method"]})
+        for r, adjusted in zip(results, stats.holm([r["p"] for r in results])):
+            r["p_holm"] = adjusted
+        pair_rows += results
+    return friedman_rows, pair_rows
+
+
+def _n(value, digits: int = 2) -> str:
+    if value is None or value == "":
+        return "–"
+    if isinstance(value, float):
+        return f"{value:.{digits}f}"
+    return str(value)
+
+
+def _p(value: float | None) -> str:
+    if value is None:
+        return "–"
+    return f"{value:.3f}" if value >= 0.001 else f"{value:.1e}"
+
+
+def _table(header: list[str], rows: list[list]) -> list[str]:
+    return (["| " + " | ".join(header) + " |", "|" + "---|" * len(header)] +
+            ["| " + " | ".join(_n(c) for c in row) + " |" for row in rows])
+
+
+def _shown(path: str) -> str:
+    """A path as the report shows it: relative to the repository when it lies inside, with forward slashes."""
+    resolved = Path(path).resolve()
+    try:
+        return resolved.relative_to(REPO.resolve()).as_posix()
+    except ValueError:
+        return resolved.as_posix()
+
+
+def cmd_analyze(args) -> int:
+    versions = [v.strip() for v in args.versions.split(",") if v.strip()]
+    try:
+        scores = read_scores(Path(args.scores))
+        key = read_rows(Path(args.key))
+        levels = module_levels(Path(args.modules_csv))
+        units = unblind(scores, key, levels)
+        second = read_scores(Path(args.second)) if args.second else None
+    except (OSError, ValueError, KeyError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    missing = sorted({u["version"] for u in units} - set(versions))
+    if missing or len(versions) < 2:
+        print(f"error: --versions must name every version of the key ({', '.join(missing) or 'at least two'})",
+              file=sys.stderr)
+        return 2
+    label = {v: VERSION_LABELS.get(v, v) for v in versions}
+    name = {v: f"{label[v]} ({v})" if label[v] != v else v for v in versions}
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    write_rows(out / "unit_scores.csv", ["requirement", "module", "level", "version", "code"] + list(SCORES), units)
+
+    version_rows = []
+    for v in versions:
+        us = [u for u in units if u["version"] == v]
+        version_rows.append({"version": v, "approach": label[v], "units": len(us),
+                             **{f"mean_{s}": _mean([u[s] for u in us]) for s in SCORES},
+                             "median_unit_mean": statistics.median(u["mean"] for u in us) if us else None})
+    write_rows(out / "versions.csv", ["version", "approach", "units"] + [f"mean_{s}" for s in SCORES] +
+               ["median_unit_mean"], version_rows)
+
+    level_rows = []
+    for level in LEVELS:
+        for v in versions:
+            us = [u for u in units if u["version"] == v and u["level"] == level]
+            if us:
+                level_rows.append({"level": level, "version": v, "approach": label[v],
+                                   "modules": len({u["module"] for u in us}), "units": len(us),
+                                   **{f"mean_{s}": _mean([u[s] for u in us]) for s in SCORES}})
+    write_rows(out / "levels.csv", ["level", "version", "approach", "modules", "units"] +
+               [f"mean_{s}" for s in SCORES], level_rows)
+
+    modules = blocks_of(units, "module", versions)
+    module_rows = [{"module": m, "level": levels.get(m, ""), "version": v, **modules[m][v]}
+                   for m in sorted(modules, key=int) for v in versions]
+    write_rows(out / "modules.csv", ["module", "level", "version"] + list(SCORES), module_rows)
+    friedman_rows, pair_rows = block_tests(modules, versions, "module")
+    requirements = blocks_of(units, "requirement", versions)
+    f2, p2 = block_tests(requirements, versions, "requirement")
+    friedman_rows += f2
+    pair_rows += p2
+    write_rows(out / "friedman.csv", ["layer", "score", "blocks", "friedman_q", "p", "p_method"], friedman_rows)
+    write_rows(out / "pairwise.csv", ["layer", "score", "a", "b", "blocks", "a_higher", "b_higher",
+                                      "median_b_minus_a", "w_plus", "p", "p_method", "p_holm"], pair_rows)
+    kappa_rows = agreement(scores, second) if second is not None else []
+    if kappa_rows:
+        write_rows(out / "consistency.csv", KAPPA_COLUMNS, kappa_rows)
+
+    record_path = Path(args.scores).parent / "judge.json"
+    record = json.loads(record_path.read_text(encoding="utf-8")) if record_path.is_file() else {}
+    model = record.get("model") or (read_rows(Path(args.scores))[0].get("rater") if units else "")
+    pretty = {s: s.replace("_", " ") for s in SCORES}
+    pretty["mean"] = "mean of the five"
+    report = [
+        "# Design and logic rubric: scores of the LLM judge", "",
+        f"**These are scores of an LLM judge ({model}), not human scores.** The rubric was scored only by the judge "
+        "(`scripts/rubric.py judge`; ADR 006, addendum of 9 December 2026); the judge is from the family of the "
+        "model that wrote the code, and no human score checks it (ADR 006, threats 10 and 11).", "",
+        f"Sources: scores `{_shown(args.scores)}`, key `{_shown(args.key)}`, levels `{_shown(args.modules_csv)}`"
+        + (f", second round `{_shown(args.second)}`" if args.second else "") + ". "
+        f"{len(units)} units = {len(requirements)} requirements × {len(versions)} versions, in {len(modules)} "
+        "modules. Scale 1–5, higher is better; \"mean of the five\" is the mean of a unit's five dimensions."]
+    if record:
+        calls = record.get("calls", {}).values()
+        usd = sum(c.get("usd_list_price") or 0 for c in calls)
+        report += ["", f"Judge: `{record.get('model')}`, effort `{record.get('effort')}`, Claude Code "
+                   f"{record.get('claude_code_version', '–')}, account label `{record.get('account', '–')}`; "
+                   f"{len(record.get('scored_requirements', []))} requirements scored, "
+                   f"{len(record.get('failed_requirements', []))} failed; {usd:.2f} USD at list price."]
+    ranked = sorted(version_rows, key=lambda r: -(r["mean_mean"] or 0))
+    main_pairs = [r for r in pair_rows if r["layer"] == "module" and r["score"] == "mean"]
+    clear = [r for r in main_pairs if r["p_holm"] is not None and r["p_holm"] < 0.05]
+    unclear = [r for r in main_pairs if r not in clear]
+
+    def pair_text(r: dict) -> str:
+        high, low = (r["b"], r["a"]) if r["b_higher"] >= r["a_higher"] else (r["a"], r["b"])
+        return f"{label[high]} over {label[low]} (p Holm {_p(r['p_holm'])})"
+
+    report += ["", "## Summary", "",
+               "- Mean of the five dimensions: " + ", ".join(f"{name[r['version']]} {_n(r['mean_mean'])}"
+                                                             for r in ranked) + ".",
+               "- Main test (modules as blocks, mean of the five), differences with p Holm < 0.05: "
+               + ("; ".join(pair_text(r) for r in clear) or "none") + "."
+               + (" Not clear: " + "; ".join(f"{label[r['a']]} – {label[r['b']]} (p Holm {_p(r['p_holm'])})"
+                                             for r in unclear) + "." if unclear else "")]
+    if kappa_rows:
+        pooled = kappa_rows[-1]
+        report += [f"- Self-consistency of the judge over {pooled['units']} scores: kappa {_n(pooled['kappa'])}, "
+                   f"quadratic {_n(pooled['kappa_quadratic'])}."]
+    report += ["", "## Versions", ""]
+    report += _table(["Version", "Units"] + [pretty[s] for s in SCORES] + ["Median (unit mean)"],
+                     [[name[r["version"]], r["units"]] + [r[f"mean_{s}"] for s in SCORES] + [r["median_unit_mean"]]
+                      for r in version_rows])
+    report += ["", "## Complexity levels (mean of the five)", "",
+               "Levels of the starting measurement's modules.csv. The simple level has two modules and is "
+               "descriptive only (ADR 003, D3).", ""]
+    report += _table(["Level", "Modules", "Units per version"] + [name[v] for v in versions],
+                     [[level, next(r["modules"] for r in level_rows if r["level"] == level),
+                       next(r["units"] for r in level_rows if r["level"] == level)] +
+                      [next((r["mean_mean"] for r in level_rows if r["level"] == level and r["version"] == v), None)
+                       for v in versions]
+                      for level in LEVELS if any(r["level"] == level for r in level_rows)])
+
+    def tests_section(layer: str) -> list[str]:
+        lines = _table(["Score", "Blocks", "Friedman Q", "p"],
+                       [[pretty[r["score"]], r["blocks"], r["friedman_q"], _p(r["p"])]
+                        for r in friedman_rows if r["layer"] == layer])
+        lines += ["", "Pairs (Wilcoxon signed-rank; Holm over the pairs of a score):", ""]
+        lines += _table(["Score", "A – B", "A higher", "B higher", "Median B − A", "p", "p Holm"],
+                        [[pretty[r["score"]], f"{label[r['a']]} – {label[r['b']]}", r["a_higher"], r["b_higher"],
+                          r["median_b_minus_a"], _p(r["p"]), _p(r["p_holm"])]
+                         for r in pair_rows if r["layer"] == layer])
+        return lines
+
+    report += ["", "## Main test: modules as blocks", "",
+               f"Each module's value is the mean over its sampled requirements' units of a version; the {len(modules)} "
+               "modules are the blocks of a Friedman test over the versions, followed by Wilcoxon signed-rank tests "
+               "of each pair with the Holm correction. Modules are refactored in one run and depend on each other, "
+               "so the p-values describe this sample of code, not a population of runs (one run per approach).", ""]
+    report += tests_section("module")
+    report += ["", "## Requirement level (exploratory)", "",
+               f"The same tests with the {len(requirements)} requirements as blocks. Requirements of one module are "
+               "not independent, so these p-values are exploratory and the module level is the main test.", ""]
+    report += tests_section("requirement")
+    if kappa_rows:
+        report += ["", "## Consistency of the judge", "",
+                   "Cohen's kappa between the judge's two rounds on the units scored twice (separate calls). This "
+                   "is the judge's self-consistency, not agreement between raters.", ""]
+        report += _table(["Dimension", "Units", "Kappa", "Quadratic kappa", "Exact agreement"],
+                         [[r["dimension"].replace("_", " "), r["units"], r["kappa"], r["kappa_quadratic"],
+                           r["exact_agreement"]] for r in kappa_rows])
+    report += ["", "## Files", "", "`unit_scores.csv` (unblinded scores), `versions.csv`, `levels.csv`, "
+               "`modules.csv` (module means), `friedman.csv` and `pairwise.csv` (layer `module` and "
+               "`requirement`)" + (", `consistency.csv`" if kappa_rows else "") + "."]
+    (out / args.report).write_text("\n".join(report) + "\n", encoding="utf-8", newline="\n")
+    print(f"{len(units)} units, {len(modules)} modules -> {out / args.report}")
     return 0
 
 
@@ -852,9 +1113,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("rater1")
     p.add_argument("rater2")
     p.add_argument("--out", default="")
+    p = sub.add_parser("analyze", help="unblind the judge's scores and compare the versions")
+    rubric_dir = REPO / "results" / "rubric"
+    p.add_argument("--scores", default=str(rubric_dir / "judge" / "scores.csv"))
+    p.add_argument("--key", default=str(rubric_dir / "key.csv"))
+    p.add_argument("--second", default=str(rubric_dir / "judge-round2" / "scores.csv"),
+                   help="scores of the second round, for the judge's consistency ('' for none)")
+    p.add_argument("--modules-csv", default=str(BASELINE / "modules.csv"), help="level of every module")
+    p.add_argument("--versions", default=",".join(VERSION_LABELS), help="versions in the order of the tables")
+    p.add_argument("--out", default=str(REPO / "results" / "analysis" / "week7" / "rubric"))
+    p.add_argument("--report", default="rubric-week7.md", help="file name of the report in --out")
     args = parser.parse_args(argv)
     return {"sample": cmd_sample, "units": cmd_units, "package": cmd_package, "human": cmd_human,
-            "subset": cmd_subset, "judge": cmd_judge, "kappa": cmd_kappa}[args.command](args)
+            "subset": cmd_subset, "judge": cmd_judge, "kappa": cmd_kappa, "analyze": cmd_analyze}[args.command](args)
 
 
 if __name__ == "__main__":
