@@ -333,6 +333,10 @@ codes = re.findall(r"===== UNIT (U\w+) =====", prompt)
 mode = Path(sys.argv[2]).read_text().strip()
 if mode == "limit":
     sys.stderr.write("Claude usage limit reached"); sys.exit(1)
+if mode == "session":                                     # what Claude Code printed on 9 December 2026
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429,
+                      "result": "You've hit your session limit · resets 5:50pm (UTC)", "modelUsage": {}}))
+    sys.exit(1)
 units = [{"code": c, "responsibility": 4, "duplication": 3, "abstraction": 4, "error_handling": 2,
           "readability": 5, "note": "fine"} for c in codes]
 if mode == "bad":
@@ -389,9 +393,34 @@ def test_judge_unusable_answer_and_usage_limit_leave_work(tmp_path: Path, packag
     log.unlink()
     assert rubric.main(["judge", "--package", str(package), "--out", str(out), "--claude-command", command]) == 4
     assert log.read_text() == "x"                                               # stops at the usage limit
+    command, log = fake(tmp_path, "session")
+    log.unlink()
+    assert rubric.main(["judge", "--package", str(package), "--out", str(out), "--claude-command", command]) == 4
+    assert log.read_text() == "x"                                               # stops at the session limit too
     command, _ = fake(tmp_path, "ok")
     assert rubric.main(["judge", "--package", str(package), "--out", str(out), "--claude-command", command]) == 0
     assert len(rows(out / "scores.csv")) == 6
+
+
+def test_judge_interrupted_run_keeps_its_record(tmp_path: Path, package, capsys):
+    """An answer saved by a run stopped before its end (Ctrl+C) gets its judge.json entry from the answer."""
+    import json
+    command, log = fake(tmp_path, "ok")
+    out = tmp_path / "judge"
+    assert rubric.main(["judge", "--package", str(package), "--out", str(out), "--claude-command", command,
+                        "--requirements", "LIB-SRCH-01", "--account", "test-account"]) == 0
+    record = json.loads((out / "judge.json").read_text(encoding="utf-8"))
+    assert record["account"] == "test-account" and set(record["calls"]) == {"LIB-SRCH-01"}
+    del record["calls"]["LIB-SRCH-01"]                                        # as if judge.json was never written
+    (out / "judge.json").write_text(json.dumps(record), encoding="utf-8")
+    capsys.readouterr()
+    assert rubric.main(["judge", "--package", str(package), "--out", str(out), "--claude-command", command]) == 0
+    assert log.read_text() == "xx"                                              # only LIB-SRCH-02 asked
+    printed = capsys.readouterr().out
+    assert "[1/2] LIB-SRCH-01: already scored" in printed and "[2/2] LIB-SRCH-02: asking" in printed
+    calls = json.loads((out / "judge.json").read_text(encoding="utf-8"))["calls"]
+    assert calls["LIB-SRCH-01"]["recovered_from_answer"] and calls["LIB-SRCH-01"]["models"] == ["claude-opus-5-5"]
+    assert "recovered_from_answer" not in calls["LIB-SRCH-02"] and calls["LIB-SRCH-02"]["at"]
 
 
 def test_judge_dry_run_calls_nothing(tmp_path: Path, package, capsys):

@@ -168,7 +168,7 @@ Each approach is represented by its **first valid main run** (rule: the lowest r
 7. **One run per approach.** A difference between approaches cannot be tested; it is only compared with Single's range over four runs. The run-to-run spread of Iterative and Multi-Agent is unknown.
 8. **Different accounts and computers.** Single ran on exp-1, Iterative on exp-2 and Multi-Agent on nisa-max, each on its own computer with its own build of the Docker image. Model (claude-sonnet-5-5), effort (high) and Claude Code version (2.1.308) are the same in all three. The number of usage-limit cuts depends on the account.
 9. **The shell rule changed between runs** (#207, see above).
-10. **The LLM judge is from the family of the model that wrote the code** (Claude Opus 5.5 judging code of Claude Sonnet 5.5); a judge of another vendor needs an account the team does not have. Its scores are reported next to the human scores and are not used without them.
+10. **The LLM judge is from the family of the model that wrote the code** (Claude Opus 5.5 judging code of Claude Sonnet 5.5); a judge of another vendor needs an account the team does not have. Its scores are reported next to the human scores and are not used without them. *Changed on 9 December 2026 (addendum below): no human scores exist; the judge's scores are the only rubric scores (threat 11).*
 
 ## Addendum (2026-12-09): rubric scored by the LLM judge only
 

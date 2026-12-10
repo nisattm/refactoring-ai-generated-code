@@ -95,7 +95,8 @@ LINES_MARK = re.compile(r"^# lines (\d+)-(\d+)$", re.M)
 JUDGE_MODEL = "claude-opus-5-5"            # decision of 8 December 2026 (ADR 006); the code was written by Sonnet 5.5
 JUDGE_EFFORT = "high"
 JUDGE_FLAGS = ("--safe-mode", "--permission-mode", "dontAsk", "--output-format", "json", "--tools", "")
-LIMIT_PATTERN = re.compile(r"usage limit|rate.?limit|limit reached|quota|too many requests|\b429\b", re.I)
+LIMIT_PATTERN = re.compile(r"usage limit|session limit|weekly limit|hit your .{0,20}limit|rate.?limit|limit reached|"
+                           r"quota|too many requests|\b429\b", re.I)
 
 
 # --- 1. sampling ---------------------------------------------------------------------------------------------------
@@ -600,6 +601,20 @@ def judge_call(args, prompt: str) -> tuple[dict | None, str]:
         return None, (proc.stderr or proc.stdout)[-2000:]
 
 
+def call_entry(result: dict, prompt: str, model: str, seconds: float | None, at: str | None) -> dict:
+    """Record of one judge call. ``seconds`` None: the entry is rebuilt from a saved answer after an interrupted
+    run; its time is then Claude Code's own duration_ms and the moment of the call is unknown."""
+    summary = cost.summarize(result, expected_model=model)
+    entry = {"prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(), "seconds": seconds, "at": at,
+             "models": sorted(result.get("modelUsage") or {}), "problems": summary.get("note", ""),
+             "output_tokens": summary.get("output_tokens"), "usd_list_price": summary.get("usd")}
+    if seconds is None:
+        duration = result.get("duration_ms")
+        entry["seconds"] = round(duration / 1000, 1) if isinstance(duration, (int, float)) else None
+        entry["recovered_from_answer"] = True
+    return entry
+
+
 def cmd_judge(args) -> int:
     package, out = Path(args.package).resolve(), Path(args.out).resolve()
     if out == package or package in out.parents:
@@ -625,47 +640,64 @@ def cmd_judge(args) -> int:
     record.update({"model": args.model, "effort": args.effort, "flags": list(JUDGE_FLAGS), "package": str(package),
                    "prompt_template_sha256": hashlib.sha256(judge_template().encode("utf-8")).hexdigest(),
                    "image": None if args.claude_command else args.image})
+    if args.account:
+        record["account"] = args.account
     if not args.dry_run:
         record["claude_code_version"] = claude_version(args)
+
+    def save_record() -> None:
+        """judge.json after every call, so an interrupted run keeps the record of the calls made so far."""
+        record_path.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8",
+                               newline="\n")
+
     scores: dict[str, dict[str, dict]] = {}
     failed: list[str] = []
-    for requirement, codes in codes_by_requirement.items():
-        if only is not None and requirement not in only:
-            continue
+    selected = [r for r in codes_by_requirement if only is None or r in only]
+    for number, requirement in enumerate(selected, 1):
+        codes = codes_by_requirement[requirement]
         units = [(c, (package / "units" / requirement / f"{c}.py.txt").read_text(encoding="utf-8")) for c in codes]
         prompt = judge_prompt(requirement, units)
         if args.dry_run:
             (raw / f"{requirement}.prompt.txt").write_text(prompt, encoding="utf-8", newline="\n")
             continue
         raw_file = raw / f"{requirement}.json"
+        progress = f"[{number}/{len(selected)}] {requirement}"
         if raw_file.is_file():
             result = json.loads(raw_file.read_text(encoding="utf-8"))
+            if "models" not in record["calls"].get(requirement, {}):
+                # answer saved by a run that was interrupted before it wrote judge.json: record it from the answer
+                record["calls"][requirement] = call_entry(result, prompt, args.model, None, None)
+                save_record()
+            print(f"{progress}: already scored", flush=True)
         else:
+            print(f"{progress}: asking {args.model} ...", end=" ", flush=True)
             started = time.monotonic()
             result, stderr = judge_call(args, prompt)
-            entry = {"prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
-                     "seconds": round(time.monotonic() - started, 1),
-                     "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+            seconds = round(time.monotonic() - started, 1)
+            at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            print(f"{seconds} s", flush=True)
             if result is None:
+                entry = {"prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(), "seconds": seconds,
+                         "at": at}
                 entry["error"] = ("usage limit: " if LIMIT_PATTERN.search(stderr or "") else "") + stderr.strip()[-500:]
                 record["calls"][requirement] = entry
+                save_record()
                 failed.append(requirement)
                 print(f"{requirement}: no result ({entry['error'][:120]})", file=sys.stderr)
                 if LIMIT_PATTERN.search(stderr or ""):
                     break
                 continue
-            summary = cost.summarize(result, expected_model=args.model)
-            entry.update({"models": sorted(result.get("modelUsage") or {}), "problems": summary.get("note", ""),
-                          "output_tokens": summary.get("output_tokens"), "usd_list_price": summary.get("usd")})
-            record["calls"][requirement] = entry
+            record["calls"][requirement] = call_entry(result, prompt, args.model, seconds, at)
             if result.get("is_error") or result.get("subtype") != "success":
+                save_record()
                 failed.append(requirement)
                 print(f"{requirement}: the call returned an error; not saved, start the judge again", file=sys.stderr)
-                if LIMIT_PATTERN.search(str(result.get("result") or "")):
+                if result.get("api_error_status") == 429 or LIMIT_PATTERN.search(str(result.get("result") or "")):
                     break
                 continue
             raw_file.write_text(json.dumps(result, ensure_ascii=False, indent=1) + "\n", encoding="utf-8",
                                 newline="\n")
+            save_record()
         try:
             scores[requirement] = parse_judge(str(result.get("result") or ""), codes)
         except (ValueError, json.JSONDecodeError) as exc:
@@ -682,8 +714,8 @@ def cmd_judge(args) -> int:
     write_rows(out / "scores.csv", SCORE_COLUMNS, score_rows)
     record["scored_requirements"] = sorted(scores)
     record["failed_requirements"] = sorted(set(failed))
-    record_path.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
-    todo = [r for r in codes_by_requirement if (only is None or r in only) and r not in scores]
+    save_record()
+    todo = [r for r in selected if r not in scores]
     print(f"{len(score_rows)} units of {len(scores)} requirements scored by {args.model} -> {out / 'scores.csv'}"
           + (f"; {len(todo)} requirement(s) left, start the judge again" if todo else ""))
     return 4 if todo else 0
@@ -813,6 +845,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--claude-command", default="", help="run this command instead of claude in docker (tests)")
     p.add_argument("--timeout", type=int, default=1800, help="seconds per call")
     p.add_argument("--requirements", default="", help="only these requirements, comma-separated")
+    p.add_argument("--account", default="", help="label of the account the judge runs with, written to judge.json "
+                   "(a name, never the token)")
     p.add_argument("--dry-run", action="store_true", help="write the prompts, call nothing")
     p = sub.add_parser("kappa", help="agreement of two raters")
     p.add_argument("rater1")
