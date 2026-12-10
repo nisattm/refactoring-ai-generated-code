@@ -1,0 +1,13 @@
+layer,score,blocks,friedman_q,p,p_method
+module,responsibility,29,60.33984375,4.973224835504567e-13,chi-square approximation
+module,duplication,29,60.07954545454545,5.652650193351914e-13,chi-square approximation
+module,abstraction,29,52.09411764705882,2.8598907307900637e-11,chi-square approximation
+module,error_handling,29,36.189655172413794,6.827898595197748e-08,chi-square approximation
+module,readability,29,54.35769230769231,9.412989850502045e-12,chi-square approximation
+module,mean,29,54.159010600706715,1.037775554051898e-11,chi-square approximation
+requirement,responsibility,87,150.3703125,2.1922118725975614e-32,chi-square approximation
+requirement,duplication,87,157.76956521739132,5.55204389549325e-34,chi-square approximation
+requirement,abstraction,87,139.16335877862596,5.725994203662093e-30,chi-square approximation
+requirement,error_handling,87,62.58188153310105,1.64991632029418e-13,chi-square approximation
+requirement,readability,87,139.19131832797427,5.6470622390826375e-30,chi-square approximation
+requirement,mean,87,153.44884910485933,4.750406034230411e-33,chi-square approximation

@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 4419,
+ "stop_reason": "end_turn",
+ "session_id": "ba078e64-b3ca-4d7a-8287-e1fa56adf4f5",
+ "total_cost_usd": 0.1198774,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 13804,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 457,
+  "output_tokens_details": {
+   "thinking_tokens": 0
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 13804,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 457,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 13804,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 13804
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 457,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 13804,
+   "webSearchRequests": 0,
+   "costUSD": 0.1198774,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 0,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"UDVQEQ\", \"responsibility\": 5, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 5, \"readability\": 5, \"note\": \"create_thread cleanly split into validation, loading and rule-check helpers with shared error factories; thin wrapper for not-closed filter is slightly extra.\"}, {\"code\": \"UMV3FE\", \"responsibility\": 2, \"duplication\": 3, \"abstraction\": 2, \"error_handling\": 4, \"readability\": 3, \"note\": \"create_thread and to_out are long monolithic functions inlining validation, loading, rule checks and staff detail assembly, with open_thread_count in threads module.\"}, {\"code\": \"UMYN8H\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 4, \"note\": \"Good decomposition and named constants, but _load_references also does category validation, require_active_branch re-queries the branch, and the audit wrapper adds a needless positional-arg layer.\"}, {\"code\": \"U7S2GD\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Creation split into clear helpers and overdue rule moved to the model, but to_out stays monolithic and the double-check on due_at plus inline error construction remain.\"}]}",
+ "ttft_ms": 4753,
+ "type": "result",
+ "duration_ms": 4782,
+ "uuid": "07abe03e-f93c-4813-812c-d8b41550c445",
+ "ttft_stream_ms": 1123,
+ "time_to_request_ms": 364,
+ "first_content_frame_ms": 1124,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

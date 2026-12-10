@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 3687,
+ "stop_reason": "end_turn",
+ "session_id": "7c2afaff-4602-49c9-ad14-c75820843b9d",
+ "total_cost_usd": 0.1139494,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 13178,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 411,
+  "output_tokens_details": {
+   "thinking_tokens": 0
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 13178,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 411,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 13178,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 13178
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 411,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 13178,
+   "webSearchRequests": 0,
+   "costUSD": 0.1139494,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 0,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"UYF36G\", \"responsibility\": 5, \"duplication\": 4, \"abstraction\": 5, \"error_handling\": 4, \"readability\": 5, \"note\": \"Well decomposed: base/viewer fields split, open-limit check extracted, status constant used, audit helper wraps entity details.\"}, {\"code\": \"UQ8LXB\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Good helpers for formatting and supported ids, but open-limit check inlined in suggest and viewer logic inlined in to_outs.\"}, {\"code\": \"UKUUGD\", \"responsibility\": 2, \"duplication\": 2, \"abstraction\": 2, \"error_handling\": 4, \"readability\": 3, \"note\": \"Large to_outs builds all fields inline with repeated None-guards, and suggest inlines the open-count query and raw audit record call.\"}, {\"code\": \"U5KP8J\", \"responsibility\": 5, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Presentation moved to views module with extracted helpers and open-limit check, though _optional is typed loosely with Any.\"}]}",
+ "ttft_ms": 4128,
+ "type": "result",
+ "duration_ms": 4174,
+ "uuid": "850a209c-083e-488e-93fd-39a242586b06",
+ "ttft_stream_ms": 1216,
+ "time_to_request_ms": 468,
+ "first_content_frame_ms": 1216,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

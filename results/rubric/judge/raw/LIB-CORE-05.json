@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 5265,
+ "stop_reason": "end_turn",
+ "session_id": "fc0b765b-52bc-4cc4-8604-72b28b3c085c",
+ "total_cost_usd": 0.0431734,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 4026,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 533,
+  "output_tokens_details": {
+   "thinking_tokens": 141
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 4026,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 533,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 4026,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 4026
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 533,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 4026,
+   "webSearchRequests": 0,
+   "costUSD": 0.0431734,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 141,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"UCNFBS\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 5, \"error_handling\": 4, \"readability\": 5, \"note\": \"Clean separation: day_reason holds the rule, is_working_day reuses it, and a plain loop counts working days clearly.\"}, {\"code\": \"UN2NQJ\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 5, \"error_handling\": 4, \"readability\": 5, \"note\": \"Same as the other loop-based units: single-source day rule, strict date parsing, and straightforward counting loop.\"}, {\"code\": \"UAED6R\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 5, \"error_handling\": 4, \"readability\": 5, \"note\": \"Well-factored calendar helpers with one clear rule location and a readable explicit loop.\"}, {\"code\": \"UQ8T9L\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 5, \"error_handling\": 4, \"readability\": 4, \"note\": \"Concise generator-based count reuses is_working_day, though summing booleans on a long line is slightly less obvious than a loop.\"}]}",
+ "ttft_ms": 2417,
+ "type": "result",
+ "duration_ms": 5597,
+ "uuid": "c6e16a71-e3ab-4da7-8f25-f0644666a272",
+ "ttft_stream_ms": 1088,
+ "time_to_request_ms": 331,
+ "first_content_frame_ms": 1088,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

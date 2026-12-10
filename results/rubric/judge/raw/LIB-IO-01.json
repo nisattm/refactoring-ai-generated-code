@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 8611,
+ "stop_reason": "end_turn",
+ "session_id": "2fb7d770-5e9e-4b75-bd49-4ee250ba840d",
+ "total_cost_usd": 0.2282774,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 26149,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 939,
+  "output_tokens_details": {
+   "thinking_tokens": 512
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 26149,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 939,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 26149,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 26149
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 939,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 26149,
+   "webSearchRequests": 0,
+   "costUSD": 0.2282774,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 512,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"UR9T2S\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Small focused functions, named status constants, a unique-check table and raise_if_any keep each rule in one place, though check functions take long parameter lists.\"}, {\"code\": \"U937FS\", \"responsibility\": 5, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Checks are cleanly moved into a separate module with a _Checker class and _present helper, but status values are magic strings and a private regex is imported locally.\"}, {\"code\": \"UPJMMP\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Well-structured _ConsistencyChecks class and small write helpers, but everything sits in one importer module and status values are magic strings.\"}, {\"code\": \"UR8W86\", \"responsibility\": 2, \"duplication\": 3, \"abstraction\": 2, \"error_handling\": 3, \"readability\": 2, \"note\": \"Monolithic ~95-line consistency function and ~120-line _write with inlined e-mail and creator logic; it also builds an unused members dict.\"}]}",
+ "ttft_ms": 5875,
+ "type": "result",
+ "duration_ms": 8947,
+ "uuid": "3195c16c-e151-493f-8caa-7ea2074c1ae6",
+ "ttft_stream_ms": 1614,
+ "time_to_request_ms": 332,
+ "first_content_frame_ms": 1614,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

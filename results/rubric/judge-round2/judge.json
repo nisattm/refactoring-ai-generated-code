@@ -1,0 +1,143 @@
+{
+ "calls": {
+  "LIB-CORE-10": {
+   "prompt_sha256": "7cff71657422aac42a37d81f59046ee710883c4ab03049535dfc766787b9b3cf",
+   "seconds": 10.4,
+   "at": "2026-12-10T18:44:12+00:00",
+   "models": [
+    "claude-opus-5-5"
+   ],
+   "problems": "",
+   "output_tokens": 615,
+   "usd_list_price": 0.0338774
+  },
+  "LIB-CAT-12": {
+   "prompt_sha256": "7b87f2f600488f3173130e01a1bcda320f9a1406aed1725c93d2c468906b6e4a",
+   "seconds": 20.0,
+   "at": "2026-12-10T18:44:32+00:00",
+   "models": [
+    "claude-opus-5-5"
+   ],
+   "problems": "",
+   "output_tokens": 1357,
+   "usd_list_price": 0.20060540000000002
+  },
+  "LIB-RES-12": {
+   "prompt_sha256": "bebddf4510a32799b5fc8dd73f39d3314dfa8efbcbd230099439f0b73f4c5af2",
+   "seconds": 8.8,
+   "at": "2026-12-10T18:44:41+00:00",
+   "models": [
+    "claude-opus-5-5"
+   ],
+   "problems": "",
+   "output_tokens": 450,
+   "usd_list_price": 0.2099694
+  },
+  "LIB-NOT-03": {
+   "prompt_sha256": "e8916515b67000f862634a3f7e39c6d9d4a6a315c5527382b3637fbc18e09010",
+   "seconds": 8.9,
+   "at": "2026-12-10T18:44:50+00:00",
+   "models": [
+    "claude-opus-5-5"
+   ],
+   "problems": "",
+   "output_tokens": 374,
+   "usd_list_price": 0.0690494
+  },
+  "LIB-SRCH-03": {
+   "prompt_sha256": "4054f9fc599bf9c98f526998588a6b1426525f67da58fd9e18e5111a241108b5",
+   "seconds": 10.3,
+   "at": "2026-12-10T18:45:00+00:00",
+   "models": [
+    "claude-opus-5-5"
+   ],
+   "problems": "",
+   "output_tokens": 770,
+   "usd_list_price": 0.09388139999999999
+  },
+  "LIB-REP-04": {
+   "prompt_sha256": "c05a71515aa0863afe224001c01e1cd225411790be80f47970aa49e08bf398e6",
+   "seconds": 8.2,
+   "at": "2026-12-10T18:45:08+00:00",
+   "models": [
+    "claude-opus-5-5"
+   ],
+   "problems": "",
+   "output_tokens": 599,
+   "usd_list_price": 0.0326214
+  },
+  "LIB-BR-03": {
+   "prompt_sha256": "8f3a4298f3fa18b62546365be2aa11bb127bceffd1a6bf3943449d2c9cff25a8",
+   "seconds": 13.4,
+   "at": "2026-12-10T18:45:22+00:00",
+   "models": [
+    "claude-opus-5-5"
+   ],
+   "problems": "",
+   "output_tokens": 1030,
+   "usd_list_price": 0.1122654
+  },
+  "LIB-IO-07": {
+   "prompt_sha256": "a97204a99160df0b853805f68da5422e917ab64edc3622919282fc93f5ad2b8a",
+   "seconds": 10.0,
+   "at": "2026-12-10T18:45:32+00:00",
+   "models": [
+    "claude-opus-5-5"
+   ],
+   "problems": "",
+   "output_tokens": 443,
+   "usd_list_price": 0.27446139999999997
+  },
+  "LIB-API-01": {
+   "prompt_sha256": "d8c501b544d5694eec7bde3cc5375970977814b25a15034d687f15aa1b7676b8",
+   "seconds": 12.7,
+   "at": "2026-12-10T18:45:45+00:00",
+   "models": [
+    "claude-opus-5-5"
+   ],
+   "problems": "",
+   "output_tokens": 1058,
+   "usd_list_price": 0.1060414
+  },
+  "LIB-RDP-06": {
+   "prompt_sha256": "f07a08a1059a76c985f1d6728570d34a7cfc4115139d2480114691fee175a1fa",
+   "seconds": 12.0,
+   "at": "2026-12-10T18:45:57+00:00",
+   "models": [
+    "claude-opus-5-5"
+   ],
+   "problems": "",
+   "output_tokens": 825,
+   "usd_list_price": 0.11974939999999999
+  }
+ },
+ "model": "claude-opus-5-5",
+ "effort": "high",
+ "flags": [
+  "--safe-mode",
+  "--permission-mode",
+  "dontAsk",
+  "--output-format",
+  "json",
+  "--tools",
+  ""
+ ],
+ "package": "C:\\gen\\claude\\rubric-work\\human-package",
+ "prompt_template_sha256": "68d0bb797666991479f8309ce6fd2555c4ed9efc29a3f02a57adb3a33b250fc3",
+ "image": "refactoring-env",
+ "account": "ilay-pro",
+ "claude_code_version": "2.1.308 (Claude Code)",
+ "scored_requirements": [
+  "LIB-API-01",
+  "LIB-BR-03",
+  "LIB-CAT-12",
+  "LIB-CORE-10",
+  "LIB-IO-07",
+  "LIB-NOT-03",
+  "LIB-RDP-06",
+  "LIB-REP-04",
+  "LIB-RES-12",
+  "LIB-SRCH-03"
+ ],
+ "failed_requirements": []
+}

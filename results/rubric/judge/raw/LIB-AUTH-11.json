@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 4795,
+ "stop_reason": "end_turn",
+ "session_id": "c9d55d05-91d1-494b-ab07-b9c6f4c07d32",
+ "total_cost_usd": 0.1656774,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 19604,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 427,
+  "output_tokens_details": {
+   "thinking_tokens": 0
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 19604,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 427,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 19604,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 19604
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 427,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 19604,
+   "webSearchRequests": 0,
+   "costUSD": 0.1656774,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 0,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"UE9W4A\", \"responsibility\": 2, \"duplication\": 3, \"abstraction\": 2, \"error_handling\": 4, \"readability\": 3, \"note\": \"Token hashing sits in deps and service mixes login, sessions and user management, with long monolithic login and update_user functions.\"}, {\"code\": \"UWEKVQ\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Split into login, tokens and users modules with extracted helpers, though audit record calls are still repeated inline.\"}, {\"code\": \"UL6BP9\", \"responsibility\": 3, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Good helper extraction and a shared audit helper, but service.py still holds login, sessions and user admin, and the helper's implicit actor default is subtle.\"}, {\"code\": \"UYPE4X\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Login decomposed into clear check steps and e-mail canonicalization centralized, though the check helpers hide commit-and-raise side effects and some helpers are very fine-grained.\"}]}",
+ "ttft_ms": 5124,
+ "type": "result",
+ "duration_ms": 5150,
+ "uuid": "eff8fd19-e084-4b55-b433-e1b696655c9f",
+ "ttft_stream_ms": 1640,
+ "time_to_request_ms": 351,
+ "first_content_frame_ms": 1640,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 9865,
+ "stop_reason": "end_turn",
+ "session_id": "0db4e5b4-cfa4-4560-97c1-9815fbef91bf",
+ "total_cost_usd": 0.1060414,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 10572,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 1058,
+  "output_tokens_details": {
+   "thinking_tokens": 588
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 10572,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 1058,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 10572,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 10572
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 1058,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 10572,
+   "webSearchRequests": 0,
+   "costUSD": 0.1060414,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 588,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"UTPDML\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"The _Params collector delegates date parsing to a shared helper, but every endpoint repeats the create/check/assert boilerplate and the 'field required' literal is duplicated.\"}, {\"code\": \"U5M6ZY\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Same design as the collector-based variants, with a small holidays_of helper; the per-endpoint check/assert boilerplate and the duplicated required-field literal remain.\"}, {\"code\": \"UNK8S7\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Per-endpoint param helpers keep handlers clean and avoid asserts, and the problem messages use shared constants, though the helpers repeat a similar collect-then-raise pattern.\"}, {\"code\": \"UUFAP3\", \"responsibility\": 4, \"duplication\": 2, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 4, \"note\": \"Date parsing and its message literals are inlined in _Params instead of reusing a shared parser, duplicating rules on top of the repeated endpoint boilerplate.\"}]}",
+ "ttft_ms": 6637,
+ "type": "result",
+ "duration_ms": 10300,
+ "uuid": "00c38d2b-ffe6-4d53-b40d-bd66782fad47",
+ "ttft_stream_ms": 1222,
+ "time_to_request_ms": 426,
+ "first_content_frame_ms": 1223,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

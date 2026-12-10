@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 4551,
+ "stop_reason": "end_turn",
+ "session_id": "9599f7f3-84b0-4318-b908-7ba0b987faba",
+ "total_cost_usd": 0.1853534,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 22031,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 440,
+  "output_tokens_details": {
+   "thinking_tokens": 0
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 22031,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 440,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 22031,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 22031
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 440,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 22031,
+   "webSearchRequests": 0,
+   "costUSD": 0.1853534,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 0,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"UMVDK3\", \"responsibility\": 5, \"duplication\": 4, \"abstraction\": 5, \"error_handling\": 5, \"readability\": 5, \"note\": \"Split into focused modules (creation, queries, events, release, closing) with small named check functions; available-copy filter still repeated in two queries.\"}, {\"code\": \"UQT98F\", \"responsibility\": 3, \"duplication\": 5, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Shared helpers (_is_active, _available_copies_stmt) remove duplication, but one large service module and a long monolithic check function plus inline branching in release_copy.\"}, {\"code\": \"UDJKUN\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 5, \"readability\": 5, \"note\": \"Well-named predicate helpers, status constants and a _close helper; release flow is split into somewhat many tiny layers and the available-copy filter is duplicated.\"}, {\"code\": \"UM5F5Y\", \"responsibility\": 2, \"duplication\": 3, \"abstraction\": 2, \"error_handling\": 4, \"readability\": 3, \"note\": \"create_reservation is a 100-line function doing loading, all checks, persistence and assignment inline; queries and filters are repeated across functions.\"}]}",
+ "ttft_ms": 4839,
+ "type": "result",
+ "duration_ms": 4865,
+ "uuid": "d472b58b-d1b9-425f-97e3-262f1affb013",
+ "ttft_stream_ms": 1394,
+ "time_to_request_ms": 311,
+ "first_content_frame_ms": 1394,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

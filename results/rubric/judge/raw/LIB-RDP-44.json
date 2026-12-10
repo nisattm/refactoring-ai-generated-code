@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 8834,
+ "stop_reason": "end_turn",
+ "session_id": "9d645463-44f9-4d6c-a859-84932c9fed9f",
+ "total_cost_usd": 0.2948974,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 34329,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 998,
+  "output_tokens_details": {
+   "thinking_tokens": 534
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 34329,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 998,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 34329,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 34329
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 998,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 34329,
+   "webSearchRequests": 0,
+   "costUSD": 0.2948974,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 534,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "```json\n{\"units\": [{\"code\": \"ULLFBD\", \"responsibility\": 3, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Shared helpers (_load_entries, status_counts, _titles) and the COUNTED_STATUSES constant remove repetition, but join is still one long function mixing all eligibility checks with creation.\"}, {\"code\": \"UN7URZ\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Join checks are extracted into _check_can_join, but the flush-and-load entries query and the ('active', 'completed') literal are repeated across modules.\"}, {\"code\": \"URF7A8\", \"responsibility\": 5, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 5, \"readability\": 5, \"note\": \"Clean split into focused helpers with named constants and shared error factories; the thin common.audit wrapper adds little, and the entries query is still duplicated.\"}, {\"code\": \"UCZ95A\", \"responsibility\": 3, \"duplication\": 2, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 3, \"note\": \"Monolithic join, inline filtering in on_loan_returned, status literals repeated everywhere, and a dense one-line titles comprehension that hurts readability.\"}]}\n```",
+ "ttft_ms": 5660,
+ "type": "result",
+ "duration_ms": 9236,
+ "uuid": "25c0d341-3e8f-47c0-b10a-90d6ce0f0eab",
+ "ttft_stream_ms": 1383,
+ "time_to_request_ms": 401,
+ "first_content_frame_ms": 1383,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

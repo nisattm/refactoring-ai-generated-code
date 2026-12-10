@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 4404,
+ "stop_reason": "end_turn",
+ "session_id": "4b1e8001-d2e6-4255-b4ea-50a986287e64",
+ "total_cost_usd": 0.0820494,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 9068,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 460,
+  "output_tokens_details": {
+   "thinking_tokens": 0
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 9068,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 460,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 9068,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 9068
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 460,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 9068,
+   "webSearchRequests": 0,
+   "costUSD": 0.0820494,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 0,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"UMTP2P\", \"responsibility\": 2, \"duplication\": 3, \"abstraction\": 2, \"error_handling\": 3, \"readability\": 3, \"note\": \"One long search_books function holds filtering, the LIB-SRCH-04 copy logic, sorting, paging and loading, and the loan-count query is written inline again instead of reusing a helper.\"}, {\"code\": \"UZT2TX\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 3, \"readability\": 4, \"note\": \"Clean split into focused helpers, with availability isolated in _availability_condition and one shared loan-count query.\"}, {\"code\": \"U3P452\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 4, \"error_handling\": 3, \"readability\": 4, \"note\": \"Best decomposition, using a SearchFilters object, named status/order constants and a reused loan-count subquery, though the assert coupling between _sort_order and its counts argument adds some friction.\"}, {\"code\": \"UMEGNY\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 3, \"readability\": 4, \"note\": \"Well-factored helpers with a shared tie_break list and a docstringed _copy_conditions for LIB-SRCH-04, but the long parameter lists are threaded through several functions.\"}]}",
+ "ttft_ms": 4797,
+ "type": "result",
+ "duration_ms": 4824,
+ "uuid": "0ed7566b-6c9f-4de3-97d0-ae68622ea4e6",
+ "ttft_stream_ms": 1012,
+ "time_to_request_ms": 415,
+ "first_content_frame_ms": 1012,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

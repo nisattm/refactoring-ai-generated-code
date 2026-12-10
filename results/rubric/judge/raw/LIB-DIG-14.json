@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 12859,
+ "stop_reason": "end_turn",
+ "session_id": "c38582e8-816d-4e3b-969e-7517caaafb07",
+ "total_cost_usd": 0.20970540000000001,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 22595,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 1432,
+  "output_tokens_details": {
+   "thinking_tokens": 939
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 22595,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 1432,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 22595,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 22595
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 1432,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 22595,
+   "webSearchRequests": 0,
+   "costUSD": 0.20970540000000001,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 939,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "```json\n{\"units\": [{\"code\": \"UTBTSK\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Validation is split into small helpers, the SQL clauses live on the models, and move_queue computes free slots once, though calendar still repeats the capacity sum and the 404 loaders are duplicated.\"}, {\"code\": \"U4J63U\", \"responsibility\": 3, \"duplication\": 3, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 3, \"note\": \"Has clause helpers in state, but validation is inline in long service functions, calendar and the 404 loaders duplicate logic, and move_queue re-queries kept copies on every loop iteration.\"}, {\"code\": \"UWM86M\", \"responsibility\": 3, \"duplication\": 3, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 3, \"note\": \"Same structure as the clause-helper variant but with the loan and hold conditions inlined in the count queries, inline validation, a duplicated capacity sum and an iterative re-querying queue loop.\"}, {\"code\": \"UFXWLG\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"A generic get_or_404, a shared capacity_of and named clause helpers remove duplication, but add_license keeps its validation inline and move_queue re-queries each iteration.\"}]}\n```",
+ "ttft_ms": 9340,
+ "type": "result",
+ "duration_ms": 13320,
+ "uuid": "aa76b571-e367-42ba-aaef-1a06818cc566",
+ "ttft_stream_ms": 1499,
+ "time_to_request_ms": 459,
+ "first_content_frame_ms": 1499,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

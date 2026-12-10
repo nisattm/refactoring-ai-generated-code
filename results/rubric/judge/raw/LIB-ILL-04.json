@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 13809,
+ "stop_reason": "end_turn",
+ "session_id": "fc18b4c3-4d24-4457-93d6-ac871612b6a8",
+ "total_cost_usd": 0.29700139999999997,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 33482,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 1442,
+  "output_tokens_details": {
+   "thinking_tokens": 928
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 33482,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 1442,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 33482,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 33482
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 1442,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 33482,
+   "webSearchRequests": 0,
+   "costUSD": 0.29700139999999997,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 928,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"U2J442\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Open-count queries are reused and 404s go through shared helpers, but ship's inline overdue query repeats the outgoing_overdue rule and the range validator uses an awkward kwargs hack.\"}, {\"code\": \"UDDJK8\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 5, \"error_handling\": 5, \"readability\": 5, \"note\": \"Rules live once: SQL overdue clauses mirror the Python predicates, 404s go through a generic get_or_404, status and range checks are clear, and the count helpers are reused.\"}, {\"code\": \"USJBBE\", \"responsibility\": 2, \"duplication\": 2, \"abstraction\": 2, \"error_handling\": 3, \"readability\": 2, \"note\": \"Inline queries and literal status tuples repeat across counts, create_outgoing and create_request; _check_standing takes unused parameters; module _email is shadowed by the validator; the update diff uses terse k/f/v/d names.\"}, {\"code\": \"UYCEGY\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 4, \"error_handling\": 3, \"readability\": 4, \"note\": \"Overdue clauses and status constants are used, but the open-outgoing count query is duplicated between counts and create_outgoing, 404 code is repeated inline, and invalid_ill_status and invalid_status are mixed for status errors.\"}]}",
+ "ttft_ms": 10457,
+ "type": "result",
+ "duration_ms": 14241,
+ "uuid": "19d16bc4-9b94-4eac-af38-6a05f10f0733",
+ "ttft_stream_ms": 2010,
+ "time_to_request_ms": 424,
+ "first_content_frame_ms": 2011,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

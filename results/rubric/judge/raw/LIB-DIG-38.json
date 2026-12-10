@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 11049,
+ "stop_reason": "end_turn",
+ "session_id": "467bb756-ae49-413b-be36-22c9c31a8faa",
+ "total_cost_usd": 0.4462694,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 52728,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 1207,
+  "output_tokens_details": {
+   "thinking_tokens": 713
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 52728,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 1207,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 52728,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 52728
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 1207,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 52728,
+   "webSearchRequests": 0,
+   "costUSD": 0.4462694,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 713,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "```json\n{\"units\": [{\"code\": \"UHKPBN\", \"responsibility\": 4, \"duplication\": 5, \"abstraction\": 4, \"error_handling\": 5, \"readability\": 4, \"note\": \"Shared guards such as require_kind, require_capacity, require_not_borrowed, the generic get_or_404 and the SQL predicates each live in one place in state, but process stays one long monolithic function.\"}, {\"code\": \"UZZ8YF\", \"responsibility\": 3, \"duplication\": 2, \"abstraction\": 3, \"error_handling\": 3, \"readability\": 3, \"note\": \"The kind check, already-borrowed query, capacity check, 404 loaders and active/open SQL conditions are repeated inline across functions, and process is monolithic.\"}, {\"code\": \"UXQ2JN\", \"responsibility\": 5, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Checks, creation and processing steps are cleanly split, with SQL clauses on the models, though the already-borrowed and capacity checks are still repeated and there is a small formatting slip.\"}, {\"code\": \"UZBDBU\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"require_usable, open_loan_id, the shared clause helpers and the split process steps reduce repetition, but the capacity and already-borrowed checks stay inline and 404 loaders are duplicated.\"}]}\n```",
+ "ttft_ms": 7585,
+ "type": "result",
+ "duration_ms": 11415,
+ "uuid": "5072d118-bfb2-4920-98ae-dfc51bd2ce76",
+ "ttft_stream_ms": 1389,
+ "time_to_request_ms": 362,
+ "first_content_frame_ms": 1390,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 9636,
+ "stop_reason": "end_turn",
+ "session_id": "4880948f-2233-4264-b6b4-73e80c179828",
+ "total_cost_usd": 0.3195654,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 37085,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 1129,
+  "output_tokens_details": {
+   "thinking_tokens": 610
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 37085,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 1129,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 37085,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 37085
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 1129,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 37085,
+   "webSearchRequests": 0,
+   "costUSD": 0.3195654,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 610,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"URCEB3\", \"responsibility\": 5, \"duplication\": 4, \"abstraction\": 5, \"error_handling\": 4, \"readability\": 4, \"note\": \"create_booking is a short orchestration of well-named steps (bookability, timing, participants, conflicts, persistence) with shared query and quota helpers; minor flaws are an unused organizer_id parameter and is_open_on re-checking room/branch activity.\"}, {\"code\": \"U6BEZH\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Validation is split into focused helpers, but persistence stays inline, the organizer check is buried in _check_room_usable, and the daily/weekly quota blocks repeat the same pattern.\"}, {\"code\": \"U96LMB\", \"responsibility\": 2, \"duplication\": 3, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 3, \"note\": \"create_booking is a ~90-line monolith that inlines branch, room, hours, timing, room-conflict and persistence logic, with only some checks extracted.\"}, {\"code\": \"UHGSUJ\", \"responsibility\": 2, \"duplication\": 2, \"abstraction\": 2, \"error_handling\": 4, \"readability\": 3, \"note\": \"Monolithic create_booking that re-implements the overlap test and the minutes arithmetic instead of reusing helpers, keeps minutes_of in schemas, has an unused organizer_id parameter, and an untyped _total_debt with noqa.\"}]}",
+ "ttft_ms": 6061,
+ "type": "result",
+ "duration_ms": 9990,
+ "uuid": "938025d9-c15f-4a84-8e83-087846039fda",
+ "ttft_stream_ms": 1002,
+ "time_to_request_ms": 351,
+ "first_content_frame_ms": 1003,
+ "queued_turn_count": 0,
+ "result_index": 0
+}
