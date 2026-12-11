@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 6386,
+ "stop_reason": "end_turn",
+ "session_id": "6cf2849d-7c81-45fe-a037-6d1611e61a44",
+ "total_cost_usd": 0.0928334,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 9711,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 742,
+  "output_tokens_details": {
+   "thinking_tokens": 288
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 9711,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 742,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 9711,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 9711
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 742,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 9711,
+   "webSearchRequests": 0,
+   "costUSD": 0.0928334,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 288,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"U6QTQY\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 3, \"readability\": 4, \"note\": \"Fee amounts and fee creation sit in separate modules, the audit details are built by a small helper from fee fields, and the FEE_OPEN constant is used mostly consistently.\"}, {\"code\": \"UGPVFK\", \"responsibility\": 3, \"duplication\": 2, \"abstraction\": 2, \"error_handling\": 3, \"readability\": 3, \"note\": \"Everything is in one service module, a long chain of repeated if-not-None blocks builds the audit details, and the 'open' status is a scattered string literal.\"}, {\"code\": \"ULYJGP\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 3, \"error_handling\": 3, \"readability\": 4, \"note\": \"Modules are split sensibly and a compact comprehension handles the optional links, but the 'open' literals and the inline details building stay in create_fee.\"}, {\"code\": \"UBSZ54\", \"responsibility\": 3, \"duplication\": 4, \"abstraction\": 3, \"error_handling\": 3, \"readability\": 3, \"note\": \"One links dict serves both fee construction and audit details with consistent constants, but the pass-through _record_fee_event wrapper and the None-then-update trick add needless indirection.\"}]}",
+ "ttft_ms": 3304,
+ "type": "result",
+ "duration_ms": 6733,
+ "uuid": "ad22b66d-b975-423b-b3ee-e9dd1ea0b502",
+ "ttft_stream_ms": 975,
+ "time_to_request_ms": 346,
+ "first_content_frame_ms": 975,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 7448,
+ "stop_reason": "end_turn",
+ "session_id": "37d19d99-fa7f-46dd-a486-32d0f934cc3d",
+ "total_cost_usd": 0.0897974,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 9014,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 869,
+  "output_tokens_details": {
+   "thinking_tokens": 452
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 9014,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 869,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 9014,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 9014
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 869,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 9014,
+   "webSearchRequests": 0,
+   "costUSD": 0.0897974,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 452,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"URLMD4\", \"responsibility\": 2, \"duplication\": 3, \"abstraction\": 2, \"error_handling\": 4, \"readability\": 3, \"note\": \"Monolithic login inlines the lockout rule, session creation and audit records, and hash_token sits oddly in deps.py.\"}, {\"code\": \"UH2XVU\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Lockout and session opening are extracted cleanly, but _record_user_event is used only once while account_locked still calls record directly.\"}, {\"code\": \"U7EG42\", \"responsibility\": 5, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 5, \"note\": \"Login reads as a clear pipeline of named checks with centralized email canonicalization, though the helpers are slightly granular and _check_password mixes counting with raising.\"}, {\"code\": \"UY5S46\", \"responsibility\": 3, \"duplication\": 3, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 4, \"note\": \"The lockout rule is isolated in _register_wrong_password, but session issuance and audit logging remain inline in a long login function.\"}]}",
+ "ttft_ms": 4818,
+ "type": "result",
+ "duration_ms": 7752,
+ "uuid": "2a811e0c-a8d7-42b2-9a7b-762baeaf1a9a",
+ "ttft_stream_ms": 833,
+ "time_to_request_ms": 299,
+ "first_content_frame_ms": 833,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

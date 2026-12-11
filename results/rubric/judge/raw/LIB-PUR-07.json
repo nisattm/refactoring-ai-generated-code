@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 8832,
+ "stop_reason": "end_turn",
+ "session_id": "572ee15f-48d0-4225-a85b-7b3826e635bf",
+ "total_cost_usd": 0.1864094,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 20918,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 938,
+  "output_tokens_details": {
+   "thinking_tokens": 490
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 20918,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 938,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 20918,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 20918
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 938,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 20918,
+   "webSearchRequests": 0,
+   "costUSD": 0.1864094,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 490,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"UNKJUQ\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Receive flow is split into focused helpers with status constants, but _check_receivable bundles the branch, status and quantity checks, and _resolve_request_lines only validates despite its name.\"}, {\"code\": \"UK579M\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Good helpers for loading and active checks, though _check_receivable merges quantity and barcode rules and receive_order still does the line-id check and branch assert inline.\"}, {\"code\": \"UKN9C9\", \"responsibility\": 2, \"duplication\": 3, \"abstraction\": 2, \"error_handling\": 3, \"readability\": 3, \"note\": \"receive_order is a long monolith doing validation, copy creation, suggestion release and status update, with magic status strings and repeated inline audit record calls.\"}, {\"code\": \"UV3DAH\", \"responsibility\": 5, \"duplication\": 4, \"abstraction\": 5, \"error_handling\": 4, \"readability\": 5, \"note\": \"Clean decomposition into single-purpose check, receive and audit helpers with status constants; receive_order reads as a clear sequence of steps.\"}]}",
+ "ttft_ms": 5753,
+ "type": "result",
+ "duration_ms": 9271,
+ "uuid": "5a999c81-9d86-407f-9918-bd14214826d6",
+ "ttft_stream_ms": 1353,
+ "time_to_request_ms": 439,
+ "first_content_frame_ms": 1353,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

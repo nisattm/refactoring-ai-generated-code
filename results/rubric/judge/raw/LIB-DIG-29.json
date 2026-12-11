@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 6440,
+ "stop_reason": "end_turn",
+ "session_id": "cc94fb6e-3b8c-493a-8c0c-d8505f25419b",
+ "total_cost_usd": 0.2435174,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 28589,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 725,
+  "output_tokens_details": {
+   "thinking_tokens": 297
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 28589,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 725,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 28589,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 28589
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 725,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 28589,
+   "webSearchRequests": 0,
+   "costUSD": 0.2435174,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 297,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "```json\n{\"units\": [{\"code\": \"UABQHU\", \"responsibility\": 3, \"duplication\": 3, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 3, \"note\": \"Works, but open_session is a long monolith with an inline kind check, and the open-session SQL filter is repeated in two queries.\"}, {\"code\": \"UM7XVR\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 3, \"note\": \"Generic get_or_404, require_kind and a shared session_is_open clause help, but require_capacity queries capacity and open_session queries it again.\"}, {\"code\": \"UC7TZD\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 3, \"note\": \"The open-session clauses are shared, but require_usable is a thin extra layer, the 404 loaders stay duplicated and open_session is still long.\"}, {\"code\": \"UNDN6C\", \"responsibility\": 5, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"open_session is split into named checks and the SQL open_clause sits next to is_open on the model, but the 404 loaders are still duplicated.\"}]}\n```",
+ "ttft_ms": 3658,
+ "type": "result",
+ "duration_ms": 6835,
+ "uuid": "8f9c03fb-82ce-4f78-8f7e-63f5a4610c4c",
+ "ttft_stream_ms": 1416,
+ "time_to_request_ms": 387,
+ "first_content_frame_ms": 1416,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 4256,
+ "stop_reason": "end_turn",
+ "session_id": "ba48eb0a-f683-4be4-ac62-870a18e76797",
+ "total_cost_usd": 0.1116974,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 12834,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 436,
+  "output_tokens_details": {
+   "thinking_tokens": 0
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 12834,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 436,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 12834,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 12834
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 436,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 12834,
+   "webSearchRequests": 0,
+   "costUSD": 0.1116974,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 0,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"U335XJ\", \"responsibility\": 3, \"duplication\": 4, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 4, \"note\": \"Long create_ban/issue_card functions mixing validation, persistence and side effects, but uses named constants, a fee helper and an end_visit helper.\"}, {\"code\": \"UK65EP\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Validation split into focused helpers and generic get_or_404, though the audit wrapper is a thin pass-through and positional args hurt clarity.\"}, {\"code\": \"U9JZYS\", \"responsibility\": 3, \"duplication\": 3, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 3, \"note\": \"Monolithic functions with magic strings ('active', 'staff') and a hardcoded 365 duplicating MAX_BAN_DAYS in the message.\"}, {\"code\": \"U5HNXW\", \"responsibility\": 2, \"duplication\": 2, \"abstraction\": 2, \"error_handling\": 3, \"readability\": 3, \"note\": \"Fee calculation query inlined in issue_card, visit fields mutated directly, magic strings, and amount used conditionally via replaces check.\"}]}",
+ "ttft_ms": 4624,
+ "type": "result",
+ "duration_ms": 4650,
+ "uuid": "34663fe7-2fa6-45c4-b1a3-5aeccfbac54d",
+ "ttft_stream_ms": 1333,
+ "time_to_request_ms": 388,
+ "first_content_frame_ms": 1333,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

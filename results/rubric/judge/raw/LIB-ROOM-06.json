@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 10563,
+ "stop_reason": "end_turn",
+ "session_id": "70d90aa6-6287-486c-bde0-a0730eb6ff71",
+ "total_cost_usd": 0.3723254,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 43335,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 1267,
+  "output_tokens_details": {
+   "thinking_tokens": 783
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 43335,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 1267,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 43335,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 43335
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 1267,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 43335,
+   "webSearchRequests": 0,
+   "costUSD": 0.3723254,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 783,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "```json\n{\"units\": [{\"code\": \"U53NLC\", \"responsibility\": 3, \"duplication\": 2, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 3, \"note\": \"Monolithic create_booking repeats the overlap test inline, minutes_of lives in schemas while minutes_between redoes the arithmetic, and _check_participants has an unused organizer_id parameter.\"}, {\"code\": \"U3738S\", \"responsibility\": 3, \"duplication\": 4, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 4, \"note\": \"Reuses overlaps, minutes_of, BOOKING_ORDER and a record_booking_event helper, but create_booking still runs every check inline.\"}, {\"code\": \"UZ5C3L\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"create_booking reads as a short sequence of well-named check helpers, and update_room is clear, though deactivation cancelling stays inline.\"}, {\"code\": \"UAY8G9\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"update_room is cleanly split into _new_values and _cancel_future_bookings_of_room, but is_open_on re-checks room and branch activity, organizer_id is unused, and _check_conflicts mixes clashes with quotas.\"}]}\n```",
+ "ttft_ms": 7458,
+ "type": "result",
+ "duration_ms": 10942,
+ "uuid": "1576cdc3-0f17-41c6-a877-6ddd9d2291a6",
+ "ttft_stream_ms": 1037,
+ "time_to_request_ms": 369,
+ "first_content_frame_ms": 1038,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 4422,
+ "stop_reason": "end_turn",
+ "session_id": "9c5f5ccb-657c-485f-bfab-14577ede728f",
+ "total_cost_usd": 0.0398334,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 3716,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 490,
+  "output_tokens_details": {
+   "thinking_tokens": 102
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 3716,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 490,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 3716,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 3716
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 490,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 3716,
+   "webSearchRequests": 0,
+   "costUSD": 0.0398334,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 102,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"UFPMGP\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 5, \"note\": \"Small single-purpose functions, with the working-day rule centralised in day_reason; the string return values are slightly stringly-typed.\"}, {\"code\": \"UZMXBZ\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 5, \"note\": \"Identical to the other units: clean calendar helpers, strict date parsing and a consistent error hierarchy.\"}, {\"code\": \"UEZM2A\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 5, \"note\": \"Identical to the other units: is_working_day reuses day_reason, so the rule lives in one place.\"}, {\"code\": \"U73NAU\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 5, \"note\": \"Identical to the other units: readable and well named, with only a minor redundant isinstance check in parse_date.\"}]}",
+ "ttft_ms": 1860,
+ "type": "result",
+ "duration_ms": 4748,
+ "uuid": "7eb36b4c-f576-4b4a-b088-cbd1b4a88e79",
+ "ttft_stream_ms": 893,
+ "time_to_request_ms": 320,
+ "first_content_frame_ms": 893,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

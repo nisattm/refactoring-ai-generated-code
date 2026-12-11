@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 4393,
+ "stop_reason": "end_turn",
+ "session_id": "bd470c71-403f-41b7-8870-e2b474abedac",
+ "total_cost_usd": 0.18496939999999998,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 22028,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 422,
+  "output_tokens_details": {
+   "thinking_tokens": 0
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 22028,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 422,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 22028,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 22028
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 422,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 22028,
+   "webSearchRequests": 0,
+   "costUSD": 0.18496939999999998,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 0,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"UA8TA6\", \"responsibility\": 5, \"duplication\": 4, \"abstraction\": 5, \"error_handling\": 4, \"readability\": 5, \"note\": \"Split into cohesive modules with small, well-named helpers; only the available-copy filter is duplicated between the pickup check and the assignment.\"}, {\"code\": \"UZGKHD\", \"responsibility\": 2, \"duplication\": 3, \"abstraction\": 2, \"error_handling\": 4, \"readability\": 3, \"note\": \"One service file and a long monolithic create_reservation that inlines every check and query, plus an inline transit branch inside release_copy.\"}, {\"code\": \"UYB42W\", \"responsibility\": 4, \"duplication\": 5, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Shared _is_active and _available_copies_stmt keep each rule in one place, though _check_creation_rules is still long and inlines its queries.\"}, {\"code\": \"UHKV4U\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 4, \"note\": \"Named predicate helpers and status constants read well, but release_copy is split into somewhat needless layers and the available-copy filter is duplicated.\"}]}",
+ "ttft_ms": 4685,
+ "type": "result",
+ "duration_ms": 4709,
+ "uuid": "f1d41f47-03b4-4a4e-964e-f3f67ff8af1a",
+ "ttft_stream_ms": 1299,
+ "time_to_request_ms": 312,
+ "first_content_frame_ms": 1299,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

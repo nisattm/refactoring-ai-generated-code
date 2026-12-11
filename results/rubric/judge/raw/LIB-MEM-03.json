@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 9018,
+ "stop_reason": "end_turn",
+ "session_id": "953087ff-755b-49a9-8bf7-896828a2ff14",
+ "total_cost_usd": 0.11806140000000001,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 12257,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 985,
+  "output_tokens_details": {
+   "thinking_tokens": 538
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 12257,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 985,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 12257,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 12257
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 985,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 12257,
+   "webSearchRequests": 0,
+   "costUSD": 0.11806140000000001,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 538,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"UESGDF\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Rules live in a dedicated module, and the university-id key helper is reused for both the uniqueness check and member creation, though register_member is still long.\"}, {\"code\": \"USQXYK\", \"responsibility\": 3, \"duplication\": 3, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 4, \"note\": \"Rules sit in the service, the university-id normalisation is repeated inline, the raw audit calls are verbose, and the untyped 'today' parameter needs a noqa.\"}, {\"code\": \"UMTB52\", \"responsibility\": 3, \"duplication\": 3, \"abstraction\": 2, \"error_handling\": 4, \"readability\": 3, \"note\": \"The split into helpers passes data through a stringly-typed dict, _create_member also writes the audit events, the key helper is not used in the uniqueness check, and the extra password wrapper adds a needless layer.\"}, {\"code\": \"U8SC8N\", \"responsibility\": 4, \"duplication\": 5, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"The key helper is used consistently and the audit helpers are small, but the rules stay in the service and some lines are crammed.\"}]}",
+ "ttft_ms": 6021,
+ "type": "result",
+ "duration_ms": 9404,
+ "uuid": "8dde4a1e-2037-4da4-9514-1bfa7aa45e53",
+ "ttft_stream_ms": 1538,
+ "time_to_request_ms": 380,
+ "first_content_frame_ms": 1538,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

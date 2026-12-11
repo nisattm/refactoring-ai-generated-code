@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 4539,
+ "stop_reason": "end_turn",
+ "session_id": "44f4fb69-1a09-472c-9daf-a152937aeae6",
+ "total_cost_usd": 0.1752854,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 20735,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 455,
+  "output_tokens_details": {
+   "thinking_tokens": 0
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 20735,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 455,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 20735,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 20735
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 455,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 20735,
+   "webSearchRequests": 0,
+   "costUSD": 0.1752854,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 0,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"UEMJCT\", \"responsibility\": 3, \"duplication\": 2, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 3, \"note\": \"Works but inlines outcome logic and validations in long functions, repeats the scanned-ids query and duplicates the 404 helpers and the lost-status literal.\"}, {\"code\": \"U86L9H\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 5, \"note\": \"Well factored with named constants, a generic get_or_404, a shared scanned_copy_ids, split validations and batched copy lookup, though the audit wrapper is a thin extra layer.\"}, {\"code\": \"U2BUJ7\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Clean extraction of outcome and start-count guards plus shared helpers, but it relies on string literals and keeps duplicated 404 helpers.\"}, {\"code\": \"U52QKD\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 3, \"note\": \"Partially refactored, with start_count still inlining branch checks, a hardcoded lost-status tuple, a vague _datetime name and a formatting slip.\"}]}",
+ "ttft_ms": 4883,
+ "type": "result",
+ "duration_ms": 4913,
+ "uuid": "10ba60d3-bca4-4b58-ba2f-b3897ef5df0c",
+ "ttft_stream_ms": 1112,
+ "time_to_request_ms": 367,
+ "first_content_frame_ms": 1113,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

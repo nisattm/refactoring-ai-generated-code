@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 5860,
+ "stop_reason": "end_turn",
+ "session_id": "c5b4a986-b66f-40fe-89f8-15d9d836b6af",
+ "total_cost_usd": 0.0338774,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 2659,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 615,
+  "output_tokens_details": {
+   "thinking_tokens": 217
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 2659,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 615,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 2659,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 2659
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 615,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 2659,
+   "webSearchRequests": 0,
+   "costUSD": 0.0338774,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 217,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"UYMXMR\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 5, \"error_handling\": 5, \"readability\": 5, \"note\": \"Small focused functions: the clock, the per-request transaction with rollback and re-raise, and the UTC-to-local conversion each live in one place.\"}, {\"code\": \"UHCGYJ\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 5, \"error_handling\": 5, \"readability\": 5, \"note\": \"Identical to the other units: clean separation of the clock, session lifecycle and timezone conversion, with consistent rollback-and-reraise.\"}, {\"code\": \"UD8VRB\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 5, \"error_handling\": 5, \"readability\": 5, \"note\": \"Identical to the other units: concise, well-named helpers with correct transactional error handling.\"}, {\"code\": \"UTQP4T\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 5, \"error_handling\": 5, \"readability\": 5, \"note\": \"Identical to the other units: each function has one clear job and errors are rolled back and propagated consistently.\"}]}",
+ "ttft_ms": 3799,
+ "type": "result",
+ "duration_ms": 6390,
+ "uuid": "35065efc-87e0-4905-ad88-009096d2d13b",
+ "ttft_stream_ms": 1136,
+ "time_to_request_ms": 509,
+ "first_content_frame_ms": 1138,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

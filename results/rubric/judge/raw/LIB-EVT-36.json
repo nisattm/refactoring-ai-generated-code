@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 12039,
+ "stop_reason": "end_turn",
+ "session_id": "4276d6d0-3867-4f81-bf34-0388630a7ff7",
+ "total_cost_usd": 0.3672374,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 42629,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 1295,
+  "output_tokens_details": {
+   "thinking_tokens": 859
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 42629,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 1295,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 42629,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 42629
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 1295,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 42629,
+   "webSearchRequests": 0,
+   "costUSD": 0.3672374,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 859,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "```json\n{\"units\": [{\"code\": \"UX8QMF\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Well split into helpers with a shared business_error module, though the 90-day ban window rule sits in the query layer rather than in bans.py.\"}, {\"code\": \"UWH3RX\", \"responsibility\": 2, \"duplication\": 2, \"abstraction\": 2, \"error_handling\": 3, \"readability\": 3, \"note\": \"process() and register() are monolithic with inline queries, hard-coded active statuses, and an _error helper defined in registrations but also used by events.\"}, {\"code\": \"UAXMNU\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 4, \"error_handling\": 3, \"readability\": 4, \"note\": \"Good decomposition of process and register, but check_event inlines the room checks and a local _error is used even though a shared business_error exists.\"}, {\"code\": \"U44PH2\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Most decomposed, with a common error/lookup module and small check helpers; the audit wrapper with positional arguments adds a thin layer, and _require_limits mixes two rules.\"}]}\n```",
+ "ttft_ms": 8801,
+ "type": "result",
+ "duration_ms": 12379,
+ "uuid": "e4f42fd1-7d1f-4619-a1a1-7c3ef98015d0",
+ "ttft_stream_ms": 1318,
+ "time_to_request_ms": 336,
+ "first_content_frame_ms": 1318,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

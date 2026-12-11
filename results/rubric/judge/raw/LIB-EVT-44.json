@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 8866,
+ "stop_reason": "end_turn",
+ "session_id": "0e082761-f017-4391-8c02-139fa4ce5af7",
+ "total_cost_usd": 0.3525458,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 41486,
+  "cache_read_input_tokens": 649,
+  "output_tokens": 1026,
+  "output_tokens_details": {
+   "thinking_tokens": 557
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 41486,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 1026,
+    "cache_read_input_tokens": 649,
+    "cache_creation_input_tokens": 41486,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 41486
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 1026,
+   "cacheReadInputTokens": 649,
+   "cacheCreationInputTokens": 41486,
+   "webSearchRequests": 0,
+   "costUSD": 0.3525458,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 557,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "```json\n{\"units\": [{\"code\": \"UHKVJZ\", \"responsibility\": 3, \"duplication\": 3, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 3, \"note\": \"check_event, shape_problems and register are monolithic, with an inline duplicate-registration query, a hardcoded active-status tuple and awkward nested check_room conditions.\"}, {\"code\": \"USU7N5\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Cleanly decomposed with shared lookup/404 helpers, model is_open, query helpers and small check functions, though the positional audit wrapper is a thin, slightly needless layer.\"}, {\"code\": \"U247HB\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 4, \"note\": \"register is split into well-named checks and active_registrations moves to queries, but check_event and shape_problems stay monolithic and the duplicate-registration query is inline.\"}, {\"code\": \"UXGW74\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Room checks are extracted and registration queries reuse a generic helper, but the waitlist-capacity check remains inline in register and 404 helpers are still duplicated.\"}]}\n```",
+ "ttft_ms": 5870,
+ "type": "result",
+ "duration_ms": 9317,
+ "uuid": "9939b667-fed0-43ec-b6b7-b2080ee2f2fb",
+ "ttft_stream_ms": 1385,
+ "time_to_request_ms": 448,
+ "first_content_frame_ms": 1385,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 9005,
+ "stop_reason": "end_turn",
+ "session_id": "279d8be5-8428-4a6a-87dc-36d53bd3062b",
+ "total_cost_usd": 0.1523894,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 16473,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 1015,
+  "output_tokens_details": {
+   "thinking_tokens": 527
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 16473,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 1015,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 16473,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 16473
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 1015,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 16473,
+   "webSearchRequests": 0,
+   "costUSD": 0.1523894,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 527,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"U3RZ8N\", \"responsibility\": 5, \"duplication\": 4, \"abstraction\": 5, \"error_handling\": 4, \"readability\": 5, \"note\": \"Well factored: limit checks and support checks are extracted, the count queries live in usage, base and viewer output fields are split, and an audit helper is used, though _iso and _amount nearly duplicate each other.\"}, {\"code\": \"UDG9LP\", \"responsibility\": 2, \"duplication\": 2, \"abstraction\": 2, \"error_handling\": 4, \"readability\": 3, \"note\": \"Count queries, limit checks, audit fields and the whole output mapping are inlined into suggest, support and to_outs, with repeated None-guard conversions and a literal status string.\"}, {\"code\": \"USASGU\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Good helpers (typed _optional, _supported_by, usage counts, audit helper), but the limit checks stay inline and the supported-ids guard uses member_id is not None instead of is_staff.\"}, {\"code\": \"UA57V5\", \"responsibility\": 5, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Output mapping is cleanly moved to a views module and the limit checks and support lookup are named helpers, though _optional is typed as Any and the viewer-specific fields stay inline.\"}]}",
+ "ttft_ms": 5827,
+ "type": "result",
+ "duration_ms": 9614,
+ "uuid": "33016bcf-5c49-484f-93cf-3f931f3b7cd7",
+ "ttft_stream_ms": 1445,
+ "time_to_request_ms": 610,
+ "first_content_frame_ms": 1447,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

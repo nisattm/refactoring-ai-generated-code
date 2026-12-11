@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 4506,
+ "stop_reason": "end_turn",
+ "session_id": "35eefb11-be41-46a8-8564-85703956b178",
+ "total_cost_usd": 0.1206,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 14029,
+  "cache_read_input_tokens": 0,
+  "output_tokens": 418,
+  "output_tokens_details": {
+   "thinking_tokens": 0
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 14029,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 418,
+    "cache_read_input_tokens": 0,
+    "cache_creation_input_tokens": 14029,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 14029
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 418,
+   "cacheReadInputTokens": 0,
+   "cacheCreationInputTokens": 14029,
+   "webSearchRequests": 0,
+   "costUSD": 0.1206,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 0,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"U9TVYX\", \"responsibility\": 2, \"duplication\": 2, \"abstraction\": 2, \"error_handling\": 4, \"readability\": 3, \"note\": \"Monolithic process function mixes closing and reminders, and its per-status _count query duplicates the grouped counting already in counts().\"}, {\"code\": \"UHQC4M\", \"responsibility\": 3, \"duplication\": 4, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 3, \"note\": \"Reuses a shared status_counts helper to remove counting duplication, but process remains one long function doing two jobs.\"}, {\"code\": \"URMY53\", \"responsibility\": 4, \"duplication\": 2, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Clean split into _close_ended and _send_reminders, though _count still duplicates the status counting in counts() and issues two queries per program.\"}, {\"code\": \"UUALDZ\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 3, \"error_handling\": 5, \"readability\": 4, \"note\": \"Well decomposed with status constants, a batched count and centralized errors, but the positional audit wrapper adds a thin layer and the grouped-count query is repeated.\"}]}",
+ "ttft_ms": 6828,
+ "type": "result",
+ "duration_ms": 6846,
+ "uuid": "d96c4b26-0eae-49ea-aab4-d4a36ec99fdd",
+ "ttft_stream_ms": 3485,
+ "time_to_request_ms": 2451,
+ "first_content_frame_ms": 3486,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

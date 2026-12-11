@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 5209,
+ "stop_reason": "end_turn",
+ "session_id": "b1e74ec9-97a0-4cda-8184-9a848c9ff3f3",
+ "total_cost_usd": 0.039741399999999996,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 3657,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 509,
+  "output_tokens_details": {
+   "thinking_tokens": 84
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 3657,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 509,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 3657,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 3657
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 509,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 3657,
+   "webSearchRequests": 0,
+   "costUSD": 0.039741399999999996,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 84,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"U4JLYP\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 5, \"error_handling\": 4, \"readability\": 4, \"note\": \"Clean separation of envelope building, field-name derivation and dedup; the assert-based type narrowing and slightly dense _field_name fallbacks are minor weaknesses.\"}, {\"code\": \"U38RJD\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 5, \"error_handling\": 4, \"readability\": 4, \"note\": \"Identical to the other units: focused helpers and a consistent error envelope; _field_name branching is a bit terse and assert is used for narrowing.\"}, {\"code\": \"UZN4M8\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 5, \"error_handling\": 4, \"readability\": 4, \"note\": \"Same well-factored design with consistent 422 envelope; minor readability cost in _field_name's layered fallbacks.\"}, {\"code\": \"UXKRNL\", \"responsibility\": 5, \"duplication\": 5, \"abstraction\": 5, \"error_handling\": 4, \"readability\": 4, \"note\": \"Identical code: small single-purpose functions and a uniform error body; assert for type narrowing would be stripped under -O.\"}]}",
+ "ttft_ms": 2143,
+ "type": "result",
+ "duration_ms": 5520,
+ "uuid": "c7add2a1-bb0c-4923-b6fd-a728087b73a6",
+ "ttft_stream_ms": 1371,
+ "time_to_request_ms": 309,
+ "first_content_frame_ms": 1371,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

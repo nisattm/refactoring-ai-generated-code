@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 4620,
+ "stop_reason": "end_turn",
+ "session_id": "812b2328-e23e-4c67-b7f0-58be5632453c",
+ "total_cost_usd": 0.1564054,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 18490,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 409,
+  "output_tokens_details": {
+   "thinking_tokens": 0
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 18490,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 409,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 18490,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 18490
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 409,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 18490,
+   "webSearchRequests": 0,
+   "costUSD": 0.1564054,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 0,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"UGWX6G\", \"responsibility\": 2, \"duplication\": 3, \"abstraction\": 2, \"error_handling\": 4, \"readability\": 3, \"note\": \"Long monolithic lend and return_loan functions inline all checks, fee creation and recording with magic status strings.\"}, {\"code\": \"UHHLTG\", \"responsibility\": 3, \"duplication\": 3, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 4, \"note\": \"Lending checks extracted into well-named helpers, but return_loan remains long with inline branch checks and fee creation.\"}, {\"code\": \"ULVY95\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 4, \"note\": \"Good helper extraction for branch checks, event recording and fee charging, though the thin wrappers add little and _check_return_branch also checks loan openness.\"}, {\"code\": \"U2H2GC\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 5, \"note\": \"Clean orchestration with focused require/settle helpers and named status constants, though the return-branch helper mixes in the loan-open check.\"}]}",
+ "ttft_ms": 4896,
+ "type": "result",
+ "duration_ms": 4927,
+ "uuid": "8a2e9a00-3c86-4822-b50e-60a916918ca5",
+ "ttft_stream_ms": 1413,
+ "time_to_request_ms": 300,
+ "first_content_frame_ms": 1413,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

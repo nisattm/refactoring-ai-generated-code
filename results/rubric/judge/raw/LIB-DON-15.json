@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 10625,
+ "stop_reason": "end_turn",
+ "session_id": "52ec4985-93e7-4abb-a0d1-fb6196d4dfac",
+ "total_cost_usd": 0.1932814,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 21117,
+  "cache_read_input_tokens": 1487,
+  "output_tokens": 1202,
+  "output_tokens_details": {
+   "thinking_tokens": 725
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 21117,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 1202,
+    "cache_read_input_tokens": 1487,
+    "cache_creation_input_tokens": 21117,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 21117
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 1202,
+   "cacheReadInputTokens": 1487,
+   "cacheCreationInputTokens": 21117,
+   "webSearchRequests": 0,
+   "costUSD": 0.1932814,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 725,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "```json\n{\"units\": [{\"code\": \"UDNUDA\", \"responsibility\": 3, \"duplication\": 3, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 3, \"note\": \"Works, but offer() does donor resolution, guard checks and persistence inline, and suggestions uses a mutable-variable loop with magic strings.\"}, {\"code\": \"UCQNDK\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Best decomposed: _resolve_donor, _check_offer_allowed, _suggest with early returns and named constants, and shared optional formatters, though the audit wrapper is a thin pass-through layer.\"}, {\"code\": \"UMGYU7\", \"responsibility\": 3, \"duplication\": 3, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 3, \"note\": \"Small extractions (_record_created, optional formatters, received_in_year), but offer() and suggestions stay monolithic and the estimated_value None-check is still inline.\"}, {\"code\": \"UV8Z8T\", \"responsibility\": 3, \"duplication\": 3, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 3, \"note\": \"Date helpers moved to their own module, but the branch-activity rule (LIB-BR-04) lives in offers.py and offer() and suggestions are left largely unrefactored.\"}]}\n```",
+ "ttft_ms": 7591,
+ "type": "result",
+ "duration_ms": 11173,
+ "uuid": "b7195ed0-c288-4f95-8952-6c36155319c3",
+ "ttft_stream_ms": 1369,
+ "time_to_request_ms": 600,
+ "first_content_frame_ms": 1370,
+ "queued_turn_count": 0,
+ "result_index": 0
+}

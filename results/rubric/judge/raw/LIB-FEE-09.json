@@ -1,0 +1,99 @@
+{
+ "duration_api_ms": 8648,
+ "stop_reason": "end_turn",
+ "session_id": "ece8b41e-83bf-485b-a753-2907051dc4be",
+ "total_cost_usd": 0.0236704,
+ "usage": {
+  "input_tokens": 2,
+  "cache_creation_input_tokens": 0,
+  "cache_read_input_tokens": 18212,
+  "output_tokens": 1001,
+  "output_tokens_details": {
+   "thinking_tokens": 558
+  },
+  "server_tool_use": {
+   "web_search_requests": 0,
+   "web_fetch_requests": 0
+  },
+  "service_tier": "standard",
+  "cache_creation": {
+   "ephemeral_1h_input_tokens": 0,
+   "ephemeral_5m_input_tokens": 0
+  },
+  "inference_geo": "global",
+  "iterations": [
+   {
+    "input_tokens": 2,
+    "output_tokens": 1001,
+    "cache_read_input_tokens": 18212,
+    "cache_creation_input_tokens": 0,
+    "cache_creation": {
+     "ephemeral_5m_input_tokens": 0,
+     "ephemeral_1h_input_tokens": 0
+    },
+    "type": "message"
+   }
+  ],
+  "speed": "standard",
+  "fallback_credit": null
+ },
+ "modelUsage": {
+  "claude-opus-5-5": {
+   "inputTokens": 2,
+   "outputTokens": 1001,
+   "cacheReadInputTokens": 18212,
+   "cacheCreationInputTokens": 0,
+   "webSearchRequests": 0,
+   "costUSD": 0.0236704,
+   "contextWindow": 1000000,
+   "maxOutputTokens": 128000,
+   "thinkingTokens": 558,
+   "canonicalModel": "claude-opus-5-5",
+   "provider": "firstParty",
+   "costBasis": "list"
+  }
+ },
+ "permission_denials": [],
+ "terminal_reason": "completed",
+ "fast_mode_state": "off",
+ "fast_mode_disabled_reason": "sdk_opt_in_required",
+ "subagent_stats": {
+  "spawned": 0,
+  "requested": {
+   "background": 0,
+   "foreground": 0,
+   "unset": 0
+  },
+  "started_in_background": 0,
+  "max_depth": 0,
+  "spawned_by_subagents": 0,
+  "completed": 0,
+  "failed": 0,
+  "killed": {
+   "parent": 0,
+   "user": 0,
+   "system": 0
+  },
+  "refused": {
+   "depth_limit": 0,
+   "concurrency_limit": 0,
+   "budget": 0
+  },
+  "by_type": {}
+ },
+ "safety_stops": 0,
+ "is_error": false,
+ "num_turns": 1,
+ "subtype": "success",
+ "api_error_status": null,
+ "result": "{\"units\": [{\"code\": \"ULTG47\", \"responsibility\": 3, \"duplication\": 2, \"abstraction\": 2, \"error_handling\": 4, \"readability\": 3, \"note\": \"Everything sits in one service module; record_payment allocates inline, status strings are hard-coded, and repeated if-blocks build the audit details.\"}, {\"code\": \"U8NMYN\", \"responsibility\": 4, \"duplication\": 4, \"abstraction\": 3, \"error_handling\": 4, \"readability\": 3, \"note\": \"The balance check and allocation are extracted and status constants are used, but _record_fee_event is a needless pass-through with positional arguments and the None-then-update details trick is obscure.\"}, {\"code\": \"UW2R6A\", \"responsibility\": 4, \"duplication\": 3, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Amounts, fees and payments get their own modules and allocation is extracted, but status strings and Decimal(\\\"0.00\\\") literals remain.\"}, {\"code\": \"ULLYR2\", \"responsibility\": 5, \"duplication\": 4, \"abstraction\": 4, \"error_handling\": 4, \"readability\": 4, \"note\": \"Modules are cleanly split, status constants are used, audit details are built from the fee, and _allocate derives the member from the payment; one leftover zero literal.\"}]}",
+ "ttft_ms": 5688,
+ "type": "result",
+ "duration_ms": 9017,
+ "uuid": "d375b52d-88a6-4889-9106-d84069c2a8cd",
+ "ttft_stream_ms": 930,
+ "time_to_request_ms": 365,
+ "first_content_frame_ms": 931,
+ "queued_turn_count": 0,
+ "result_index": 0
+}
