@@ -18,6 +18,8 @@ mkdir -p "$3"
 OUT=$(cd "$3" && pwd)
 SECONDS_MAX=${4:-60}
 IMAGE=${PYNGUIN_IMAGE:-refactoring-pynguin}
+# The tests run in the tool's image (Python 3.14), where the refactored code runs too
+TEST_IMAGE=${TEST_IMAGE:-refactoring-env}
 TOOL=$(cd "$(dirname "$0")" && pwd)
 TESTS=test_$(echo "$MODULE" | tr . _).py
 
@@ -33,7 +35,7 @@ gen_status=$?
 mid=$(date +%s)
 
 docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /home/gen:rw,mode=1777 \
-  -v "$TOOL:/tool:ro" -v "$CODE:/code:ro" -v "$OUT:/out" -w /tmp "$IMAGE" \
+  -v "$TOOL:/tool:ro" -v "$CODE:/code:ro" -v "$OUT:/out" -w /tmp "$TEST_IMAGE" \
   python /tool/stabilize.py "/out/$TESTS" --code /code --module "$MODULE" --out /out/stable --runs 2 --coverage \
   > "$OUT/stabilize.out" 2>&1
 test_status=$?

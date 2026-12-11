@@ -5,7 +5,7 @@
 # the stable tests of both and their combined coverage.
 #
 # Usage: sh tool/testgen/generate.sh <code folder> <module name> <output folder> [pynguin seconds]
-# Needs: images refactoring-pynguin and refactoring-env; the token file .env (or ENV_FILE=...).
+# Needs: images refactoring-pynguin (generation) and refactoring-env (Claude, tests); the token file .env (or ENV_FILE=...).
 # Claude runs with network (model calls only; tools Read and Write, no shell),
 # the tests always run without network.
 #
@@ -20,10 +20,11 @@ SECONDS_MAX=${4:-60}
 TOOL=$(cd "$(dirname "$0")" && pwd)
 PYNGUIN_IMAGE=${PYNGUIN_IMAGE:-refactoring-pynguin}
 CLAUDE_IMAGE=${CLAUDE_IMAGE:-refactoring-env}
+TEST_IMAGE=${TEST_IMAGE:-refactoring-env}   # tests and helper scripts: Python 3.14, as the refactored code
 ENV_FILE=${ENV_FILE:-.env}
 MODEL=${MODEL:-claude-sonnet-5-5}
 NAME=$(echo "$MODULE" | tr . _)
-NONET="docker run --rm -i --network none --read-only --tmpfs /tmp --tmpfs /home/gen:rw,mode=1777 -v $TOOL:/tool:ro -v $CODE:/code:ro -v $OUT:/out -w /tmp $PYNGUIN_IMAGE"
+NONET="docker run --rm -i --network none --read-only --tmpfs /tmp --tmpfs /home/gen:rw,mode=1777 -v $TOOL:/tool:ro -v $CODE:/code:ro -v $OUT:/out -w /tmp $TEST_IMAGE"
 
 [ -f "$ENV_FILE" ] || { echo "token file $ENV_FILE not found (docs/environment.md, 4a)"; exit 2; }
 start=$(date +%s)
@@ -64,8 +65,10 @@ t2=$(date +%s)
 dirs=""
 [ -s "$OUT/stable/test_$NAME.py" ] && dirs="$dirs /out/stable"
 [ -s "$OUT/claude/stable/test_${NAME}_claude.py" ] && dirs="$dirs /out/claude/stable"
-[ -n "$dirs" ] && $NONET sh -c "PYTHONPATH=/code python -m pytest $dirs -q -p no:cacheprovider \
-  --cov=$MODULE --cov-report=json:/out/coverage.json --cov-report=term" > "$OUT/combined.out" 2>&1 || true
+[ -n "$dirs" ] && $NONET sh -c "cd /tmp && PYTHONPATH=/code COVERAGE_FILE=/tmp/.coverage \
+  python -m coverage run --source=$MODULE -m pytest $dirs -q -p no:cacheprovider; \
+  COVERAGE_FILE=/tmp/.coverage python -m coverage json -o /out/coverage.json; \
+  COVERAGE_FILE=/tmp/.coverage python -m coverage report" > "$OUT/combined.out" 2>&1 || true
 end=$(date +%s)
 
 $NONET python - "$plan" "$claude_status" "$n" "$((t1 - start))" "$((t2 - t1))" "$((end - start))" <<'PY' > "$OUT/summary.json"
