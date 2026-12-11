@@ -22,6 +22,8 @@ The output folder gets the generated tests (`test_<module>.py`), Pynguin's log (
 
 `samples/inventory.py` is a small standard-library module for the first try; İlay's trial code (300 and 500 lines) comes next.
 
+Only the generation runs in `refactoring-pynguin`. The generated tests are checked and measured in `refactoring-env` (Python 3.14, the Python of the tool and of the refactored code; `TEST_IMAGE=...` to change it), with coverage.py.
+
 ## Stable tests (`stabilize.py`)
 
 The generated tests are only used by the stopper after `stabilize.py` (called by `run_pynguin.sh`):
@@ -54,6 +56,18 @@ Tests of the scripts:
 docker run --rm --network none -v "$PWD/tool/testgen:/tool:ro" -w /tmp refactoring-pynguin python -m pytest /tool/tests -q -p no:cacheprovider
 ```
 
+## Several modules at once (`generate_many.sh`)
+
+For a zip or a folder with several modules (task 5): `generate.sh` runs for each module in its own process, at most `PARALLEL` at once (default 3).
+
+```
+sh tool/testgen/generate_many.sh tool/testgen/samples auto .work/testgen/samples 60
+```
+
+The second argument is a comma-separated list of modules (`pricing,orders`) or `auto` (every top-level `.py` file except tests and `__init__.py`). In the tool the list will be the modules chosen on the evaluation screen. Output: one folder per module and `summary.json` with every module's summary and the wall-clock seconds.
+
+`samples/` has three modules: `inventory.py` (111 lines), `textstats.py` (standard library) and `modern.py`, which needs Python 3.12 (type parameters, `type` alias): Pynguin (3.10) cannot import it, so it goes through plan B.
+
 ## Stage 0 result (10 December)
 
 Pynguin 0.45.0 works in its own image (Python 3.10), without network and with read-only code.
@@ -73,8 +87,18 @@ First run of the full generation (`generate.sh`, same file, 10 December):
 | Claude | 3 functions left with uncovered lines (`Inventory.receive`, `Inventory.ship`, `parse_line`); 25 tests, all stable, 19 s, 0.043 USD |
 | Together | 58 tests, **100 %** line coverage, **32 s** in total (target: under 2 minutes) |
 
+Plan B and several modules at once (`generate_many.sh tool/testgen/samples auto`, 3 in parallel, 11 December):
+
+| Module | Plan | Pynguin | Claude | Line coverage | Seconds |
+| --- | --- | --- | --- | ---: | ---: |
+| `inventory` | Pynguin + Claude | 33 tests | 17 tests (3 functions) | 100 % | 54 |
+| `modern` (Python 3.12) | **Claude only (plan B)**: Pynguin cannot import it | — | 27 tests (6 functions) | 100 % | 20 |
+| `textstats` | Pynguin + Claude | 9 tests | 11 tests (1 function) | 100 % | 80 |
+
+All 114 tests stable (none dropped). Wall-clock time of the three together: **80 s**, the time of the slowest module (one after another: about 154 s). Target in the plan for a zip with 3 modules: 5–8 minutes for the whole refactoring.
+
 Notes for the next steps:
 
 - The 6 `xfail(strict=True)` tests are calls that raise an exception (for example a wrong argument type); they check that some exception is raised, not which one.
 - Some assertions depend on internal details (the exact `history` list, the qualified class name, `Item.quantity` on the class). A refactoring could break them without changing the behaviour, so such assertions are filtered by `stabilize.py` (above).
-- Still open in stage 0: code that only runs on Python 3.11+ (Pynguin on 3.10 cannot import it; then only Claude's tests), and the times on İlay's 300 and 500 line files.
+- Still open in stage 0: the times on İlay's 300 and 500 line files. (Code that needs Python 3.11+: plan B, shown above.)
