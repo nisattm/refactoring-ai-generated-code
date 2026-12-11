@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -504,3 +505,21 @@ def test_analyze_refuses_missing_codes_and_versions(tmp_path: Path, judged):
     key = rows(judged["key"])[1:]
     write(judged["key"], ["code", "requirement", "module", "version"], [list(r.values()) for r in key])
     assert analyze(judged, tmp_path / "c", "--second", "") == 2                   # a scored code is not in the key
+
+
+def test_analyze_means_are_exact_so_equal_values_tie():
+    # Float means of the same integer scores can differ in the last bit (3.8 vs 3.8000000000000003, and
+    # 3.8 - 3.6 != 4.0 - 3.8), which breaks ties in the ranks of Friedman and Wilcoxon.
+    def unit(module, version, *scores):
+        return {"module": module, "version": version, **dict(zip(rubric.DIMENSIONS, scores))}
+    units = [unit("1", "x", 4, 4, 4, 3, 4), unit("1", "x", 4, 4, 4, 4, 3), unit("1", "x", 4, 4, 3, 4, 4),
+             unit("1", "y", 4, 4, 4, 4, 4), unit("1", "y", 4, 4, 4, 4, 4), unit("1", "y", 4, 4, 4, 4, 4),
+             unit("2", "x", 4, 3, 4, 3, 4), unit("2", "x", 4, 4, 3, 4, 3), unit("2", "x", 3, 4, 4, 4, 3),
+             unit("2", "y", 4, 4, 4, 3, 4), unit("2", "y", 4, 4, 4, 4, 3), unit("2", "y", 4, 4, 3, 4, 4)]
+    blocks = rubric.blocks_of(units, "module", ["x", "y"])
+    d1 = blocks["1"]["y"]["mean"] - blocks["1"]["x"]["mean"]
+    d2 = blocks["2"]["y"]["mean"] - blocks["2"]["x"]["mean"]
+    assert blocks["1"]["x"]["mean"] == blocks["2"]["y"]["mean"] == Fraction(19, 5)
+    assert 4.0 - 3.8 != 3.8 - 3.6  # with floats the two differences would not tie
+    assert d1 == d2 == Fraction(1, 5)
+    assert rubric.cohen_kappa([1, 2, 3], [1, 2, 3], [1, 2, 3], True) == 1.0
