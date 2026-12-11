@@ -9,7 +9,7 @@ Judge: `claude-opus-5-5`, effort `high`, Claude Code 2.1.308 (Claude Code), acco
 ## Summary
 
 - Mean of the five dimensions: Multi-Agent (mm03) 4.16, Iterative (im01) 3.89, Single (sm02) 3.80, Starting code (baseline) 2.87.
-- Main test (modules as blocks, mean of the five), differences with p Holm < 0.05: Single over Starting code (p Holm 2.0e-05); Iterative over Starting code (p Holm 1.8e-05); Multi-Agent over Starting code (p Holm 2.0e-05); Multi-Agent over Single (p Holm 0.007); Multi-Agent over Iterative (p Holm 0.035). Not clear: Single – Iterative (p Holm 0.112).
+- Main test (modules as blocks, mean of the five), differences with p Holm < 0.05: Single over Starting code (p Holm 2.0e-05); Iterative over Starting code (p Holm 1.7e-05); Multi-Agent over Starting code (p Holm 2.0e-05); Multi-Agent over Single (p Holm 0.007); Multi-Agent over Iterative (p Holm 0.038). Not clear: Single – Iterative (p Holm 0.109).
 - Self-consistency of the judge over 200 scores: kappa 0.79, quadratic 0.90.
 
 ## Versions
@@ -48,42 +48,42 @@ Pairs (Wilcoxon signed-rank; Holm over the pairs of a score):
 
 | Score | A – B | A higher | B higher | Median B − A | p | p Holm |
 |---|---|---|---|---|---|---|
-| responsibility | Starting code – Single | 0 | 26 | 1.33 | 8.4e-06 | 4.1e-05 |
-| responsibility | Starting code – Iterative | 0 | 26 | 1.33 | 8.3e-06 | 4.1e-05 |
-| responsibility | Starting code – Multi-Agent | 0 | 28 | 2.00 | 3.9e-06 | 2.4e-05 |
-| responsibility | Single – Iterative | 7 | 13 | 0.00 | 0.550 | 0.550 |
+| responsibility | Starting code – Single | 0 | 26 | 1.33 | 8.1e-06 | 4.0e-05 |
+| responsibility | Starting code – Iterative | 0 | 26 | 1.33 | 8.2e-06 | 4.0e-05 |
+| responsibility | Starting code – Multi-Agent | 0 | 28 | 2.00 | 3.8e-06 | 2.3e-05 |
+| responsibility | Single – Iterative | 7 | 13 | 0.00 | 0.420 | 0.420 |
 | responsibility | Single – Multi-Agent | 3 | 20 | 0.67 | 0.001 | 0.004 |
-| responsibility | Iterative – Multi-Agent | 5 | 20 | 0.67 | 0.001 | 0.004 |
+| responsibility | Iterative – Multi-Agent | 5 | 20 | 0.67 | 0.002 | 0.004 |
 | duplication | Starting code – Single | 0 | 27 | 1.00 | 5.3e-06 | 2.1e-05 |
-| duplication | Starting code – Iterative | 0 | 28 | 1.00 | 3.5e-06 | 2.1e-05 |
-| duplication | Starting code – Multi-Agent | 0 | 28 | 1.67 | 3.9e-06 | 2.1e-05 |
-| duplication | Single – Iterative | 8 | 13 | 0.00 | 0.119 | 0.119 |
+| duplication | Starting code – Iterative | 0 | 28 | 1.00 | 3.4e-06 | 2.1e-05 |
+| duplication | Starting code – Multi-Agent | 0 | 28 | 1.67 | 3.7e-06 | 2.1e-05 |
+| duplication | Single – Iterative | 8 | 13 | 0.00 | 0.101 | 0.101 |
 | duplication | Single – Multi-Agent | 4 | 20 | 0.67 | 0.001 | 0.003 |
-| duplication | Iterative – Multi-Agent | 6 | 19 | 0.33 | 0.009 | 0.018 |
-| abstraction | Starting code – Single | 0 | 27 | 1.33 | 5.7e-06 | 2.8e-05 |
-| abstraction | Starting code – Iterative | 0 | 28 | 1.33 | 3.9e-06 | 2.3e-05 |
-| abstraction | Starting code – Multi-Agent | 1 | 26 | 1.33 | 6.8e-06 | 2.8e-05 |
-| abstraction | Single – Iterative | 6 | 14 | 0.00 | 0.399 | 0.937 |
-| abstraction | Single – Multi-Agent | 8 | 15 | 0.33 | 0.312 | 0.937 |
-| abstraction | Iterative – Multi-Agent | 9 | 11 | 0.00 | 0.707 | 0.937 |
+| duplication | Iterative – Multi-Agent | 6 | 19 | 0.33 | 0.011 | 0.022 |
+| abstraction | Starting code – Single | 0 | 27 | 1.33 | 5.4e-06 | 2.7e-05 |
+| abstraction | Starting code – Iterative | 0 | 28 | 1.33 | 3.7e-06 | 2.2e-05 |
+| abstraction | Starting code – Multi-Agent | 1 | 26 | 1.33 | 6.4e-06 | 2.7e-05 |
+| abstraction | Single – Iterative | 6 | 14 | 0.00 | 0.257 | 0.771 |
+| abstraction | Single – Multi-Agent | 8 | 15 | 0.33 | 0.275 | 0.771 |
+| abstraction | Iterative – Multi-Agent | 9 | 11 | 0.00 | 0.784 | 0.784 |
 | error handling | Starting code – Single | 0 | 16 | 0.33 | 3.1e-05 | 1.5e-04 |
 | error handling | Starting code – Iterative | 0 | 16 | 0.33 | 3.1e-05 | 1.5e-04 |
 | error handling | Starting code – Multi-Agent | 0 | 20 | 0.33 | 1.9e-06 | 1.1e-05 |
-| error handling | Single – Iterative | 3 | 6 | 0.00 | 0.152 | 0.208 |
-| error handling | Single – Multi-Agent | 4 | 12 | 0.00 | 0.018 | 0.053 |
-| error handling | Iterative – Multi-Agent | 4 | 13 | 0.00 | 0.104 | 0.208 |
-| readability | Starting code – Single | 0 | 28 | 1.00 | 3.4e-06 | 2.1e-05 |
-| readability | Starting code – Iterative | 1 | 27 | 1.00 | 4.2e-06 | 2.1e-05 |
-| readability | Starting code – Multi-Agent | 0 | 27 | 1.00 | 5.7e-06 | 2.3e-05 |
-| readability | Single – Iterative | 7 | 10 | 0.00 | 0.331 | 0.331 |
-| readability | Single – Multi-Agent | 6 | 17 | 0.33 | 0.008 | 0.023 |
-| readability | Iterative – Multi-Agent | 7 | 17 | 0.33 | 0.031 | 0.063 |
-| mean of the five | Starting code – Single | 0 | 28 | 0.87 | 4.0e-06 | 2.0e-05 |
-| mean of the five | Starting code – Iterative | 1 | 28 | 1.20 | 3.0e-06 | 1.8e-05 |
+| error handling | Single – Iterative | 3 | 6 | 0.00 | 0.371 | 0.371 |
+| error handling | Single – Multi-Agent | 4 | 12 | 0.00 | 0.014 | 0.041 |
+| error handling | Iterative – Multi-Agent | 4 | 13 | 0.00 | 0.089 | 0.178 |
+| readability | Starting code – Single | 0 | 28 | 1.00 | 3.1e-06 | 1.8e-05 |
+| readability | Starting code – Iterative | 1 | 27 | 1.00 | 4.7e-06 | 2.3e-05 |
+| readability | Starting code – Multi-Agent | 0 | 27 | 1.00 | 5.5e-06 | 2.3e-05 |
+| readability | Single – Iterative | 7 | 10 | 0.00 | 0.507 | 0.507 |
+| readability | Single – Multi-Agent | 6 | 17 | 0.33 | 0.012 | 0.035 |
+| readability | Iterative – Multi-Agent | 7 | 17 | 0.33 | 0.041 | 0.082 |
+| mean of the five | Starting code – Single | 0 | 28 | 0.87 | 3.9e-06 | 2.0e-05 |
+| mean of the five | Starting code – Iterative | 1 | 28 | 1.20 | 2.9e-06 | 1.7e-05 |
 | mean of the five | Starting code – Multi-Agent | 0 | 28 | 1.27 | 4.0e-06 | 2.0e-05 |
-| mean of the five | Single – Iterative | 9 | 18 | 0.13 | 0.112 | 0.112 |
+| mean of the five | Single – Iterative | 9 | 18 | 0.13 | 0.109 | 0.109 |
 | mean of the five | Single – Multi-Agent | 8 | 20 | 0.33 | 0.002 | 0.007 |
-| mean of the five | Iterative – Multi-Agent | 8 | 20 | 0.40 | 0.017 | 0.035 |
+| mean of the five | Iterative – Multi-Agent | 8 | 20 | 0.40 | 0.019 | 0.038 |
 
 ## Requirement level (exploratory)
 
@@ -132,12 +132,12 @@ Pairs (Wilcoxon signed-rank; Holm over the pairs of a score):
 | readability | Single – Iterative | 11 | 16 | 0.00 | 0.343 | 0.343 |
 | readability | Single – Multi-Agent | 11 | 32 | 0.00 | 5.4e-04 | 0.002 |
 | readability | Iterative – Multi-Agent | 15 | 34 | 0.00 | 0.004 | 0.008 |
-| mean of the five | Starting code – Single | 0 | 76 | 1.00 | 3.4e-14 | 1.4e-13 |
-| mean of the five | Starting code – Iterative | 1 | 79 | 1.00 | 8.3e-15 | 4.1e-14 |
-| mean of the five | Starting code – Multi-Agent | 1 | 80 | 1.40 | 6.4e-15 | 3.8e-14 |
-| mean of the five | Single – Iterative | 20 | 39 | 0.00 | 0.032 | 0.032 |
-| mean of the five | Single – Multi-Agent | 21 | 56 | 0.40 | 5.2e-06 | 1.6e-05 |
-| mean of the five | Iterative – Multi-Agent | 24 | 54 | 0.20 | 4.7e-04 | 9.4e-04 |
+| mean of the five | Starting code – Single | 0 | 76 | 1.00 | 3.2e-14 | 1.3e-13 |
+| mean of the five | Starting code – Iterative | 1 | 79 | 1.00 | 7.8e-15 | 3.9e-14 |
+| mean of the five | Starting code – Multi-Agent | 1 | 80 | 1.40 | 6.2e-15 | 3.7e-14 |
+| mean of the five | Single – Iterative | 20 | 39 | 0.00 | 0.039 | 0.039 |
+| mean of the five | Single – Multi-Agent | 21 | 56 | 0.40 | 7.1e-06 | 2.1e-05 |
+| mean of the five | Iterative – Multi-Agent | 24 | 54 | 0.20 | 5.0e-04 | 1.0e-03 |
 
 ## Consistency of the judge
 

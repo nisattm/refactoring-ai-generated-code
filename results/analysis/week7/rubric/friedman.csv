@@ -10,4 +10,4 @@ requirement,duplication,87,157.76956521739132,5.55204389549325e-34,chi-square ap
 requirement,abstraction,87,139.16335877862596,5.725994203662093e-30,chi-square approximation
 requirement,error_handling,87,62.58188153310105,1.64991632029418e-13,chi-square approximation
 requirement,readability,87,139.19131832797427,5.6470622390826375e-30,chi-square approximation
-requirement,mean,87,153.44884910485933,4.750406034230411e-33,chi-square approximation
+requirement,mean,87,153.44884910485933,4.7504060342304104e-33,chi-square approximation

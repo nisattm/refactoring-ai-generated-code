@@ -68,6 +68,7 @@ import hashlib
 import json
 import os
 import random
+from fractions import Fraction
 import re
 import statistics
 import subprocess
@@ -735,21 +736,22 @@ def cmd_judge(args) -> int:
 # --- 6. agreement --------------------------------------------------------------------------------------------------
 
 def cohen_kappa(a: list[int], b: list[int], categories: list[int], weighted: bool) -> float | None:
-    """Cohen's kappa of two raters; with ``weighted`` quadratic weights over the ordered categories."""
+    """Cohen's kappa of two raters; with ``weighted`` quadratic weights over the ordered categories. Computed with
+    exact fractions, so the result does not depend on the Python version (sum() of floats changed in 3.12)."""
     n = len(a)
     if n == 0 or n != len(b):
         return None
     k = len(categories)
     index = {c: i for i, c in enumerate(categories)}
-    def weight(i: int, j: int) -> float:
+    def weight(i: int, j: int) -> Fraction:
         if weighted:
-            return 1 - ((i - j) / (k - 1)) ** 2 if k > 1 else 1.0
-        return 1.0 if i == j else 0.0
-    observed = sum(weight(index[x], index[y]) for x, y in zip(a, b)) / n
-    pa = [sum(1 for x in a if x == c) / n for c in categories]
-    pb = [sum(1 for y in b if y == c) / n for c in categories]
-    expected = sum(pa[i] * pb[j] * weight(i, j) for i in range(k) for j in range(k))
-    return None if expected == 1 else (observed - expected) / (1 - expected)
+            return 1 - Fraction(i - j, k - 1) ** 2 if k > 1 else Fraction(1)
+        return Fraction(1 if i == j else 0)
+    observed = sum((weight(index[x], index[y]) for x, y in zip(a, b)), Fraction(0)) / n
+    pa = [Fraction(sum(1 for x in a if x == c), n) for c in categories]
+    pb = [Fraction(sum(1 for y in b if y == c), n) for c in categories]
+    expected = sum((pa[i] * pb[j] * weight(i, j) for i in range(k) for j in range(k)), Fraction(0))
+    return None if expected == 1 else float((observed - expected) / (1 - expected))
 
 
 def read_scores(path: Path) -> dict[tuple[str, str], dict[str, int]]:
@@ -835,8 +837,18 @@ def unblind(scores: dict, key: list[dict], levels: dict[str, str]) -> list[dict]
     return units
 
 
-def _mean(values: list[float]) -> float | None:
-    return sum(values) / len(values) if values else None
+def _exact(units: list[dict], score: str) -> Fraction | None:
+    """Mean of a score over units as an exact fraction of the integer scores. A float sum depends on the order of the
+    additions and, since Python 3.12, on sum()'s compensated summation, so equal means (3.8 and 3.8000000000000003)
+    and equal differences would no longer tie in the ranks of the Friedman and Wilcoxon tests."""
+    if not units:
+        return None
+    dims = DIMENSIONS if score == "mean" else (score,)
+    return Fraction(sum(u[d] for u in units for d in dims), len(units) * len(dims))
+
+
+def _float(value: Fraction | None) -> float | None:
+    return None if value is None else float(value)
 
 
 def blocks_of(units: list[dict], field: str, versions: list[str]) -> dict[str, dict[str, dict[str, float]]]:
@@ -845,7 +857,7 @@ def blocks_of(units: list[dict], field: str, versions: list[str]) -> dict[str, d
     groups: dict[str, dict[str, list[dict]]] = {}
     for u in units:
         groups.setdefault(u[field], {}).setdefault(u["version"], []).append(u)
-    return {b: {v: {s: _mean([u[s] for u in by_version[v]]) for s in SCORES} for v in versions}
+    return {b: {v: {s: _exact(by_version[v], s) for s in SCORES} for v in versions}
             for b, by_version in groups.items() if all(v in by_version for v in versions)}
 
 
@@ -866,7 +878,7 @@ def block_tests(blocks: dict, versions: list[str], layer: str) -> tuple[list[dic
             results.append({"layer": layer, "score": s, "a": a, "b": b, "blocks": len(order),
                             "a_higher": sum(x > y for x, y in zip(xa, xb)),
                             "b_higher": sum(y > x for x, y in zip(xa, xb)),
-                            "median_b_minus_a": statistics.median(y - x for x, y in zip(xa, xb)),
+                            "median_b_minus_a": _float(statistics.median(y - x for x, y in zip(xa, xb))),
                             "w_plus": w["w_plus"], "p": w["p"], "p_method": w["p_method"]})
         for r, adjusted in zip(results, stats.holm([r["p"] for r in results])):
             r["p_holm"] = adjusted
@@ -928,7 +940,7 @@ def cmd_analyze(args) -> int:
     for v in versions:
         us = [u for u in units if u["version"] == v]
         version_rows.append({"version": v, "approach": label[v], "units": len(us),
-                             **{f"mean_{s}": _mean([u[s] for u in us]) for s in SCORES},
+                             **{f"mean_{s}": _float(_exact(us, s)) for s in SCORES},
                              "median_unit_mean": statistics.median(u["mean"] for u in us) if us else None})
     write_rows(out / "versions.csv", ["version", "approach", "units"] + [f"mean_{s}" for s in SCORES] +
                ["median_unit_mean"], version_rows)
@@ -940,12 +952,13 @@ def cmd_analyze(args) -> int:
             if us:
                 level_rows.append({"level": level, "version": v, "approach": label[v],
                                    "modules": len({u["module"] for u in us}), "units": len(us),
-                                   **{f"mean_{s}": _mean([u[s] for u in us]) for s in SCORES}})
+                                   **{f"mean_{s}": _float(_exact(us, s)) for s in SCORES}})
     write_rows(out / "levels.csv", ["level", "version", "approach", "modules", "units"] +
                [f"mean_{s}" for s in SCORES], level_rows)
 
     modules = blocks_of(units, "module", versions)
-    module_rows = [{"module": m, "level": levels.get(m, ""), "version": v, **modules[m][v]}
+    module_rows = [{"module": m, "level": levels.get(m, ""), "version": v,
+                    **{s: _float(x) for s, x in modules[m][v].items()}}
                    for m in sorted(modules, key=int) for v in versions]
     write_rows(out / "modules.csv", ["module", "level", "version"] + list(SCORES), module_rows)
     friedman_rows, pair_rows = block_tests(modules, versions, "module")
