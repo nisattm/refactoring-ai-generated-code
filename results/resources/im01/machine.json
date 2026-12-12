@@ -6,7 +6,7 @@
     "books-10000.json": "ccb2b83224da346341ebaabf95af53ccdfad5397f06a556820e624ad8f0d9692",
     "books-100000.json": "bf5bd967d87cf7001a9ff6ccb5342ed51491d0a730af8dbb5a3771bf1e662403"
   },
-  "measured_at": "2026-12-11T08:20:00+00:00",
+  "measured_at": "2026-12-12T00:55:57+00:00",
   "python": "3.14.10",
   "platform": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.41",
   "cpu_count": 20,
