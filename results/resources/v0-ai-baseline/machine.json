@@ -6,10 +6,10 @@
     "books-10000.json": "ccb2b83224da346341ebaabf95af53ccdfad5397f06a556820e624ad8f0d9692",
     "books-100000.json": "bf5bd967d87cf7001a9ff6ccb5342ed51491d0a730af8dbb5a3771bf1e662403"
   },
-  "measured_at": "2026-12-04T22:02:48+00:00",
+  "measured_at": "2026-12-12T13:16:28+00:00",
   "python": "3.14.10",
   "platform": "Linux-6.18.33.2-microsoft-standard-WSL2-x86_64-with-glibc2.41",
   "cpu_count": 20,
   "cpu_model": "13th Gen Intel(R) Core(TM) i7-13650HX",
-  "ram_bytes": 8160706560
+  "ram_bytes": 8160710656
 }
