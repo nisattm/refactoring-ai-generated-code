@@ -237,3 +237,15 @@ def test_worse_uses_the_d20_thresholds():
                                          ("cancelled", "cancelled")])
 def test_statuses(status, api):
     assert runresult.STATUSES[status] == api
+
+
+def test_a_jscpd_report_without_per_file_sources(tmp_path):
+    """The jscpd of the image gives only counts under ``formats.<format>.sources``: the files' lines are used."""
+    a = tmp_path / "analysis"
+    (a / "raw" / "jscpd").mkdir(parents=True)
+    write_csv(a / "files.csv", "run_label,schema_version,path,loc,sloc,mi", ["x,1.0,gradebook.py,50,40,30.0"])
+    write_csv(a / "duplication.csv", "run_label,schema_version,clone_id,file_a,start_a,end_a,file_b,start_b,end_b",
+              ["x,1.0,1,gradebook.py,1,5,gradebook.py,11,15"])
+    (a / "raw" / "jscpd" / "jscpd-report.json").write_text(json.dumps(
+        {"statistics": {"formats": {"python": {"sources": 1, "total": {"lines": 50}}}, "total": {"sources": 1}}}))
+    assert runresult.file_metrics(a)["gradebook.py"]["primary"]["duplication_pct"] == 20.0     # 10 of 50 lines
