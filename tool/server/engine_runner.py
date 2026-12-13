@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -79,12 +80,13 @@ def tests_of(folder: Path, modules: list[str]) -> dict:
         pynguin, claude = summary.get("pynguin") or {}, summary.get("claude") or {}
         dropped = claude.get("tests_dropped")
         coverage = summary.get("line_coverage")
+        failed = summary.get("status") == "failed"  # the generation writes a summary even when it fails (Şevval)
         tests[module] = {
-            "status": "done", "plan": summary.get("plan"),
+            "status": "failed" if failed else "done", "plan": summary.get("plan"),
             "kept": {"pynguin": pynguin.get("tests_kept") or 0, "claude": claude.get("tests_kept") or 0},
             "dropped": len(dropped) if isinstance(dropped, list) else (dropped or 0),
             "line_coverage": coverage,
-            "coverage_warning": coverage is None or coverage < COVERAGE_WARNING_BELOW,
+            "coverage_warning": failed or coverage is None or coverage < COVERAGE_WARNING_BELOW,
             "seconds": summary.get("total_seconds"),
         }
     return tests
@@ -103,6 +105,9 @@ def run(job_id: str) -> None:
     submission = svc.load_submission(job["submission_id"])
     source = svc.DATA / "submissions" / job["submission_id"] / submission["filename"]
     folder = svc.job_folder(job_id)
+    # A job that runs again (after a shutdown or a usage limit) starts clean: an old cancel file would stop the
+    # engine at once, and old events.jsonl, run_result.json and tests would be read again (Nisa, review of #258).
+    shutil.rmtree(folder / "runs", ignore_errors=True)
     runs, tests_folder = [], None
     for approach in job["approaches"]:
         if approach not in AVAILABLE:
@@ -127,7 +132,13 @@ def run(job_id: str) -> None:
             raise RuntimeError(f"the engine wrote no run_result.json (exit code {code}); see {out}")
         runs.append(result)
         svc.update_job(job_id, runs=runs)
-        if result["status"] == "cancelled" or svc.load_job(job_id)["status"] == "cancelled":
+        if svc.STOP.is_set() or svc.load_job(job_id)["status"] == "cancelled":
+            return  # shutting down (the job runs again at the next start) or cancelled by the user
+        if result["status"] == "cancelled":
+            error = {"code": "engine_cancelled", "message": "The engine stopped without a cancel of the job"}
+            svc.update_job(job_id, status="failed", finished_at=svc.now(), error=error)
+            svc.emit(job_id, "error", **error)
+            svc.emit(job_id, "job_done", status="failed")
             return
         if result["status"] == "waiting_quota":
             svc.update_job(job_id, status="waiting_quota", resets_at=result.get("resets_at"))
