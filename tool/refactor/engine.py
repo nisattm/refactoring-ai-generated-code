@@ -177,7 +177,9 @@ class DockerToolkit(Toolkit):
     def generate_tests(self, job, code, names, out):
         out.mkdir(parents=True, exist_ok=True)
         log = (out / "generate_many.out").open("w", encoding="utf-8")
-        env = {**os.environ, "ENV_FILE": str(Path(self.env_file).resolve())}
+        # MSYS_NO_PATHCONV: under Git's sh on Windows, arguments like "-w /tmp" and "-v C:/x:/out" are otherwise
+        # rewritten to Windows paths and Docker refuses them (13 December); no effect elsewhere
+        env = {**os.environ, "ENV_FILE": str(Path(self.env_file).resolve()), "MSYS_NO_PATHCONV": "1"}
         self.generation = subprocess.Popen(["sh", str(REPO / "tool" / "testgen" / "generate_many.sh"), str(code),
                                             ",".join(names), str(out), str(self.pynguin_seconds)],
                                            stdout=log, stderr=subprocess.STDOUT, env=env)
