@@ -104,3 +104,14 @@ def test_cancel_reaches_the_engine(client, tmp_path, monkeypatch):
     assert (out / "cancel").exists()
     time.sleep(0.3)
     assert client.get(f"/api/jobs/{job_id}").json()["status"] == "cancelled"
+
+
+def test_a_failed_generation_is_not_shown_as_ready(tmp_path):
+    import json
+
+    from tool.server import engine_runner
+
+    (tmp_path / "calc").mkdir()
+    (tmp_path / "calc" / "summary.json").write_text(json.dumps({"status": "failed", "plan": "pynguin+claude"}))
+    tests = engine_runner.tests_of(tmp_path, ["calc"])
+    assert tests["calc"]["status"] == "failed" and tests["calc"]["coverage_warning"]

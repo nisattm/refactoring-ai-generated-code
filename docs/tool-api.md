@@ -214,6 +214,7 @@ Doldurulan yer: motorun genel giriş noktası (Fatima) ve hafif ölçüm.
 - `diff`: orijinal ile kabul edilen kod arasındaki birleşik fark (unified diff); arayüz Monaco'nun fark görünümünde gösterir. `unchanged` ise boş.
 - `signature_check.changed`: değişen public fonksiyon/sınıf imzaları, ör. `["restock(item, qty) → restock(item, qty, *, force)"]`.
 - `cost.usd`: Max hesabında gerçek ödeme değil, API fiyatıyla tahmin (deneylerdeki gibi).
+- `multiagent` (yalnızca Multi-Agent'ta, modülün son denemesi için): `{"findings": "evaluation" | "measurement", "returns": 0 | 1, "verdicts": ["REJECT", "APPROVE"], "stopped_at_cap": false, "kept_round": 2}`. `findings`: yer listesinin kaynağı (değerlendirme ekranı ya da motorun kendi ölçümü); `returns`: Reviewer'dan sonra yapılan Refactoring çağrıları (en fazla 1); `verdicts`: Reviewer'ın cevapları sırayla (`?`: ikisiyle de başlamayan cevap); `kept_round`: `final`'e yazılan tur, yoksa `null`. Multi-Agent'ta `seconds.refactor` bütün orkestratör çağrısıdır (Reviewer dahil).
 
 ### 3.5 `JobSummary` (geçmiş listesi)
 
@@ -233,7 +234,9 @@ Doldurulan yer: motorun genel giriş noktası (Fatima) ve hafif ölçüm.
 
 ## 4. İlerleme olayları (SSE)
 
-`GET /api/jobs/{job_id}/events` bir `text/event-stream` akışıdır. Her olayın `id`'si artan bir sayıdır; bağlantı koparsa tarayıcı `Last-Event-ID` ile kaldığı yerden devam eder. İş zaten bittiyse akış bütün olayları verip `job_done` ile kapanır. Servis motorun yazdığı olayları adı ne olursa olsun olduğu gibi iletir; aynı modülün sonraki `candidate`'i ya da `module_done`'ı önceki ön sonucun yerine geçer.
+`GET /api/jobs/{job_id}/events` bir `text/event-stream` akışıdır. Her olayın `id`'si artan bir sayıdır; bağlantı koparsa tarayıcı `Last-Event-ID` ile kaldığı yerden devam eder. İş zaten bittiyse akış bütün olayları verip `job_done` ile kapanır. Servis motorun yazdığı olayları adı ne olursa olsun olduğu gibi iletir. **Ön sonuç kuralı:** aynı yaklaşım ve modülün sonraki `candidate`'i ya da `module_done`'ı öncekinin yerine geçer (Nisa ve Fatima, 13 Aralık).
+
+Multi-Agent'ta bir deneme şöyle okunur: `refactor`, `review`, (Reviewer geri gönderirse `refactor`, `review`), (`waiting_tests`), `stopper`. İkinci `refactor` aynı çağrının içindedir; deneme numarası artmaz.
 
 Motor (Fatima) olayları işin klasöründeki `events.jsonl` dosyasına satır satır yazar (`step`, `module_done`, `run_done`); servis bu dosyayı izleyip SSE olarak yayınlar ve kendi olaylarını (`status`, `tests`, `job_done`, `error`) ekler.
 
@@ -247,9 +250,8 @@ data: {"approach": "single", "module": "inventory", "step": "stopper", "attempt"
 |---|---|---|
 | `status` | `{"status": "waiting_quota", "resets_at": "…"}` | İşin durumu değişti |
 | `tests` | `{"module": "inventory", "status": "done", "line_coverage": 91.0}` | "Testler üretiliyor / hazır" |
-| `step` | `{"approach", "module", "step", "attempt"}`; `step`: `refactor`, `waiting_tests`, `stopper`, `retry` | "refactor / stopper / deneme 2" |
-| `candidate` | `{"approach", "module", "attempt", "diff"}` | Doğrulanmamış ön sonuç: refactor bitti, stopper henüz çalışmadı (Nisa ve Fatima, 13 Aralık) |
-| `candidate_metrics` | `{"approach", "module", "attempt", "after"}`; `after`: 5 ana metrik | Ön sonucun metrikleri, ölçülünce gelir |
+| `step` | `{"approach", "module", "step", "attempt"}`; `step`: `refactor`, `review` (yalnızca Multi-Agent), `waiting_tests`, `stopper`, `retry` | "refactor / inceleme / stopper / deneme 2" |
+| `candidate` | `{"approach", "module", "attempt", "diff", "after"}`; isteğe bağlı: `round`, `signature_check`, `lines_changed` | Doğrulanmamış ön sonuç: refactor bitti, stopper henüz çalışmadı. İlk olayda `after` `null` olabilir; metrikler ölçülünce `after` dolu ikinci bir `candidate` gelir. |
 | `module_done` | `{"approach", "module", "outcome"}` | Zip'te modül sonucu tek tek gelir |
 | `run_done` | `{"approach", "status"}` | Karşılaştırmada bir yaklaşım bitti |
 | `job_done` | `{"status"}` | Bitti; arayüz `GET /api/jobs/{id}` ile sonucu alır |

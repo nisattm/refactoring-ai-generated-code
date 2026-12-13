@@ -78,12 +78,13 @@ def tests_of(folder: Path, modules: list[str]) -> dict:
         pynguin, claude = summary.get("pynguin") or {}, summary.get("claude") or {}
         dropped = claude.get("tests_dropped")
         coverage = summary.get("line_coverage")
+        failed = summary.get("status") == "failed"  # the generation writes a summary even when it fails (Şevval)
         tests[module] = {
-            "status": "done", "plan": summary.get("plan"),
+            "status": "failed" if failed else "done", "plan": summary.get("plan"),
             "kept": {"pynguin": pynguin.get("tests_kept") or 0, "claude": claude.get("tests_kept") or 0},
             "dropped": len(dropped) if isinstance(dropped, list) else (dropped or 0),
             "line_coverage": coverage,
-            "coverage_warning": coverage is None or coverage < COVERAGE_WARNING_BELOW,
+            "coverage_warning": failed or coverage is None or coverage < COVERAGE_WARNING_BELOW,
             "seconds": summary.get("total_seconds"),
         }
     return tests
