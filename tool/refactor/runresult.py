@@ -124,18 +124,30 @@ def worse_metrics(before: dict | None, after: dict | None) -> list[str]:
 
 # --- versions for the service's cache key ------------------------------------------------------------------------------
 
-def content_hash(paths: list[Path]) -> str:
+# What can change a result without a prompt changing: the engine and the experiment code it imports (Multi-Agent's
+# light mode: experiments/run_multiagent.py), the analyzer that measures, the test generation. Paths from the
+# repository root; a pattern may match more than is used, which only marks results outdated more often.
+ENGINE_SOURCES = ("tool/refactor/*.py", "experiments/*.py", "scripts/*.py", "scripts/analyzer/*",
+                  "tool/testgen/*.py", "tool/testgen/*.sh", "tool/testgen/Dockerfile")
+PROMPT_SOURCES = ("tool/refactor/prompts/*.md", "experiments/prompts/*.md", "experiments/prompts/**/*.md")
+
+
+def content_hash(root: Path, patterns: tuple[str, ...]) -> str:
+    """sha256 of the files (relative path and content, line ends as LF), the first 16 hex digits."""
+    files = sorted({p for pattern in patterns for p in root.glob(pattern)
+                    if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"})
     digest = hashlib.sha256()
-    for p in sorted(paths):
-        digest.update(p.name.encode() + b"\0" + p.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    for p in files:
+        digest.update(p.relative_to(root).as_posix().encode() + b"\0" + p.read_bytes().replace(b"\r\n", b"\n") + b"\0")
     return "sha256:" + digest.hexdigest()[:16]
 
 
 def versions(here: Path) -> dict:
-    """``engine_version``: the engine's code; ``prompt_version``: its prompts. Both change by themselves when a file
-    changes, so a cached result of older code or prompts is marked outdated (docs/tool-api.md, section 6)."""
-    return {"engine_version": content_hash([p for p in here.glob("*.py")]),
-            "prompt_version": content_hash(list((here / "prompts").glob("*.md")))}
+    """``engine_version``: ENGINE_SOURCES; ``prompt_version``: PROMPT_SOURCES (``here`` is ``tool/refactor``). Both
+    change by themselves when a file changes, so a cached result of older code or prompts is marked outdated
+    (docs/tool-api.md, section 6)."""
+    root = here.resolve().parents[1]
+    return {"engine_version": content_hash(root, ENGINE_SOURCES), "prompt_version": content_hash(root, PROMPT_SOURCES)}
 
 
 # --- RunResult -------------------------------------------------------------------------------------------------------

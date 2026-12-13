@@ -68,10 +68,11 @@ The service starts `refactor.py` as a child process with `--out <job folder>` an
 
 - `status`: `done`, `waiting_quota` (usage limit; `resets_at`, ISO time), `failed` (input error; `errors[]` with
   `code` `invalid_input`), `cancelled`.
-- `engine_version`, `prompt_version`: hashes of the engine's `.py` files and of `prompts/*.md`; they change by
-  themselves with the code, for the cache key and `outdated` (section 6). `engine_version` covers only
-  `tool/refactor/*.py`: a change in the parts of `experiments/` it imports (`common.py`, `cost.py`, and for Multi-Agent
-  `run_multiagent.py`) does not change it (open question to Fatima).
+- `engine_version`, `prompt_version`: hashes that change by themselves with the code, for the cache key and
+  `outdated` (section 6). `engine_version` covers the engine, the experiment code it imports (`experiments/*.py`,
+  e.g. `run_multiagent.py` for Multi-Agent's light mode), `scripts/*.py` and the analyzer, and the test generation
+  (`tool/testgen`); `prompt_version` covers `tool/refactor/prompts` and `experiments/prompts`. Tests and docs do not
+  count; line ends do not count (a Windows checkout gives the same hash).
 - `modules[]` in the order of the module names, each with the fields of 3.4:
   - `outcome` / `reason`: `accepted` / null; `unchanged` / `no_change` (Claude changed nothing), `tests_failed` or
     `signature_changed` (the reason of the last failed attempt, after 3); `failed` / `call_error` or `timeout` (no
