@@ -341,6 +341,8 @@ def recover_jobs() -> None:
     for file in (DATA / "jobs").glob("job_*/job.json"):
         job = json.loads(file.read_text(encoding="utf-8"))
         if job["status"] in ("queued", "waiting_quota"):
+            if job["status"] == "waiting_quota":
+                update_job(job["job_id"], status="queued")  # the worker takes only queued jobs
             JOBS.put((0 if job["mode"] == "quick" else 1, time.time(), job["job_id"]))
         elif job["status"] == "running":
             error = {"code": "interrupted", "message": "The service stopped while the job was running"}

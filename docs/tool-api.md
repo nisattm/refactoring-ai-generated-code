@@ -248,6 +248,7 @@ data: {"approach": "single", "module": "inventory", "step": "stopper", "attempt"
 | `status` | `{"status": "waiting_quota", "resets_at": "…"}` | İşin durumu değişti |
 | `tests` | `{"module": "inventory", "status": "done", "line_coverage": 91.0}` | "Testler üretiliyor / hazır" |
 | `step` | `{"approach", "module", "step", "attempt"}`; `step`: `refactor`, `waiting_tests`, `stopper`, `retry` | "refactor / stopper / deneme 2" |
+| `candidate` | `{"approach", "module", "attempt", "diff", "after"}`; `after`: 5 ana metrik ya da `null` | Doğrulanmamış ön sonuç: refactor bitti, stopper henüz çalışmadı. Aynı modülün sonraki `candidate`'i ya da `module_done`'ı bunun yerine geçer. |
 | `module_done` | `{"approach", "module", "outcome"}` | Zip'te modül sonucu tek tek gelir |
 | `run_done` | `{"approach", "status"}` | Karşılaştırmada bir yaklaşım bitti |
 | `job_done` | `{"status"}` | Bitti; arayüz `GET /api/jobs/{id}` ile sonucu alır |
