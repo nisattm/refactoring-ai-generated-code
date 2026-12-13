@@ -368,11 +368,14 @@ def resume_later(job: dict) -> None:
             pass
 
     def resume() -> None:
-        if STOP.is_set() or load_job(job["job_id"])["status"] != "waiting_quota":
-            return  # cancelled meanwhile; after a restart recover_jobs takes it
-        update_job(job["job_id"], status="queued", runs=[])
-        emit(job["job_id"], "status", status="queued")
-        enqueue(job)
+        try:
+            if STOP.is_set() or load_job(job["job_id"])["status"] != "waiting_quota":
+                return  # cancelled meanwhile; after a restart recover_jobs takes it
+            update_job(job["job_id"], status="queued", runs=[])
+            emit(job["job_id"], "status", status="queued")
+            enqueue(job)
+        except Exception as error:  # noqa: BLE001 - a timer thread has no one to report to but the log
+            print(f"resume of {job['job_id']} failed: {type(error).__name__}: {error}", file=sys.stderr)
 
     timer = threading.Timer(delay, resume)
     timer.daemon = True

@@ -56,7 +56,7 @@ Değerlendirme bu istekte, senkron olarak yapılır (tek dosyada saniyeler, zip'
 | Alan | Değerler | Not |
 |---|---|---|
 | `mode` | `quick`, `compare` | `compare` üç yaklaşımı birden koşar; `approach` yok sayılır |
-| `approach` | `single`, `iterative`, `multiagent` | `quick` için zorunlu; varsayılan `single` |
+| `approach` | `single`, `iterative`, `multiagent` | `quick` için zorunlu; varsayılan `single`. Motorun henüz çalıştıramadığı yaklaşım hızlı modda `400 approach_not_available` ile reddedilir; karşılaştırmada ise iş başlar ve o yaklaşım `failed` (`not_available`) olarak döner, iş önbelleğe girmez. |
 | `model` | `sonnet`, `haiku`, `opus` | Varsayılan `sonnet` (Sonnet 5.5); `haiku` arayüzde "hızlı" |
 | `modules` | modül adları | Tek dosyada tek modül; zip'te boşsa `suggested_modules` kullanılır |
 

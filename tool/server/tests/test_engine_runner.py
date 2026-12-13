@@ -115,3 +115,31 @@ def test_a_failed_generation_is_not_shown_as_ready(tmp_path):
     (tmp_path / "calc" / "summary.json").write_text(json.dumps({"status": "failed", "plan": "pynguin+claude"}))
     tests = engine_runner.tests_of(tmp_path, ["calc"])
     assert tests["calc"]["status"] == "failed" and tests["calc"]["coverage_warning"]
+
+
+def test_a_job_cut_by_a_shutdown_runs_again_clean(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from tool.server import app as service
+    from tool.server import engine_runner
+
+    monkeypatch.setattr(service, "DATA", tmp_path)
+    monkeypatch.setattr(service, "RUNNER", engine_runner.run)
+    monkeypatch.setattr(engine_runner, "ENGINE", FAKE)
+    monkeypatch.setattr(engine_runner, "POLL_S", 0.02)
+    monkeypatch.setenv("FAKE_ENGINE", "wait")
+    with TestClient(service.app) as client:
+        job_id = start(client)
+        end = time.time() + 10
+        while not any(e["event"] == "step" for e in events(tmp_path, job_id)) and time.time() < end:
+            time.sleep(0.05)
+    # the service shut down while the engine ran: the job is queued again, the engine got a cancel file
+    assert json.loads((tmp_path / "jobs" / job_id / "job.json").read_text())["status"] == "queued"
+    assert (tmp_path / "jobs" / job_id / "runs" / "single" / "cancel").exists()
+    monkeypatch.setenv("FAKE_ENGINE", "done")
+    with TestClient(service.app) as client:
+        job = wait(client, job_id)
+    assert job["status"] == "done" and [run["status"] for run in job["runs"]] == ["done"]
+    names = [e["event"] for e in events(tmp_path, job_id)]
+    assert names.count("step") == 2  # once per start: the first start's events are not sent again
+    assert names.count("module_done") == 1 and names[-1] == "job_done"

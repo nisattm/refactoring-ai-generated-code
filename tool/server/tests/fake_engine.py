@@ -17,6 +17,8 @@ out, mode = Path(args.out), os.environ.get("FAKE_ENGINE", "done")
 modules = args.modules.split(",") if args.modules else [Path(args.source).stem]
 (out / "args.json").write_text(json.dumps(sys.argv[1:]))
 number = 0
+if (out / "cancel").exists():  # like tool/refactor/engine.py: a cancel file stops the job at once
+    mode = "wait"
 
 
 def emit(event, **data):
