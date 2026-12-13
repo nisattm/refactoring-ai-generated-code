@@ -788,7 +788,8 @@ function renderProgress() {
 function approachSteps(progress, finished, approach) {
   const step = progress.step;
   const known = ["refactor", "review", "waiting_tests", "stopper", "retry", "module_done"];
-  const afterRefactor = ["review", "waiting_tests", "stopper", "module_done"].includes(step);
+  const unknown = Boolean(step) && !known.includes(step); // shown as it comes, after the refactor
+  const afterRefactor = unknown || ["review", "waiting_tests", "stopper", "module_done"].includes(step);
   const steps = [
     {label: step === "refactor" && progress.returned ? "Refactor (Reviewer'ın geri göndermesiyle)" : "Refactor",
      state: step === "refactor" ? "active" : afterRefactor ? "done" : "pending",
@@ -797,10 +798,11 @@ function approachSteps(progress, finished, approach) {
   if (approach === "multiagent" || progress.reviewed) {
     const sentBack = step === "refactor" && progress.returned;
     steps.push({label: "Reviewer",
-                state: step === "review" ? "active" : sentBack || ["waiting_tests", "stopper", "module_done"].includes(step) ? "done" : "pending",
+                state: step === "review" ? "active"
+                  : sentBack || (unknown && progress.reviewed) || ["waiting_tests", "stopper", "module_done"].includes(step) ? "done" : "pending",
                 detail: step === "review" ? "Reviewer inceliyor" : sentBack ? "geri gönderdi" : ""});
   }
-  if (step && !known.includes(step)) steps.push({label: `Adım: ${step}`, state: "active", detail: progress.module || ""});
+  if (unknown) steps.push({label: `Adım: ${step}`, state: "active", detail: progress.module || ""});
   steps.push({label: "Stopper", state: step === "waiting_tests" || step === "stopper" ? "active" : step === "module_done" ? "done" : "pending",
               detail: step === "waiting_tests" ? "üretilen testler bekleniyor"
                 : step === "stopper" ? "testler ve imza kontrolü"
@@ -950,6 +952,8 @@ function renderModule(job, run, module, original) {
     card.append(el("div", {class: "banner warn",
       text: `Bazı metrikler kötüleşti${names ? `: ${names}` : ""}. Bu bir ret sebebi değil; değişiklik ${ran ? "testlerden ve imza kontrolünden" : "imza kontrolünden"} geçti.`}));
   }
+  const reviewer = module.multiagent && typeof module.multiagent === "object" ? cardReviewer(module.multiagent) : null; // compare.js
+  if (reviewer) card.append(reviewer);
   for (const other of warnings.filter((w) => w !== "metrics_worse" && w !== "no_tests")) {
     card.append(el("div", {class: "banner warn", text: `Uyarı: ${WARNING_TEXT[other] || other}`}));
   }

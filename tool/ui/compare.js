@@ -113,11 +113,12 @@ function costOf(entry) {
   return cost && typeof cost === "object" ? cost : {};
 }
 
-/** Per value, the approaches with the best value; only accepted single-module results take part, at least two must
-    have the value, and a value all of them share is no "best". */
+/** Per value, the approaches with the best value; only accepted single-module results on which generated tests ran
+    take part (0 of 0 and no_tests do not: app.js, testsRan), at least two must have the value, and a value all of
+    them share is no "best". */
 function bestValues(entries) {
   const best = {};
-  const eligible = entries.filter((e) => e.module && e.module.outcome === "accepted");
+  const eligible = entries.filter((e) => e.module && e.module.outcome === "accepted" && testsRan(e.module));
   for (const value of CARD_VALUES) {
     const values = eligible.map((e) => ({approach: e.approach, v: value.get(e)})).filter((x) => isNumber(x.v));
     if (values.length < 2) continue;
@@ -159,7 +160,9 @@ function renderCompare(job, container, original) {
   };
   for (const entry of entries) cards.append(compareCard(job, entry, best, () => open(entry)));
   container.append(
-    el("p", {class: "muted", text: "Üç yaklaşım aynı kod, aynı model ve aynı üretilen testlerle koştu. Her değerin en iyisi işaretli."}),
+    el("p", {class: "muted", text: "Üç yaklaşım aynı kod, aynı model ve aynı üretilen testlerle koştu. Her değerin en iyisi işaretli" +
+      (entries.some((e) => e.module && e.module.outcome === "accepted" && !testsRan(e.module))
+        ? "; testleri koşulmayan sonuç \"en iyi\" sayılmaz." : ".")}),
     cards, detail);
 }
 
@@ -275,5 +278,5 @@ document.addEventListener("DOMContentLoaded", () => {
   for (const input of document.querySelectorAll('input[name="approach"], input[name="model"]')) {
     input.addEventListener("change", showChoice);
   }
-  showChoice();
+  setCompare($("compare").checked); // a box the browser restored (Firefox) also sets the other one and the button
 });
