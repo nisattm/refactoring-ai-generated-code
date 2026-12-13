@@ -1,0 +1,303 @@
+# Refactor aracı – servis uçları ve sonuç şeması (taslak)
+
+Taslak · Hafta 8, Aşama 0 · Işıl (İlay ile birlikte gözden geçirilecek)
+
+Bu belge arayüz (Nisa), arka uç servisi (Işıl), motorun genel giriş noktası (Fatima), test üretimi (Şevval) ve analizör (İlay) arasındaki sözleşmedir. Arayüz bu şemaya göre sahte veriyle başlar; diğer parçalar çıktılarını bu alanlara yazar. Alan adları İngilizce, metrik adları analizörün `summary.json` → `primary` alanlarıyla aynıdır.
+
+Sürüm: `schema_version: 1`. İlay'ın 13 Aralık incelemesiyle güncellendi (smell kaydı, `hotspots`, `lines`, `problem_score`). Alan eklemek sürümü değiştirmez; alan silmek ya da anlamını değiştirmek sürümü artırır.
+
+## 1. Akış
+
+```
+POST /api/submissions        kod gelir → değerlendirme hemen döner (saniyeler)
+POST /api/jobs               hızlı refactor ya da karşılaştırma işi kuyruğa girer
+GET  /api/jobs/{id}/events   ilerleme canlı gelir (SSE)
+GET  /api/jobs/{id}          iş bitince sonuç (ya da her an anlık durum)
+GET  /api/jobs               "Geçmiş" listesi
+```
+
+## 2. Servis uçları
+
+Tüm uçlar `http://localhost:<port>/api` altında; yalnızca yerel bilgisayarda açılır. Gövdeler JSON (dosya/zip yüklemesi hariç).
+
+| Uç | Ne yapar | Cevap |
+|---|---|---|
+| `POST /api/submissions` | Kodu alır, değerlendirir | `201` + `Submission` |
+| `GET /api/submissions/{submission_id}` | Kayıtlı değerlendirmeyi tekrar verir | `200` + `Submission` |
+| `POST /api/jobs` | Refactor işini başlatır | `202` + `Job` (önbellekte varsa `200` + bitmiş `Job`) |
+| `GET /api/jobs` | Geçmiş: son işler, yeniden eskiye | `200` + `JobSummary[]` |
+| `GET /api/jobs/{job_id}` | İşin anlık durumu; bittiyse sonucu | `200` + `Job` |
+| `GET /api/jobs/{job_id}/events` | İlerleme olayları (server-sent events) | `text/event-stream` |
+| `POST /api/jobs/{job_id}/cancel` | Çalışan ya da bekleyen işi durdurur | `200` + `Job` |
+| `GET /api/health` | Docker, token dosyası, kota durumu | `200` + `Health` |
+
+### 2.1 `POST /api/submissions`
+
+Üç giriş biçimi:
+
+- Yapıştırma: `Content-Type: application/json`, gövde `{"code": "...", "filename": "main.py"}` (`filename` isteğe bağlı, yoksa `main.py`).
+- `.py` dosyası: `multipart/form-data`, alan adı `file`.
+- Zip: `multipart/form-data`, alan adı `file`, uzantı `.zip`.
+
+Değerlendirme bu istekte, senkron olarak yapılır (tek dosyada saniyeler, zip'te en fazla 30 sn). Kod desteklenmiyorsa yine `201` döner, ama `supported: false` ve nedenleri `problems` içinde olur; böylece arayüz sorunu değerlendirme ekranında gösterir.
+
+### 2.2 `POST /api/jobs`
+
+```json
+{
+  "submission_id": "sub_7f3a…",
+  "mode": "quick",
+  "approach": "single",
+  "model": "sonnet",
+  "modules": ["inventory"]
+}
+```
+
+| Alan | Değerler | Not |
+|---|---|---|
+| `mode` | `quick`, `compare` | `compare` üç yaklaşımı birden koşar; `approach` yok sayılır |
+| `approach` | `single`, `iterative`, `multiagent` | `quick` için zorunlu; varsayılan `single` |
+| `model` | `sonnet`, `haiku`, `opus` | Varsayılan `sonnet` (Sonnet 5.5); `haiku` arayüzde "hızlı" |
+| `modules` | modül adları | Tek dosyada tek modül; zip'te boşsa `suggested_modules` kullanılır |
+
+Aynı kod + yaklaşım + model + motor sürümü daha önce koşulduysa iş kuyruğa girmez, önbellekteki sonuç `cached: true` ile döner.
+
+## 3. Nesneler
+
+### 3.1 `Submission` (değerlendirme)
+
+Doldurulan yer: analizör (İlay). Servis yalnızca saklar ve döner.
+
+```json
+{
+  "schema_version": 1,
+  "submission_id": "sub_7f3a…",
+  "created_at": "2026-12-14T10:05:00+03:00",
+  "source": "paste",
+  "code_hash": "sha256:…",
+  "lines": 512,
+  "sloc": 431,
+  "supported": true,
+  "problems": [],
+  "modules": [
+    {
+      "name": "inventory",
+      "path": "inventory.py",
+      "lines": 512,
+      "sloc": 431,
+      "imports": [],
+      "metrics": {"mean_cc": 6.4, "mean_cognitive": 8.1, "mi_weighted": 38.2, "duplication_pct": 4.5, "smell_count": 23},
+      "smells": [{"id": "S01", "name": "Long function", "rule": "59 lines", "path": "inventory.py", "unit": "Inventory.restock", "line": 88}],
+      "problem_score": 30.5,
+      "problem_score_parts": {"functions": 25.5, "duplication": 2.0, "module_smells": 3}
+    }
+  ],
+  "metrics": {"mean_cc": 6.4, "mean_cognitive": 8.1, "mi_weighted": 38.2, "duplication_pct": 4.5, "smell_count": 23},
+  "hotspots": [
+    {"module": "inventory", "path": "inventory.py", "unit": "Inventory.restock", "line": 88, "end_line": 146,
+     "cc": 14, "cognitive": 21, "smells": ["S01", "S03"],
+     "problem_score": 30.5, "problem_score_parts": {"cc": 14, "cognitive": 10.5, "smells": 6, "duplication": 0}}
+  ],
+  "suggested_modules": ["inventory"],
+  "problem_score_version": 1,
+  "evaluation_s": 2.3
+}
+```
+
+- `lines`: toplam fiziksel satır (satır sınırları buna göre). `sloc`: boş ve yorum satırları hariç; analizör ağırlıkları bununla hesaplar.
+- `smells`: analizörün smell kaydı. `id` (S01…), `name` (okunur ad, İlay'ın sabit ad tablosundan), `rule` (kuralın bu örnekteki değeri, ör. `59 lines`), `path`, `unit` (sınıf adıyla birlikte fonksiyon, ör. `Inventory.restock`; dosya düzeyindeki smell'lerde dosya ya da modül adı, ör. S07 kullanılmayan import, S18 import döngüsü), `line`.
+- **Araçtaki smell kümesi deneylerdekinden farklı:** LMS'e özgü S22 (izin verilen kütüphane listesi) sayılmaz, onun yerine `unsupported_import` problemi kullanılır; S03'ün FastAPI route handler'larına özel işaretlemesi yoktur. Bu yüzden araçtaki `smell_count` deney sonuçlarıyla doğrudan karşılaştırılmaz.
+- `problems`: `{"code": "...", "message": "...", "path": "..."}` listesi. Kodlar: `not_python`, `syntax_error`, `unsupported_import`, `too_many_lines`, `empty`.
+- `hotspots`: en sorunlu 5 fonksiyon, `problem_score`'a göre azalan. `line` ve `end_line` ile arayüz fonksiyonu kodda işaretler; `problem_score_parts` "neden bu fonksiyon?" sorusunu cevaplar.
+- `problem_score_version`: formül değişince artar; önbellek anahtarına girer.
+- `suggested_modules`: zip'te en sorunlu 3 modül; tek dosyada o modül.
+- `imports`: modülün import ettiği, aynı projedeki modüller (paralel çalıştırma kararı için).
+
+### 3.2 `Job`
+
+```json
+{
+  "schema_version": 1,
+  "job_id": "job_c41e…",
+  "submission_id": "sub_7f3a…",
+  "mode": "quick",
+  "model": "sonnet",
+  "modules": ["inventory"],
+  "status": "running",
+  "cached": false,
+  "created_at": "2026-12-14T10:06:10+03:00",
+  "started_at": "2026-12-14T10:06:11+03:00",
+  "finished_at": null,
+  "engine_version": "…",
+  "tests": null,
+  "runs": [ { "...": "RunResult, 3.4" } ],
+  "error": null
+}
+```
+
+`status` değerleri:
+
+| Durum | Anlamı |
+|---|---|
+| `queued` | Kuyrukta, konteyner bekliyor |
+| `running` | Çalışıyor |
+| `waiting_quota` | Kota doldu; pencere açılınca kendiliğinden devam eder |
+| `done` | Bitti (sonuç `runs` içinde; bazı modüller değişmeden kalmış olabilir) |
+| `failed` | Sistem hatası (Docker, token, beklenmeyen hata); `error` dolu |
+| `cancelled` | Kullanıcı durdurdu |
+
+`quick` işinde `runs` tek eleman, `compare` işinde üç eleman (`single`, `iterative`, `multiagent`).
+
+### 3.3 `tests` (üretilen testler)
+
+Doldurulan yer: test üretimi (Şevval), modül başına `summary.json`'dan. Testler bir kez üretilir ve aynı işteki bütün yaklaşımlar tarafından kullanılır.
+
+```json
+{
+  "inventory": {
+    "status": "done",
+    "plan": "pynguin+claude",
+    "kept": {"pynguin": 24, "claude": 9},
+    "dropped": 6,
+    "line_coverage": 91.0,
+    "coverage_warning": false,
+    "seconds": 98.4
+  }
+}
+```
+
+- `status`: `pending`, `running`, `done`, `failed`.
+- `plan`: `pynguin+claude` ya da `claude-only` (B planı; arayüz bunu gösterir).
+- `coverage_warning`: kapsam düşükse `true` → arayüzde "davranış kısmen kontrol edildi". Eşik: öneri %60.
+
+### 3.4 `RunResult` (bir yaklaşımın sonucu)
+
+Doldurulan yer: motorun genel giriş noktası (Fatima) ve hafif ölçüm.
+
+```json
+{
+  "approach": "single",
+  "status": "done",
+  "modules": [
+    {
+      "module": "inventory",
+      "outcome": "accepted",
+      "attempts": 1,
+      "reason": null,
+      "diff": "--- a/inventory.py\n+++ b/inventory.py\n@@ …",
+      "before": {"mean_cc": 6.4, "mean_cognitive": 8.1, "mi_weighted": 38.2, "duplication_pct": 4.5, "smell_count": 23},
+      "after":  {"mean_cc": 3.9, "mean_cognitive": 4.2, "mi_weighted": 51.0, "duplication_pct": 0.0, "smell_count": 9},
+      "smells_before": {"S01": 4, "S03": 2},
+      "smells_after": {"S01": 1, "S03": 3},
+      "tests_run": {"passed": 33, "failed": 0},
+      "signature_check": {"ok": true, "changed": []},
+      "cost": {"usd": 0.41, "input_tokens": 512000, "output_tokens": 14200},
+      "seconds": {"refactor": 71.2, "stopper": 6.0, "total": 77.2}
+    }
+  ],
+  "cost": {"usd": 0.41, "input_tokens": 512000, "output_tokens": 14200},
+  "seconds": 77.2
+}
+```
+
+- `outcome`: `accepted` (değişiklik kabul edildi), `unchanged` (3 denemede de geçmedi, kod değiştirilmeden bırakıldı; `reason` dolu), `failed` (çalışmadı; `reason` dolu).
+- `reason` örnekleri: `tests_failed`, `signature_changed`, `metrics_worse`, `no_change`, `timeout`. `metrics_worse`: deneylerdeki başarı kuralına göre 5 ana metrikten herhangi biri kötüleşti (Fatima kesinleştirir; bkz. açık noktalar).
+- `diff`: orijinal ile kabul edilen kod arasındaki birleşik fark (unified diff); arayüz Monaco'nun fark görünümünde gösterir. `unchanged` ise boş.
+- `signature_check.changed`: değişen public fonksiyon/sınıf imzaları, ör. `["restock(item, qty) → restock(item, qty, *, force)"]`.
+- `cost.usd`: Max hesabında gerçek ödeme değil, API fiyatıyla tahmin (deneylerdeki gibi).
+
+### 3.5 `JobSummary` (geçmiş listesi)
+
+```json
+{"job_id": "job_c41e…", "created_at": "…", "filename": "inventory.py", "mode": "quick", "approaches": ["single"], "model": "sonnet", "status": "done", "cached": false, "outdated": false}
+```
+
+`outdated: true`: sonuç eski bir motor/prompt sürümüyle üretildi.
+
+### 3.6 `Health`
+
+```json
+{"docker": true, "token_file": true, "quota": {"state": "ok", "resets_at": null}, "running_containers": 1, "max_containers": 3}
+```
+
+`quota.state`: `ok`, `low`, `exhausted`.
+
+## 4. İlerleme olayları (SSE)
+
+`GET /api/jobs/{job_id}/events` bir `text/event-stream` akışıdır. Her olayın `id`'si artan bir sayıdır; bağlantı koparsa tarayıcı `Last-Event-ID` ile kaldığı yerden devam eder. İş zaten bittiyse akış bütün olayları verip `job_done` ile kapanır.
+
+```
+id: 7
+event: step
+data: {"approach": "single", "module": "inventory", "step": "stopper", "attempt": 1, "at": "2026-12-14T10:07:21+03:00"}
+```
+
+| `event` | `data` | Arayüzde |
+|---|---|---|
+| `status` | `{"status": "waiting_quota", "resets_at": "…"}` | İşin durumu değişti |
+| `tests` | `{"module": "inventory", "status": "done", "line_coverage": 91.0}` | "Testler üretiliyor / hazır" |
+| `step` | `{"approach", "module", "step", "attempt"}`; `step`: `refactor`, `waiting_tests`, `stopper`, `retry` | "refactor / stopper / deneme 2" |
+| `module_done` | `{"approach", "module", "outcome"}` | Zip'te modül sonucu tek tek gelir |
+| `run_done` | `{"approach", "status"}` | Karşılaştırmada bir yaklaşım bitti |
+| `job_done` | `{"status"}` | Bitti; arayüz `GET /api/jobs/{id}` ile sonucu alır |
+| `error` | `{"code", "message"}` | Hata mesajı |
+
+## 5. Hatalar
+
+Uçlar hata durumunda şu biçimi döner:
+
+```json
+{"error": {"code": "submission_not_found", "message": "No submission with this id", "details": {}}}
+```
+
+| HTTP | `code` örnekleri |
+|---|---|
+| `400` | `invalid_request`, `unknown_module`, `unsupported_submission` |
+| `404` | `submission_not_found`, `job_not_found` |
+| `409` | `job_finished` (bitmiş işi durdurmak) |
+| `413` | `too_large` |
+| `503` | `docker_unavailable`, `token_missing` |
+
+## 6. Önbellek ve geçmiş
+
+- Önbellek anahtarı: `sha256(kod içeriği) + approach + model + engine_version + prompt_version` (değerlendirme için ayrıca `problem_score_version`). Zip'te kod içeriği seçilen modüllerin içeriğidir.
+- `engine_version` ya da `prompt_version` değişince eski kayıtlar silinmez, `outdated: true` işaretlenir.
+- İşler ve sonuçlar uygulamanın veri klasöründe JSON olarak saklanır (ör. `.work/tool/jobs/<job_id>.json`); repoya commit edilmez ve deney sonuçlarına (`runs.csv`) yazılmaz.
+
+## 7. Sorun puanı (`problem_score`, sürüm 1, İlay'ın önerisi, henüz denenmedi)
+
+Analizörün kendi eşiklerine (ADR 003) dayanan, açıklanabilir bir toplam. "Yüksek" sayılan değerler: CC 10'un, bilişsel karmaşıklık 15'in, fonksiyon uzunluğu 45 satırın üstü.
+
+```
+fonksiyon puanı = cc + cognitive / 2 + 3 × (fonksiyondaki smell sayısı) + (tekrarlanan satır) / 5
+modül puanı     = Σ max(0, fonksiyon puanı − 5) + (modüldeki tekrarlanan satır) / 5 + 3 × (modül düzeyindeki smell sayısı)
+```
+
+`5`, basit ve kabul edilebilir bir fonksiyonun puanıdır (CC yaklaşık 3, bilişsel yaklaşık 4); temiz kod modül puanını artırmaz. Katsayılar (½, 3, ⅕) deneme kodlarında sıralamanın mantıklı çıkıp çıkmadığına bakılarak kesinleşir (klinik projesinde beklenen sıra: scheduling, sonra billing ya da reports, en son models).
+
+## 8. Sınırlar (öneri, Nisa'nın açık sorusu)
+
+| | Sınır |
+|---|---|
+| Tek dosya | 1.000 satır |
+| Zip toplamı | 10.000 satır |
+| Seçilen modüller toplamı | 3.000 satır |
+| Aynı anda çalışan konteyner | 3 |
+
+## 9. Kim neyi doldurur
+
+| Bölüm | Sahibi |
+|---|---|
+| `Submission` (metrikler, smell'ler ve ad tablosu, `hotspots`, `problem_score`, `suggested_modules`, `imports`) | İlay |
+| `tests` | Şevval |
+| `RunResult` (`outcome`, `attempts`, `diff`, `before/after`, `signature_check`, `cost`, `seconds`) | Fatima |
+| Uçlar, `Job`, durumlar, SSE olayları, önbellek, geçmiş, `Health` | Işıl |
+| Ekranlar | Nisa |
+
+## 10. Açık noktalar
+
+1. `problem_score` katsayıları deneme kodlarında doğrulanacak (İlay); `coverage_warning` eşiği (Şevval).
+2. `metrics_worse` ret kuralının tam tanımı (Fatima): deneylerdeki gibi 5 metrikten biri kötüleşirse mi, yoksa araçta daha esnek bir kural mı?
+3. Smell ad tablosu (İlay).
+4. Zip'te değerlendirme 30 sn'yi aşarsa `POST /api/submissions` iş gibi arka plana alınabilir; şimdilik senkron.
+5. Model adları (`sonnet`, `haiku`, `opus`) motorun beklediği tam model kimliklerine servis içinde çevrilir.
