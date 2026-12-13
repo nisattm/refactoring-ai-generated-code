@@ -11,16 +11,19 @@
 # Output: <output folder>/test_<module>.py (as generated) and
 #         <output folder>/stable/ (test_<module>.py, summary.json).
 set -eu
+# Windows (Git's sh): pwd -W gives C:/Users/... for the Docker mounts; /c/Users/... mounts an empty folder
+# with MSYS_NO_PATHCONV=1 on some machines (13 December). Elsewhere pwd -W fails and pwd is used.
+export MSYS_NO_PATHCONV=1
 
-CODE=$(cd "$1" && pwd)
+CODE=$(cd "$1" && { pwd -W 2>/dev/null || pwd; })
 MODULE=$2
 mkdir -p "$3"
-OUT=$(cd "$3" && pwd)
+OUT=$(cd "$3" && { pwd -W 2>/dev/null || pwd; })
 SECONDS_MAX=${4:-60}
 IMAGE=${PYNGUIN_IMAGE:-refactoring-pynguin}
 # The tests run in the tool's image (Python 3.14), where the refactored code runs too
 TEST_IMAGE=${TEST_IMAGE:-refactoring-env}
-TOOL=$(cd "$(dirname "$0")" && pwd)
+TOOL=$(cd "$(dirname "$0")" && { pwd -W 2>/dev/null || pwd; })
 TESTS=test_$(echo "$MODULE" | tr . _).py
 
 start=$(date +%s)

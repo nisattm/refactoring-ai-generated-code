@@ -122,3 +122,63 @@ def test_cancel(client):
         assert client.post(f"/api/jobs/{job_id}/cancel").status_code == 409
     finally:
         os.environ["TOOL_FAKE_STEP_S"] = "0.02"
+
+
+def test_quick_job_with_an_approach_the_engine_cannot_run(client, monkeypatch):
+    from tool.server import app as service
+
+    monkeypatch.setattr(service, "ENGINE", "real")
+    submission = submit(client)
+    response = client.post("/api/jobs", json={"submission_id": submission["submission_id"], "approach": "multiagent"})
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "approach_not_available"
+
+
+def test_a_failed_approach_is_not_cached(client, monkeypatch):
+    from tool.server import app as service
+
+    def runner(job_id):
+        service.update_job(job_id, runs=[{"approach": "single", "status": "failed", "modules": []}])
+
+    monkeypatch.setattr(service, "RUNNER", runner)
+    submission = submit(client)
+    first = client.post("/api/jobs", json={"submission_id": submission["submission_id"]}).json()
+    assert wait(client, first["job_id"])["status"] == "done"
+    second = client.post("/api/jobs", json={"submission_id": submission["submission_id"]})
+    assert second.status_code == 202 and not second.json()["cached"]
+
+
+def test_a_job_stopped_by_the_quota_resumes_by_itself(client, monkeypatch):
+    from tool.server import app as service
+
+    calls = []
+
+    def runner(job_id):
+        calls.append(job_id)
+        if len(calls) == 1:
+            soon = (service.dt.datetime.now().astimezone() - service.dt.timedelta(seconds=60)).isoformat()
+            service.update_job(job_id, status="waiting_quota", resets_at=soon)  # resume after about 0 s
+        else:
+            service.update_job(job_id, runs=[{"approach": "single", "status": "done", "modules": []}])
+
+    monkeypatch.setattr(service, "RUNNER", runner)
+    monkeypatch.setattr(service, "QUOTA_MARGIN_S", 0)
+    submission = submit(client)
+    job_id = client.post("/api/jobs", json={"submission_id": submission["submission_id"]}).json()["job_id"]
+    assert wait(client, job_id)["status"] == "done"
+    assert calls == [job_id, job_id]
+
+
+def test_a_job_cut_by_a_shutdown_is_not_done(client, monkeypatch):
+    from tool.server import app as service
+
+    def runner(job_id):
+        service.STOP.set()  # the service shuts down while the job runs
+
+    monkeypatch.setattr(service, "RUNNER", runner)
+    submission = submit(client)
+    job_id = client.post("/api/jobs", json={"submission_id": submission["submission_id"]}).json()["job_id"]
+    time.sleep(0.5)
+    job = client.get(f"/api/jobs/{job_id}").json()
+    assert job["status"] == "queued" and not job["runs"]
+    assert not (service.DATA / "cache.json").exists()

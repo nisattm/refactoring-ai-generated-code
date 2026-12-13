@@ -277,3 +277,143 @@ def test_without_tests_an_accepted_module_is_flagged(tmp_path):
     code, record, kit = run(tmp_path, [], tests=False, toolkit=FileToolkit([{"write": {"shop/prices.py": PRICES_BETTER}}]))
     (module,) = result_of(tmp_path)["modules"]
     assert module["outcome"] == "accepted" and module["warnings"] == ["no_tests"]
+
+
+def test_the_versions_cover_the_code_the_engine_depends_on(tmp_path):
+    root = tmp_path / "repo"
+    for rel, text in {"tool/refactor/engine.py": "a", "tool/refactor/prompts/single.md": "p",
+                      "experiments/run_multiagent.py": "m", "experiments/prompts/multiagent/plan.md": "q",
+                      "scripts/analyzer/aggregate.py": "s", "tool/testgen/generate.sh": "g",
+                      "tool/refactor/tests/test_engine.py": "t", "docs/notes.md": "d"}.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    here = root / "tool" / "refactor"
+    first = runresult.versions(here)
+    for rel, key in (("experiments/run_multiagent.py", "engine_version"), ("scripts/analyzer/aggregate.py", "engine_version"),
+                     ("tool/testgen/generate.sh", "engine_version"), ("experiments/prompts/multiagent/plan.md", "prompt_version"),
+                     ("tool/refactor/prompts/single.md", "prompt_version")):
+        before = runresult.versions(here)
+        (root / rel).write_text((root / rel).read_text() + "x")
+        after = runresult.versions(here)
+        assert after[key] != before[key], rel
+        other = "prompt_version" if key == "engine_version" else "engine_version"
+        assert after[other] == before[other], rel
+    before = runresult.versions(here)
+    (root / "tool/refactor/tests/test_engine.py").write_text("changed")      # tests and docs do not count
+    (root / "docs/notes.md").write_text("changed")
+    assert runresult.versions(here) == before and before != first
+    (root / "experiments/run_multiagent.py").write_bytes(b"m\r\n")         # line ends do not count
+    crlf = runresult.versions(here)
+    (root / "experiments/run_multiagent.py").write_bytes(b"m\n")
+    assert runresult.versions(here) == crlf
+
+
+# --- review of 13 December (Nisa) ---------------------------------------------------------------------------------
+
+DATA = Path(__file__).resolve().parent / "data"
+
+
+def test_a_last_line_without_line_end_is_not_glued(tmp_path):
+    import subprocess
+
+    import engine
+
+    before, after = "a = 1\nb = 2", "a = 1\nb = 3"
+    diff = engine.unified_diff(before, after, "m.py")
+    assert "-b = 2\n\\ No newline at end of file\n+b = 3\n\\ No newline at end of file\n" in diff
+    assert "-b = 2+b = 3" not in diff
+    (tmp_path / "m.py").write_text(before)
+    (tmp_path / "d.patch").write_text(diff)
+    subprocess.run(["git", "apply", "d.patch"], cwd=tmp_path, check=True, capture_output=True)
+    assert (tmp_path / "m.py").read_text() == after                         # git reads it back exactly
+    assert engine.unified_diff("x\n", "x\ny\n", "m.py").count("No newline") == 0
+
+
+def test_braces_in_the_feedback_do_not_break_the_prompt(tmp_path):
+    import engine
+
+    assert engine.fill("see {feedback}", feedback="KeyError: '{name}' in {x}") == "see KeyError: '{name}' in {x}"
+    with pytest.raises(engine.ToolError, match="{feedback}"):
+        engine.fill("see {feedback}")
+    job = engine.Job(tmp_path, tmp_path / "out", toolkit=FileToolkit([]))
+    prompt = job.first_prompt("single.md", {"name": "shop.prices", "path": "shop/prices.py"}, 2,
+                              "- test_total: assert {'a': 1} == {module_name}")
+    assert "{'a': 1} == {module_name}" in prompt and "shop.prices (shop/prices.py)" in prompt
+
+
+def test_an_engine_error_still_writes_the_result(tmp_path):
+    class Broken(FileToolkit):
+        def claude(self, job, work, session, args, folder):
+            raise RuntimeError("something broke")
+
+    code, record, kit = run(tmp_path, [], toolkit=Broken([]))
+    result = result_of(tmp_path)
+    assert code == 3 and record["status"] == "crashed" and result["status"] == "failed"
+    assert result["errors"][0]["code"] == "internal" and "something broke" in result["errors"][0]["message"]
+    (module,) = result["modules"]
+    assert module["outcome"] == "failed" and module["reason"] == "internal" and module["signature_check"] is None
+    assert events_of(tmp_path)[-1]["event"] == "run_done" and events_of(tmp_path)[-1]["status"] == "failed"
+
+
+def test_the_job_id_is_given_or_unique(tmp_path):
+    code, record, kit = run(tmp_path / "a", [], extra=("--job-id", "job_1234-single"), toolkit=FileToolkit([{"write": {}}]))
+    assert record["job_id"] == "job_1234-single" and result_of(tmp_path / "a")["job_id"] == "job_1234-single"
+    ids = {run(tmp_path / n, [], toolkit=FileToolkit([{"write": {}}]))[1]["job_id"] for n in ("b", "c")}
+    assert len(ids) == 2
+
+
+def test_the_refactored_code_and_an_unknown_signature(tmp_path):
+    code, record, kit = run(tmp_path / "a", [], toolkit=FileToolkit([{"write": {"shop/prices.py": PRICES_BETTER}}]))
+    (module,) = result_of(tmp_path / "a")["modules"]
+    assert module["refactored_code"] == PRICES_BETTER and module["signature_check"] == {"ok": True, "changed": []}
+    code, record, kit = run(tmp_path / "b", [], toolkit=FileToolkit([{"write": {}}]))
+    (module,) = result_of(tmp_path / "b")["modules"]
+    assert module["refactored_code"] == PRICES and module["signature_check"] is None      # no stopper ran
+    kit = FileToolkit([{"write": {"shop/prices.py": PRICES_BETTER}, "model": "claude-x"}] * 3)
+    code, record, kit = run(tmp_path / "c", [], toolkit=kit)
+    (module,) = result_of(tmp_path / "c")["modules"]
+    assert module["reason"] == "call_error" and module["signature_check"] is None
+
+
+def test_candidates_before_the_stopper(tmp_path):
+    kit = FileToolkit([{"write": {"shop/prices.py": PRICES_RENAMED}}, {"write": {"shop/prices.py": PRICES_BETTER}}])
+    code, record, kit = run(tmp_path, [], toolkit=kit)
+    events = events_of(tmp_path)
+    names = [e["event"] if e["event"] != "step" else e["step"] for e in events]
+    # the measurement of a candidate runs beside the stopper, so its event may come before or after "stopper"
+    assert [n for n in names if n != "candidate_metrics"] == ["refactor", "candidate", "stopper", "retry", "refactor",
+                                                              "candidate", "stopper", "module_done", "run_done"]
+    first, second = [e for e in events if e["event"] == "candidate"]
+    assert first["attempt"] == 1 and first["round"] is None and first["signature_check"]["ok"] is False
+    assert second["attempt"] == 2 and second["signature_check"] == {"ok": True, "changed": []}
+    assert second["diff"] == result_of(tmp_path)["modules"][0]["diff"]       # against the original module
+    assert second["lines_changed"]["added"] > 0
+    metrics = [e for e in events if e["event"] == "candidate_metrics"]
+    assert [(m["attempt"], m["round"]) for m in metrics] == [(1, None), (2, None)]
+    assert metrics[-1]["after"]["mean_cc"] == len(PRICES_BETTER.splitlines()) / 10
+    assert metrics[-1]["before"]["mean_cc"] == len(PRICES.splitlines()) / 10
+    assert names.index("module_done") > max(i for i, n in enumerate(names) if n == "candidate_metrics")
+
+
+def test_iterative_candidates_are_numbered_by_round(tmp_path):
+    calls = [{"write": {"shop/prices.py": PRICES_BROKEN}, "done": False},
+             {"write": {"shop/prices.py": PRICES_BETTER}, "done": False},
+             {"write": {}, "done": True}]
+    run(tmp_path, [], approach="iterative", toolkit=FileToolkit(calls))
+    candidates = [e for e in events_of(tmp_path) if e["event"] == "candidate"]
+    assert [(c["attempt"], c["round"]) for c in candidates] == [(1, 1), (1, 2)]
+    assert candidates[1]["diff"].startswith("--- a/shop/prices.py")        # against the original, not round 1
+    assert "-    s = 0" in candidates[1]["diff"]
+
+
+def test_the_real_jscpd_report_of_order_pricing(tmp_path):
+    """The report of a real run (Nisa, 13 December): jscpd 4 gives the per-file lines in summary.files."""
+    a = tmp_path / "analysis"
+    (a / "raw" / "jscpd").mkdir(parents=True)
+    (a / "raw" / "jscpd" / "jscpd-report.json").write_text((DATA / "jscpd-report-order_pricing.json").read_text())
+    write_csv(a / "files.csv", "run_label,schema_version,path,loc,sloc,mi", ["x,1.0,order_pricing.py,306,250,19.6"])
+    write_csv(a / "duplication.csv", "run_label,schema_version,clone_id,file_a,start_a,end_a,file_b,start_b,end_b",
+              ["x,1.0,1,order_pricing.py,239,245,order_pricing.py,260,266"])
+    assert runresult._jscpd_lines(a) == {"order_pricing.py": 305}
+    m = runresult.file_metrics(a)["order_pricing.py"]["primary"]
+    assert m["duplication_pct"] == round(100 * 14 / 305, 4)                 # both copies, over jscpd's 305 lines

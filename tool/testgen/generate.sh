@@ -11,13 +11,16 @@
 #
 # Output: <out>/stable/ (Pynguin), <out>/claude/stable/ (Claude), <out>/summary.json
 set -eu
+# Windows (Git's sh): pwd -W gives C:/Users/... for the Docker mounts; /c/Users/... mounts an empty folder
+# with MSYS_NO_PATHCONV=1 on some machines (13 December). Elsewhere pwd -W fails and pwd is used.
+export MSYS_NO_PATHCONV=1
 
-CODE=$(cd "$1" && pwd)
+CODE=$(cd "$1" && { pwd -W 2>/dev/null || pwd; })
 MODULE=$2
 mkdir -p "$3"
-OUT=$(cd "$3" && pwd)
+OUT=$(cd "$3" && { pwd -W 2>/dev/null || pwd; })
 SECONDS_MAX=${4:-60}
-TOOL=$(cd "$(dirname "$0")" && pwd)
+TOOL=$(cd "$(dirname "$0")" && { pwd -W 2>/dev/null || pwd; })
 PYNGUIN_IMAGE=${PYNGUIN_IMAGE:-refactoring-pynguin}
 CLAUDE_IMAGE=${CLAUDE_IMAGE:-refactoring-env}
 TEST_IMAGE=${TEST_IMAGE:-refactoring-env}   # tests and helper scripts: Python 3.14, as the refactored code

@@ -21,7 +21,8 @@ python tool/refactor/refactor.py <file.py or folder> [--approach single|iterativ
 | `--no-tests` | no tests: the stopper checks only the public interface |
 | `--out` | output folder, default `.work/tool/<job id>` (gitignored) |
 
-Exit codes: 0 done, 2 input error, 5 stopped by a usage limit (start the same job again later), 6 cancelled.
+Exit codes: 0 done, 2 input error, 3 error in the engine (`run_result.json` is still written), 5 stopped by a
+usage limit (start the same job again later), 6 cancelled.
 
 ## What a job does
 
@@ -59,30 +60,49 @@ The service starts `refactor.py` as a child process with `--out <job folder>` an
 
 **`run_result.json`** (`schema_version` 1):
 
-- `status`: `done`, `waiting_quota` (usage limit; `resets_at`, ISO time), `failed` (input error; `errors[]` with
-  `code` `invalid_input`), `cancelled`.
-- `engine_version`, `prompt_version`: hashes of the engine's `.py` files and of `prompts/*.md`; they change by
-  themselves with the code, for the cache key and `outdated` (section 6).
+- `status`: `done`, `waiting_quota` (usage limit; `resets_at`, ISO time), `failed` (input error: `errors[]` with
+  `code` `invalid_input`; an error in the engine: `code` `internal`, exit code 3), `cancelled`.
+- `engine_version`, `prompt_version`: hashes that change by themselves with the code, for the cache key and
+  `outdated` (section 6). `engine_version` covers the engine, the experiment code it imports (`experiments/*.py`,
+  e.g. `run_multiagent.py` for Multi-Agent's light mode), `scripts/*.py` and the analyzer, and the test generation
+  (`tool/testgen`); `prompt_version` covers `tool/refactor/prompts` and `experiments/prompts`. Tests and docs do not
+  count; line ends do not count (a Windows checkout gives the same hash).
 - `modules[]` in the order of the module names, each with the fields of 3.4:
   - `outcome` / `reason`: `accepted` / null; `unchanged` / `no_change` (Claude changed nothing), `tests_failed` or
     `signature_changed` (the reason of the last failed attempt, after 3); `failed` / `call_error` or `timeout` (no
-    call of any attempt worked), `limit` or `cancelled` (the job stopped before the module finished).
+    call of any attempt worked), `limit`, `cancelled` or `internal` (the job stopped before the module finished).
   - `warnings`: `["metrics_worse"]` when an accepted module got worse on a primary metric past the D20 threshold
     (ADR 003); `worse_metrics` names them. **Never a reason to reject** (Fatima, 13 December; #177).
     `["no_tests"]` when a module was accepted without any test file (the generation gave none, or `--no-tests`):
     only the public interface was checked, so the screen must not show it as verified.
   - `tests_run` (`passed`, `failed`, plus `error` and `files`) and `signature_check`: the stopper run that decided the
-    module (for Iterative: the last accepted round).
+    module (for Iterative: the last accepted round). `signature_check` is `null` when no attempt reached the stopper
+    (nothing changed, no call worked, the job stopped): the interface was not checked.
+  - `refactored_code`: the module's code at the end (the accepted code, or the original when unchanged).
   - `before`, `after`, `smells_before`, `smells_after`: **per module**, see "Measurement".
   - `cost` (list price, tokens of the module's calls) and `seconds` (`refactor`: its Claude calls; `stopper`: its
     test runs; `waiting_tests`: waiting for the generated tests; `total`: the module from start to end).
-  - `path` and `worse_metrics` are added fields (adding does not change `schema_version`).
+  - `path`, `worse_metrics` and `refactored_code` are added fields (adding does not change `schema_version`).
 - `cost`, `seconds`: the whole run. `notes[]`: remarks of a finished run (e.g. the test generation was still running).
 
 **`events.jsonl`:** `step` (`approach`, `module`, `step`: `refactor` before every Claude call, `waiting_tests` when the
 stopper has to wait for the generated tests, `stopper`, `retry` at the start of attempt 2 and 3; `attempt`),
 `module_done` (`approach`, `module`, `outcome`), `run_done` (`approach`, `status`, the last line). `id` counts from 1
 within this file; the service numbers its own SSE stream.
+
+Before the stopper, an **unverified result** (Nisa, 13 December):
+
+- `candidate` (`approach`, `module`, `attempt`, `round`: null for Single, the code round for Iterative; `diff`
+  against the **original** module, as `run_result.json`; `lines_changed`; `signature_check`, compared at once). Comes
+  right after the Claude call, before `waiting_tests` and `stopper`.
+- `candidate_metrics` (the same keys; `before`, `after`, `smells_before`, `smells_after`, `warnings`,
+  `worse_metrics`): the analyzer on the candidate, run beside the stopper (~10 s, while the tests are awaited);
+  always before the module's `module_done`.
+- The final word is `module_done` and `run_result.json`. A `retry` step, or a next `candidate` of the same module,
+  replaces the candidate on the screen.
+
+`--job-id` (the service passes `<job id>-<approach>`) names the job and labels its containers; the default is the
+time with a random part, so two jobs started in the same second do not share a label.
 
 **Cancel:** the engine looks for `cancel` every 2 s and before every call, attempt and stopper run. It then kills the
 job's containers (every `docker run` of the engine has the label `refactor-tool-job=<job id>`) and stops the test
