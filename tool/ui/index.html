@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Refactor aracı</title>
+  <title>RefactorIt</title>
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
   <script src="compare.js" defer></script>
@@ -15,8 +15,7 @@
   <!-- Screens of the refactoring tool, Stages 1 and 2 (Week 8). Contract: docs/tool-api.md. One screen is shown at a time. -->
   <header class="topbar">
     <div class="brand">
-      <h1>Refactor aracı</h1>
-      <p>Python kodunu değerlendir, refactor et, farkı incele</p>
+      <h1>RefactorIt</h1>
     </div>
     <ol class="stepper" aria-label="Adımlar">
       <li data-screen="input">Kod</li>
@@ -40,8 +39,8 @@
     <section id="screen-input" class="screen" aria-labelledby="input-title">
       <div class="screen-head">
         <div>
-          <h2 id="input-title">Kodu yapıştırın ya da bir dosya açın</h2>
-          <p class="meta">Tek dosya, yalnızca standart kütüphane, en fazla 1.000 satır.</p>
+          <h2 id="input-title">Kod</h2>
+          <p class="meta">Tek Python dosyası · yalnızca standart kütüphane · en fazla 1.000 satır</p>
         </div>
       </div>
       <div class="input-grid">
@@ -51,67 +50,67 @@
               <input id="filename" type="text" value="main.py" spellcheck="false" autocomplete="off">
             </label>
             <div class="toolbar-buttons">
-              <button type="button" id="open-file">.py dosyası aç</button>
+              <button type="button" id="open-file">Dosya aç</button>
               <input type="file" id="file-input" accept=".py,text/x-python" hidden>
-              <button type="button" disabled title="Zip ile proje yükleme Aşama 3'te gelecek">
-                Zip yükle <span class="soon">Aşama 3</span>
+              <button type="button" disabled title="Proje (zip) yükleme henüz yok">
+                Zip yükle <span class="soon">yakında</span>
               </button>
             </div>
           </div>
           <textarea id="code" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"
                     aria-label="Python kodu" aria-describedby="line-count line-note"
-                    placeholder="Python kodunu buraya yapıştırın…"></textarea>
+                    placeholder="Python kodunu yapıştırın"></textarea>
           <div class="editor-foot">
             <span id="line-count" class="line-count" aria-live="polite">0 / 1.000 satır</span>
-            <span id="line-note" class="line-note" hidden>1.000 satırı aşan kod refactor edilemez.</span>
+            <span id="line-note" class="line-note" hidden>Sınır 1.000 satır.</span>
           </div>
         </div>
 
-        <aside class="panel options">
+        <aside class="panel options" aria-label="Ayarlar">
           <fieldset>
-            <legend>Yaklaşım</legend>
+            <legend class="section-label">Çalıştırma</legend>
+            <div class="segmented">
+              <label class="seg"><input type="radio" name="mode" value="quick" id="mode-quick" checked><span>Tek yöntem</span></label>
+              <label class="seg"><input type="radio" name="mode" value="compare" id="compare"><span>Üç yöntemi karşılaştır</span></label>
+            </div>
+          </fieldset>
+          <fieldset id="approach-group">
+            <legend class="section-label">Yöntem</legend>
             <label class="choice">
-              <input type="radio" name="approach" value="single" checked>
-              <span><b>Single</b><small>Her denemede tek çağrı</small></span>
+              <input type="radio" name="approach" value="single" checked aria-describedby="approach-single">
+              <span class="choice-body">
+                <span class="choice-title">Tek seferde <span class="tech">Single</span></span>
+                <small id="approach-single">Claude kodu tek çağrıda düzenler.</small>
+              </span>
             </label>
             <label class="choice">
-              <input type="radio" name="approach" value="iterative">
-              <span><b>Iterative</b><small>Turlarla; geçmeyen tur geri alınır</small></span>
+              <input type="radio" name="approach" value="iterative" aria-describedby="approach-iterative">
+              <span class="choice-body">
+                <span class="choice-title">Adım adım <span class="tech">Iterative</span></span>
+                <small id="approach-iterative">Küçük turlarla düzenler; testten geçmeyen tur geri alınır.</small>
+              </span>
             </label>
-            <label class="choice" title="Analyzer yok, değerlendirme bulguları kullanılır, Reviewer en fazla bir kez geri gönderir.">
-              <input type="radio" name="approach" value="multiagent" aria-describedby="multiagent-note">
-              <span><b>Multi-Agent (hafif)</b>
-                <small id="multiagent-note">Analyzer yok, değerlendirme bulguları kullanılır; Reviewer en fazla bir kez geri gönderir</small></span>
+            <label class="choice">
+              <input type="radio" name="approach" value="multiagent" aria-describedby="approach-multiagent">
+              <span class="choice-body">
+                <span class="choice-title">İnceleme ile <span class="tech">Multi-Agent</span></span>
+                <small id="approach-multiagent">Bir ajan düzenler, ikincisi inceler; gerekirse bir kez geri gönderir.</small>
+              </span>
             </label>
-            <p id="approach-note" class="muted small" hidden>Karşılaştırmada üç yaklaşım birden koşar.</p>
+            <p id="approach-note" class="hint" hidden>Karşılaştırmada üç yöntem de aynı testlerle çalışır.</p>
           </fieldset>
           <fieldset>
-            <legend>Model</legend>
-            <label class="choice">
-              <input type="radio" name="model" value="sonnet" checked>
-              <span><b>Standart</b><small>Sonnet, varsayılan</small></span>
-            </label>
-            <label class="choice">
-              <input type="radio" name="model" value="haiku">
-              <span><b>Hızlı</b><small>Haiku</small></span>
-            </label>
-            <label class="choice">
-              <input type="radio" name="model" value="opus">
-              <span><b>Opus</b><small>Opus</small></span>
-            </label>
+            <legend class="section-label">Model</legend>
+            <div class="segmented">
+              <label class="seg"><input type="radio" name="model" value="haiku"><span>Hızlı <small>Haiku</small></span></label>
+              <label class="seg"><input type="radio" name="model" value="sonnet" checked><span>Dengeli <small>Sonnet</small></span></label>
+              <label class="seg"><input type="radio" name="model" value="opus"><span>En güçlü <small>Opus</small></span></label>
+            </div>
           </fieldset>
-          <fieldset>
-            <legend>Diğer</legend>
-            <label class="toggle">
-              <input type="checkbox" id="compare" class="compare-toggle">
-              <span>Karşılaştır: üç yaklaşım, sonuçlar yan yana</span>
-            </label>
-            <label class="toggle">
-              <input type="checkbox" class="notify-toggle">
-              <span>Bitince bildir <small class="notify-note muted"></small></span>
-            </label>
-          </fieldset>
+          <p class="hint">Testlerden ya da imza kontrolünden geçmeyen deneme geri alınır; en fazla 3 deneme.</p>
+          <p class="hint">Ölçülen süre: 306 satır, Tek seferde ≈ 3,5 dk (çoğu test üretimi).</p>
           <button type="button" id="evaluate" class="primary wide">Değerlendir</button>
+          <p class="hint">Değerlendirme yalnızca ölçer, Claude çağrılmaz.</p>
         </aside>
       </div>
     </section>
@@ -127,7 +126,7 @@
           <button type="button" id="eval-back" class="ghost">← Kodu düzenle</button>
           <label class="toggle inline">
             <input type="checkbox" class="compare-toggle">
-            <span>Karşılaştır</span>
+            <span>Üç yöntemi karşılaştır</span>
           </label>
           <span id="eval-choice" class="choice-summary"></span>
           <button type="button" id="refactor" class="primary">Refactor et</button>
@@ -135,9 +134,7 @@
       </div>
       <div id="eval-problems" class="problems" hidden></div>
       <div id="eval-metrics" class="metric-row"></div>
-      <p id="eval-empty" class="empty" hidden>
-        Analizör sonucu yok: metrikler, sorunlu fonksiyonlar ve kod kokuları analizör servise bağlanınca burada görünecek.
-      </p>
+      <p id="eval-empty" class="empty" hidden>Ölçüm sonucu yok: analizör sonuç vermedi.</p>
       <div class="eval-grid">
         <div class="panel code-panel">
           <div class="panel-head">
@@ -164,11 +161,11 @@
     <section id="screen-progress" class="screen" aria-labelledby="progress-title" hidden>
       <div class="screen-head">
         <div>
-          <h2 id="progress-title">Refactor sürüyor</h2>
+          <h2 id="progress-title">Çalışıyor</h2>
           <p id="progress-meta" class="meta"></p>
         </div>
         <div class="actions">
-          <span id="elapsed" class="elapsed">Geçen süre —</span>
+          <span id="elapsed" class="elapsed" aria-label="Geçen süre">—</span>
           <label class="toggle inline">
             <input type="checkbox" class="notify-toggle">
             <span>Bitince bildir <small class="notify-note muted"></small></span>
@@ -176,20 +173,20 @@
           <button type="button" id="cancel" class="danger">İptal</button>
         </div>
       </div>
-      <p id="progress-status" class="status-line" aria-live="polite"></p>
+      <p id="progress-status" class="visually-hidden" aria-live="polite"></p>
       <div id="quota" class="banner warn" hidden></div>
       <div id="connection" class="banner" hidden>
         <span id="connection-text"></span>
-        <button type="button" id="reconnect" class="ghost small" hidden>Durumu yenile</button>
+        <button type="button" id="reconnect" class="ghost small" hidden>Yenile</button>
       </div>
       <div class="panel">
         <ol id="steps" class="steps" aria-label="Adımlar"></ol>
       </div>
       <div id="preview"></div>
-      <p id="leave-note" class="muted small">Sayfadan çıkabilirsiniz: iş arka planda sürer, “Geçmiş” listesinde görünür.</p>
+      <p id="leave-note" class="hint">Sayfa kapansa da iş sürer; Geçmiş'ten açılır.</p>
       <div id="lanes" class="lanes" hidden></div>
       <details class="panel log">
-        <summary>Olay günlüğü</summary>
+        <summary>Günlük</summary>
         <ol id="event-log" class="event-log"></ol>
       </details>
     </section>
@@ -216,7 +213,7 @@
       <div class="screen-head">
         <div>
           <h2 id="history-title">Geçmiş</h2>
-          <p class="meta">Son işler, yeniden eskiye. Çalışan işler kendiliğinden yenilenir.</p>
+          <p class="meta">Son işler, en yeni üstte</p>
         </div>
         <div class="actions">
           <label class="toggle inline">

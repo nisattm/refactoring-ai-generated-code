@@ -15,12 +15,12 @@ const OPEN_STATUSES = ["queued", "running", "waiting_quota"];
 const HISTORY_STATUS = {
   queued: {text: "sırada", kind: ""},
   running: {text: "çalışıyor", kind: "info"},
-  waiting_quota: {text: "bekliyor", kind: "warn", title: "Kota doldu; pencere açılınca kaldığı yerden devam eder"},
+  waiting_quota: {text: "kota bekliyor", kind: "warn", title: "Kota açılınca kaldığı yerden devam eder"},
   done: {text: "bitti", kind: "good"},
   cancelled: {text: "iptal", kind: ""},
   failed: {text: "hata", kind: "bad"},
 };
-const MODE_TEXT = {quick: "Hızlı refactor", compare: "Karşılaştırma"};
+const MODE_TEXT = {quick: "Tek yöntem", compare: "Karşılaştırma"};
 const DATE_TIME = new Intl.DateTimeFormat("tr-TR", {day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit"});
 
 // not `history`: that name is the browser's own (window.history), used by app.js
@@ -133,7 +133,7 @@ function notify(job, status) {
   if (!api || !notifyWanted()) return;
   const what = job.mode === "compare" ? "Karşılaştırma" : "Refactor";
   const title = {done: `${what} bitti`, failed: `${what} hata ile bitti`, cancelled: `${what} iptal edildi`}[status] || `${what}: ${status}`;
-  const body = [job.filename, approachesOf(job).map((a) => APPROACH_TEXT[a] || a).join(", "), MODEL_TEXT[job.model] || job.model]
+  const body = [job.filename, approachesOf(job).map(approachLabel).join(", "), MODEL_TEXT[job.model] || job.model]
     .filter(Boolean).join(" · ");
   try {
     const notification = new api(title, {body, tag: job.job_id}); // one notification per job, also with several tabs
@@ -209,7 +209,7 @@ function showHistoryCount() {
   const count = openJobs().length;
   const badge = $("history-count");
   badge.hidden = !count;
-  badge.textContent = count ? `${count} açık` : "";
+  badge.textContent = count ? String(count) : "";
   $("history-open").setAttribute("aria-label", count ? `Geçmiş, ${count} iş sürüyor ya da bekliyor` : "Geçmiş");
 }
 
@@ -229,7 +229,7 @@ function renderHistory() {
   const box = $("history-list");
   const jobs = jobList.jobs;
   $("history-status").textContent = jobList.error ? "Servise ulaşılamadı; liste güncel olmayabilir."
-    : openJobs().length ? `${openJobs().length} iş sürüyor ya da bekliyor; liste ${REFRESH_MS / 1000} sn'de bir yenilenir.` : "";
+    : openJobs().length ? `${openJobs().length} iş sürüyor · liste ${REFRESH_MS / 1000} sn'de bir yenilenir` : "";
   const started = readIds(STARTED_KEY);
   const key = JSON.stringify([jobs, started]);
   if (key === jobList.shown && box.isConnected && box.childElementCount) return; // unchanged: keep the keyboard focus
@@ -240,13 +240,13 @@ function renderHistory() {
     return;
   }
   if (!jobs.length) {
-    box.replaceChildren(el("p", {class: "empty", text: "Henüz iş yok. Bir kodu değerlendirip refactor ya da karşılaştırma başlatın."}));
+    box.replaceChildren(el("p", {class: "empty", text: "Henüz iş yok."}));
     return;
   }
   const mine = new Set(started);
   const rows = jobs.map((job) => {
     const status = HISTORY_STATUS[job.status] || {text: job.status || "?", kind: ""};
-    const approaches = (Array.isArray(job.approaches) ? job.approaches : []).map((a) => APPROACH_TEXT[a] || a).join(", ");
+    const approaches = (Array.isArray(job.approaches) ? job.approaches : []).map(approachLabel).join(", ");
     const link = el("a", {href: `#job=${encodeURIComponent(job.job_id)}`, class: "history-file", text: job.filename || job.job_id});
     link.addEventListener("click", (event) => {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return; // a new tab opens it by itself
@@ -258,17 +258,19 @@ function renderHistory() {
     const cell = (label, ...children) => el("td", {"data-label": label}, el("span", null, ...children));
     return el("tr", null,
       cell("Dosya", link, mine.has(job.job_id) ? el("span", {class: "muted small", text: " · bu tarayıcıdan"}) : null),
-      cell("İş", el("span", {text: MODE_TEXT[job.mode] || job.mode || "—"}),
-           approaches ? el("span", {class: "muted small block", text: approaches}) : null),
+      // one method: its name; a comparison: "Karşılaştırma" and the three below it
+      job.mode !== "compare" && approaches ? cell("Yöntem", approaches)
+        : cell("Yöntem", el("span", {text: MODE_TEXT[job.mode] || job.mode || "—"}),
+               approaches ? el("span", {class: "muted small block", text: approaches}) : null),
       cell("Model", MODEL_TEXT[job.model] || job.model || "—"),
       cell("Durum",
            el("span", {class: `badge ${status.kind}`, title: status.title || null, text: status.text}),
            job.cached ? el("span", {class: "tag", text: "önbellekten"}) : null,
-           job.outdated ? el("span", {class: "tag warn", title: "Sonuç eski bir motor ya da prompt sürümüyle üretildi", text: "eski sürüm"}) : null),
+           job.outdated ? el("span", {class: "tag warn", title: "Eski bir motor ya da prompt sürümüyle üretildi", text: "eski sürüm"}) : null),
       cell("Tarih", el("time", {datetime: job.created_at || null, text: Number.isNaN(date.getTime()) ? "—" : DATE_TIME.format(date)})));
   });
   box.replaceChildren(el("table", {class: "history"},
-    el("thead", null, el("tr", null, ["Dosya", "İş", "Model", "Durum", "Tarih"].map((h) => el("th", {scope: "col", text: h})))),
+    el("thead", null, el("tr", null, ["Dosya", "Yöntem", "Model", "Durum", "Tarih"].map((h) => el("th", {scope: "col", text: h})))),
     el("tbody", null, rows)));
   if (focused) { // a status changed: the focus goes back to the same job's link
     const again = [...box.querySelectorAll("a.history-file")].find((a) => a.getAttribute("href") === focused);
