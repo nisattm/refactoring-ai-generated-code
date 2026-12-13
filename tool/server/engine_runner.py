@@ -55,9 +55,10 @@ def environment() -> dict:
     return env
 
 
-def command(source: Path, approach: str, model: str, modules: list[str], out: Path, tests: Path | None) -> list[str]:
+def command(source: Path, approach: str, model: str, modules: list[str], out: Path, tests: Path | None,
+            job_id: str) -> list[str]:
     cmd = [sys.executable, str(ENGINE), str(source), "--approach", approach, "--model", model, "--out", str(out),
-           "--env-file", ENV_FILE]
+           "--env-file", ENV_FILE, "--job-id", f"{job_id}-{approach}"]
     if modules:
         cmd += ["--modules", ",".join(modules)]
     if tests is not None:
@@ -115,7 +116,7 @@ def run(job_id: str) -> None:
             for module in job["modules"]:
                 svc.emit(job_id, "tests", module=module, status="running")
         result, code = run_engine(svc, job_id, command(source, approach, job["model"], job["modules"], out,
-                                                       tests_folder), out)
+                                                       tests_folder, job_id), out)
         if tests_folder is None:
             tests_folder = out / "tests"
             tests = tests_of(tests_folder, job["modules"])

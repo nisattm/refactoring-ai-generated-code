@@ -259,27 +259,30 @@ def test_the_auto_memory_is_switched_off_for_the_call(tmp_path):
     assert kit.seen[0]["env"] == {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 
 
-def test_an_unexpected_error_fails_the_module_not_the_job(tmp_path):
+def test_an_unexpected_error_ends_the_run_and_names_the_module(tmp_path):
+    # #259: an error in the engine ends the run (failed, code internal, exit 3); the module keeps its traceback
     code, record, kit = ma_run(tmp_path, [{"steps": [{"raise": "the toolkit broke"}]}])
     result = result_of(tmp_path)
-    assert code == 0 and result["status"] == "done"
+    assert code == 3 and record["status"] == "crashed" and result["status"] == "failed"
+    assert result["errors"][0] == {"code": "internal", "message": "shop.prices: stopped by an internal error "
+                                   "(RuntimeError: the toolkit broke); see modules/shop.prices/error.txt"}
     (module,) = result["modules"]
-    assert module["outcome"] == "failed" and module["reason"] == "internal_error"
+    assert module["outcome"] == "failed" and module["reason"] == "internal" and module["signature_check"] is None
     assert record["modules"]["shop.prices"]["error"] == "RuntimeError: the toolkit broke"
-    assert any("stopped by an internal error (RuntimeError: the toolkit broke)" in n for n in result["notes"])
     assert "RuntimeError" in (tmp_path / "out" / "modules" / "shop.prices" / "error.txt").read_text()
     assert (tmp_path / "out" / "final" / "shop" / "prices.py").read_text() == PRICES
-    assert events_of(tmp_path)[-2]["event"] == "module_done" and events_of(tmp_path)[-2]["outcome"] == "failed"
+    assert events_of(tmp_path)[-1]["event"] == "run_done" and events_of(tmp_path)[-1]["status"] == "failed"
 
 
-def test_an_unexpected_error_in_single_fails_the_module_too(tmp_path):
+def test_an_unexpected_error_in_single_keeps_its_traceback_too(tmp_path):
     class Broken(FileToolkit):
         def claude(self, job, work, session, args, folder):
             raise OSError("disk full")
 
     code, record, kit = run(tmp_path, [], toolkit=Broken([]))
     (module,) = result_of(tmp_path)["modules"]
-    assert code == 0 and module["outcome"] == "failed" and module["reason"] == "internal_error"
+    assert code == 3 and module["outcome"] == "failed" and module["reason"] == "internal"
+    assert "OSError: disk full" in (tmp_path / "out" / "modules" / "shop.prices" / "error.txt").read_text()
 
 
 def test_nothing_changed(tmp_path):
@@ -317,6 +320,31 @@ def test_the_last_round_that_passes_the_stopper_is_kept(tmp_path):
     module = result_of(tmp_path)["modules"][0]
     assert module["outcome"] == "accepted" and module["tests_run"]["failed"] == 0      # the kept round's check
     assert steps_of(tmp_path)[-2:] == [("stopper", 1), ("stopper", 1)]
+
+
+def test_one_candidate_per_stopper_check(tmp_path):
+    # #259: candidate (and candidate_metrics) before the stopper; Multi-Agent sends one per round it checks
+    script = {"steps": [refactoring(PRICES_HALF), reviewer("REJECT\n- cheapest"), refactoring(PRICES_BROKEN),
+                        reviewer("APPROVE")]}
+    code, record, kit = ma_run(tmp_path, [script])
+    events = events_of(tmp_path)
+    candidates = [e for e in events if e["event"] == "candidate"]
+    assert [c["round"] for c in candidates] == [2, 1]                   # the end first, then the earlier round
+    assert {(c["approach"], c["attempt"]) for c in candidates} == {("multiagent", 1)}
+    assert candidates[1]["diff"].startswith("--- a/shop/prices.py") and candidates[1]["signature_check"]["ok"]
+    assert candidates[1]["lines_changed"]["added"] > 0
+    metrics = [e for e in events if e["event"] == "candidate_metrics"]
+    done = next(e["id"] for e in events if e["event"] == "module_done")
+    assert sorted(m["round"] for m in metrics) == [1, 2] and all(m["id"] < done for m in metrics)
+    module = result_of(tmp_path)["modules"][0]
+    assert module["refactored_code"] == PRICES_HALF and module["signature_check"] == {"ok": True, "changed": []}
+
+
+def test_without_a_stopper_run_the_signature_check_is_null(tmp_path):
+    code, record, kit = ma_run(tmp_path, [{"steps": [refactoring(None, "Nothing to change."), reviewer()]}])
+    module = result_of(tmp_path)["modules"][0]
+    assert module["signature_check"] is None and module["refactored_code"] == PRICES
+    assert not [e for e in events_of(tmp_path) if e["event"] == "candidate"]
 
 
 def test_a_changed_interface_is_refused_whatever_the_reviewer_says(tmp_path):

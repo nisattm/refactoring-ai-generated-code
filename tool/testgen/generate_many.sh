@@ -11,14 +11,17 @@
 # Output: <out>/<module>/ (as generate.sh) and <out>/summary.json (all modules,
 # wall-clock seconds of the whole run).
 set -eu
+# Windows (Git's sh): pwd -W gives C:/Users/... for the Docker mounts; /c/Users/... mounts an empty folder
+# with MSYS_NO_PATHCONV=1 on some machines (13 December). Elsewhere pwd -W fails and pwd is used.
+export MSYS_NO_PATHCONV=1
 
-CODE=$(cd "$1" && pwd)
+CODE=$(cd "$1" && { pwd -W 2>/dev/null || pwd; })
 LIST=$2
 mkdir -p "$3"
-OUT=$(cd "$3" && pwd)
+OUT=$(cd "$3" && { pwd -W 2>/dev/null || pwd; })
 SECONDS_MAX=${4:-60}
 PARALLEL=${PARALLEL:-3}
-TOOL=$(cd "$(dirname "$0")" && pwd)
+TOOL=$(cd "$(dirname "$0")" && { pwd -W 2>/dev/null || pwd; })
 
 if [ "$LIST" = auto ]; then
   LIST=$(cd "$CODE" && ls *.py 2>/dev/null | grep -v -e '^test_' -e '_test\.py$' -e '^__init__\.py$' \
@@ -33,7 +36,9 @@ echo "$LIST" | tr ',' '\n' | xargs -P "$PARALLEL" -I{} \
   "$TOOL" "$CODE" {} "$OUT" "$SECONDS_MAX"
 end=$(date +%s)
 
-python3 - "$OUT" "$LIST" "$((end - start))" "$PARALLEL" <<'PY' > "$OUT/summary.json"
+# the summary runs in the test image: no Python needed on the computer (python3 is a Store shortcut on Windows)
+docker run --rm -i --network none -v "$OUT:/out" "${TEST_IMAGE:-refactoring-env}" \
+  python - /out "$LIST" "$((end - start))" "$PARALLEL" <<'PY' > "$OUT/summary.json"
 import json, sys
 from pathlib import Path
 out, modules, seconds, parallel = Path(sys.argv[1]), sys.argv[2].split(","), int(sys.argv[3]), int(sys.argv[4])

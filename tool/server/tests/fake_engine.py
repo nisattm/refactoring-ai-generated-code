@@ -10,7 +10,7 @@ from pathlib import Path
 
 p = argparse.ArgumentParser()
 p.add_argument("source")
-for name in ("--approach", "--model", "--out", "--env-file", "--modules", "--tests"):
+for name in ("--approach", "--model", "--out", "--env-file", "--modules", "--tests", "--job-id"):
     p.add_argument(name)
 args = p.parse_args()
 out, mode = Path(args.out), os.environ.get("FAKE_ENGINE", "done")

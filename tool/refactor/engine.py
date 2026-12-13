@@ -310,12 +310,12 @@ def load_prompt(name: str) -> str:
 
 
 def fill(text: str, **values) -> str:
-    for key, value in values.items():
-        text = text.replace("{" + key + "}", str(value))
-    left = re.findall(r"\{[a-z_]+\}", text)
-    if left:
-        raise ToolError(f"prompt placeholder(s) not filled: {', '.join(left)}")
-    return text
+    """The placeholders of the template ``text`` in one pass: braces inside the values (test messages, code in the
+    retry note) are left as they are."""
+    missing = sorted({key for key in re.findall(r"\{([a-z_]+)\}", text) if key not in values})
+    if missing:
+        raise ToolError(f"prompt placeholder(s) not filled: {', '.join('{' + k + '}' for k in missing)}")
+    return re.sub(r"\{([a-z_]+)\}", lambda m: str(values[m.group(1)]), text)
 
 
 def copy_code(src: Path, dest: Path, leave_out=None) -> None:
@@ -353,9 +353,15 @@ def reset_outside(work: Path, snapshot: Path, keep: str, skip=None) -> list[str]
     return undone
 
 
+NO_NEWLINE = "\\ No newline at end of file\n"
+
+
 def unified_diff(before: str, after: str, path: str) -> str:
-    return "".join(difflib.unified_diff(before.splitlines(keepends=True), after.splitlines(keepends=True),
-                                        f"a/{path}", f"b/{path}"))
+    """git's format: a last line without a line end gets its own line and the marker ``\\ No newline at end of
+    file``, so that two lines are never glued together (``-x+y``)."""
+    lines = difflib.unified_diff(before.splitlines(keepends=True), after.splitlines(keepends=True),
+                                 f"a/{path}", f"b/{path}")
+    return "".join(line if line.endswith("\n") else line + "\n" + NO_NEWLINE for line in lines)
 
 
 def diff_stats(patch: str) -> dict:
@@ -380,15 +386,6 @@ def test_feedback(tests: dict, interface: dict) -> str:
 
 
 # --- Multi-Agent light mode: helpers ---------------------------------------------------------------------------------
-
-def fill_exact(text: str, **values) -> str:
-    """The placeholders of a prompt filled in one pass; the prompt must have exactly these placeholders. Unlike
-    ``fill``, a value may contain braces (test messages, code), as in run_multiagent.fill_module_prompt."""
-    found = set(re.findall(r"\{([a-z_]+)\}", text))
-    if found != set(values):
-        raise ToolError(f"prompt placeholders {sorted(found)} do not match the values {sorted(values)}")
-    return re.sub(r"\{([a-z_]+)\}", lambda m: str(values[m.group(1)]), text)
-
 
 def agents_json(model: str) -> str:
     """``--agents`` of a Multi-Agent call (ADR 005 M1): the Refactoring and Reviewer roles from
@@ -547,6 +544,7 @@ class Job:
         self.attempt_of: dict[str, int] = {}
         self.cancelled = threading.Event()
         self.generation = None
+        self.candidate_threads: dict[str, list[threading.Thread]] = {}
         # Multi-Agent only: the evaluation (Submission, docs/tool-api.md 3.1), read in prepare()
         self.findings_file = Path(findings_file).resolve() if findings_file else None
         self.submission: dict | None = None
@@ -649,7 +647,7 @@ class Job:
             self.record = {"schema": SCHEMA, "job_id": self.job_id, "status": "error", "reasons": [str(error)],
                            "model": self.model}
             self.save()
-            self.write_run_result({})
+            self.write_run_result({}, {})
             self.emit("run_done", approach=self.approach, status="failed")
             return self.record
         edges = codemap.import_edges(self.out / "original", found)
@@ -709,9 +707,16 @@ class Job:
             self.record["status"] = "cancelled"
             self.record["reasons"].append(str(error))
             self.event("cancelled")
+        except Exception as error:  # noqa: BLE001 - a bug must still end in a run_result.json
+            self.record["status"] = "crashed"
+            self.record["reasons"].append(f"{type(error).__name__}: {error}")
+            self.event(f"stopped by an error: {type(error).__name__}: {error}")
+        for thread in [t for threads in self.candidate_threads.values() for t in threads]:
+            thread.join()
+        stop = {"cancelled": "cancelled", "crashed": "internal"}.get(self.record["status"], "limit")
         for entry in self.record["modules"].values():
             if entry["result"] in ("waiting", "running"):
-                entry["stop_reason"] = "cancelled" if self.record["status"] == "cancelled" else "limit"
+                entry["stop_reason"] = stop
         if self.record["status"] == "cancelled":
             self.record["metrics"]["after"] = {"primary": dict.fromkeys(PRIMARY), "smell_counts": {}, "files": {},
                                                "failures": ["not measured: the job was cancelled"]}
@@ -731,9 +736,10 @@ class Job:
                                                      "summary": summary}
         patch = "".join(self.record["modules"][n].get("diff", "") for n in sorted(self.record["modules"]))
         (self.out / "diff.patch").write_text(patch, encoding="utf-8")
-        diffs = {}
+        diffs, codes = {}, {}
         for name, entry in self.record["modules"].items():
             diffs[name] = entry.pop("diff", "")
+            codes[name] = (self.out / "final" / entry["path"]).read_text(encoding="utf-8")
         self.record["time"] = {
             "total_s": round(time.monotonic() - started, 1),
             "claude_s": round(sum(c["wall_s"] for c in self.calls), 1),
@@ -746,14 +752,14 @@ class Job:
                ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")}}
         self.record["finished_at"] = now()
         self.save()
-        run = self.write_run_result(diffs)
+        run = self.write_run_result(diffs, codes)
         self.event(f"job {self.record['status']}: " + ", ".join(f"{n} {e['result']}"
                                                                  for n, e in self.record["modules"].items()))
         self.emit("run_done", approach=self.approach, status=run["status"])
         return self.record
 
-    def write_run_result(self, diffs: dict) -> dict:
-        run = runresult.build(self.record, diffs, self.approach, runresult.versions(HERE))
+    def write_run_result(self, diffs: dict, codes: dict) -> dict:
+        run = runresult.build(self.record, diffs, self.approach, runresult.versions(HERE), codes)
         common.write_json(self.out / "run_result.json", run)
         return run
 
@@ -820,9 +826,13 @@ class Job:
         started = time.monotonic()
         try:
             self.module_attempts(name, entry, info, snapshot, importers)
+            for thread in self.candidate_threads.get(name, []):     # candidate_metrics before module_done
+                thread.join()
         except (LimitReached, Cancelled):
             raise
-        except Exception as error:  # noqa: BLE001 - one broken module must not end the job without a result
+        except Exception as error:
+            # An error in the engine ends the run (run(): status failed, code internal, exit 3, #259); here the module
+            # where it happened keeps its traceback and is named in the reasons, then the error goes on.
             message = f"{type(error).__name__}: {error}"
             entry["result"], entry["error"] = "error", message
             folder = self.out / "modules" / name
@@ -832,6 +842,7 @@ class Job:
                 self.record["reasons"].append(f"{name}: stopped by an internal error ({message}); "
                                               f"see modules/{name}/error.txt")
             self.event(f"{name}: internal error: {message}")
+            raise
         finally:
             entry["seconds"] = {
                 "stopper": round(sum(a.get("tests_s", 0) for a in entry["attempts"]), 1),
@@ -875,6 +886,41 @@ class Job:
         entry["result"] = "skipped"
         self.event(f"{name}: left unchanged after {MAX_ATTEMPTS} attempts")
 
+    def candidate(self, name: str, info: dict, snapshot: Path, text: str, round_: int | None, folder: Path) -> None:
+        """The unverified result of an attempt or round, before the stopper: ``candidate`` at once (diff against the
+        original module, public interface), ``candidate_metrics`` after a measurement that runs while the stopper
+        waits for the tests."""
+        original = (self.out / "original" / info["path"]).read_text(encoding="utf-8")
+        diff = unified_diff(original, text, info["path"])
+        interface = signatures.compare(original, text)
+        where = {"approach": self.approach, "module": name, "attempt": self.attempt_of.get(name, 1), "round": round_}
+        self.emit("candidate", **where, diff=diff, lines_changed=diff_stats(diff),
+                  signature_check={"ok": not interface["changed"], "changed": interface["changed"]})
+
+        def measure() -> None:
+            tree = folder / "candidate"
+            copy_code(snapshot, tree)
+            (tree / info["path"]).write_text(text, encoding="utf-8")
+            try:
+                if self.cancelled.is_set():
+                    return
+                measured = self.toolkit.measure(self, tree, folder / "candidate-measure")
+                before = ((self.record["metrics"].get("before") or {}).get("files") or {}).get(info["path"], {})
+                after = (measured.get("files") or {}).get(info["path"], {})
+                worse = runresult.worse_metrics(before.get("primary"), after.get("primary"))
+                self.emit("candidate_metrics", **where, before=before.get("primary"), after=after.get("primary"),
+                          smells_before=before.get("smell_counts"), smells_after=after.get("smell_counts"),
+                          warnings=["metrics_worse"] if worse else [], worse_metrics=worse)
+            except Exception as error:  # noqa: BLE001 - a preview must never stop the job
+                self.event(f"{name}: candidate not measured: {type(error).__name__}: {error}")
+            finally:
+                shutil.rmtree(tree, ignore_errors=True)
+
+        thread = threading.Thread(target=measure, daemon=True)
+        with self.lock:
+            self.candidate_threads.setdefault(name, []).append(thread)
+        thread.start()
+
     def first_prompt(self, kind: str, info: dict, attempt: int, retry: str) -> str:
         text = fill(load_prompt(kind), module_name=info["name"], module_paths=info["path"])
         if attempt > 1 and retry:
@@ -890,6 +936,7 @@ class Job:
         text = (work / info["path"]).read_text(encoding="utf-8")
         if text == (snapshot / info["path"]).read_text(encoding="utf-8"):
             return {"status": "no_change", "calls": [call["number"]], "outside_undone": undone}
+        self.candidate(name, info, snapshot, text, None, folder)
         entry["tests_wait_s"] = entry.get("tests_wait_s", 0) + self.wait_for_tests([name, *importers])
         result = self.check(name, entry, snapshot, text, importers, folder)
         return {"status": "passed" if result["ok"] else "failed", "calls": [call["number"]], "text": text,
@@ -918,6 +965,7 @@ class Job:
             undone_all += reset_outside(work, snapshot, info["path"])
             text = (work / info["path"]).read_text(encoding="utf-8")
             if text != accepted:
+                self.candidate(name, info, snapshot, text, len(rounds) + 1, folder / f"r{len(rounds) + 1}")
                 entry["tests_wait_s"] = entry.get("tests_wait_s", 0) + self.wait_for_tests([name, *importers])
                 result = self.check(name, entry, snapshot, text, importers, folder / f"r{len(rounds) + 1}")
                 tests_s += result["tests_s"]
@@ -956,12 +1004,11 @@ class Job:
         (task / "findings.md").write_text(self.findings_text(name, info), encoding="utf-8")
         left = left_out(snapshot)                 # never copied into ``work`` (module_attempts, K1)
         stripped: list[str] = []                  # removed again before a later try (a model-written file)
-        prompt = fill_exact(load_prompt("multiagent-orchestrator.md"), module_name=info["name"], module_paths=path,
-                            findings_path=f"{TASK_MOUNT}/findings.md", diff_path=f"{TASK_MOUNT}/changes.diff",
-                            max_refactoring_calls=MAX_REFACTORING_CALLS)
+        prompt = fill(load_prompt("multiagent-orchestrator.md"), module_name=info["name"], module_paths=path,
+                      findings_path=f"{TASK_MOUNT}/findings.md", diff_path=f"{TASK_MOUNT}/changes.diff",
+                      max_refactoring_calls=MAX_REFACTORING_CALLS)
         if attempt > 1 and retry:
-            prompt = fill_exact(load_prompt("retry.md"), attempt=attempt, retry_feedback=retry.rstrip("\n")) \
-                + "\n\n" + prompt
+            prompt = fill(load_prompt("retry.md"), attempt=attempt, retry_feedback=retry.rstrip("\n")) + "\n\n" + prompt
         tries: list[Orchestration] = []
 
         def watch(call_folder: Path) -> Orchestration:
@@ -997,9 +1044,12 @@ class Job:
         if final == start:
             return {**out, "rounds": [{k: v for k, v in r.items() if k != "text"} for r in rounds],
                     "status": "no_change"}
-        entry["tests_wait_s"] = entry.get("tests_wait_s", 0) + self.wait_for_tests([name, *importers])
         tests_s, kept = 0.0, None
         for r in reversed(rounds):
+            # one candidate (and its candidate_metrics) per stopper check, as Single and Iterative (#259)
+            self.candidate(name, info, snapshot, r["text"], r["round"], folder / f"r{r['round']}")
+            if r is rounds[-1]:
+                entry["tests_wait_s"] = entry.get("tests_wait_s", 0) + self.wait_for_tests([name, *importers])
             result = self.check(name, entry, snapshot, r["text"], importers, folder / f"r{r['round']}")
             tests_s += result["tests_s"]
             r.update(accepted=result["ok"], tests=result["tests"], interface=result["interface"])

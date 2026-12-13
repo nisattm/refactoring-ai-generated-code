@@ -24,7 +24,8 @@ python tool/refactor/refactor.py <file.py or folder> [--approach single|iterativ
 | `--findings` | Multi-Agent only (ignored otherwise): the evaluation of the code, the `Submission` of `docs/tool-api.md` 3.1; its `modules[].metrics`, `modules[].smells` and `hotspots` become the list of places. Without it, or when it lists nothing for a module, the tool's own measurement of the original code is used. A file that is not a JSON object is an input error. |
 | `--out` | output folder, default `.work/tool/<job id>` (gitignored) |
 
-Exit codes: 0 done, 2 input error, 5 stopped by a usage limit (start the same job again later), 6 cancelled.
+Exit codes: 0 done, 2 input error, 3 error in the engine (`run_result.json` is still written), 5 stopped by a
+usage limit (start the same job again later), 6 cancelled.
 
 ## What a job does
 
@@ -66,8 +67,8 @@ The service starts `refactor.py` as a child process with `--out <job folder>` an
 
 **`run_result.json`** (`schema_version` 1):
 
-- `status`: `done`, `waiting_quota` (usage limit; `resets_at`, ISO time), `failed` (input error; `errors[]` with
-  `code` `invalid_input`), `cancelled`.
+- `status`: `done`, `waiting_quota` (usage limit; `resets_at`, ISO time), `failed` (input error: `errors[]` with
+  `code` `invalid_input`; an error in the engine: `code` `internal`, exit code 3), `cancelled`.
 - `engine_version`, `prompt_version`: hashes that change by themselves with the code, for the cache key and
   `outdated` (section 6). `engine_version` covers the engine, the experiment code it imports (`experiments/*.py`,
   e.g. `run_multiagent.py` for Multi-Agent's light mode), `scripts/*.py` and the analyzer, and the test generation
@@ -76,24 +77,26 @@ The service starts `refactor.py` as a child process with `--out <job folder>` an
 - `modules[]` in the order of the module names, each with the fields of 3.4:
   - `outcome` / `reason`: `accepted` / null; `unchanged` / `no_change` (Claude changed nothing), `tests_failed` or
     `signature_changed` (the reason of the last failed attempt, after 3); `failed` / `call_error` or `timeout` (no
-    call of any attempt worked), `limit` or `cancelled` (the job stopped before the module finished),
-    `internal_error` (an unexpected error in the engine stopped this module; the others go on, the traceback is in
-    `modules/<name>/error.txt` and a note says so).
+    call of any attempt worked), `limit`, `cancelled` or `internal` (the job stopped before the module finished). For
+    `internal`, the module where the error of the engine happened has `result` `error`, its traceback in
+    `modules/<name>/error.txt` and the first entry of `errors[]` names it; then the run ends as above (exit code 3).
   - `warnings`: `["metrics_worse"]` when an accepted module got worse on a primary metric past the D20 threshold
     (ADR 003); `worse_metrics` names them. **Never a reason to reject** (Fatima, 13 December; #177).
     `["no_tests"]` when a module was accepted without any test file (the generation gave none, or `--no-tests`):
     only the public interface was checked, so the screen must not show it as verified.
   - `tests_run` (`passed`, `failed`, plus `error` and `files`) and `signature_check`: the stopper run that decided the
-    module (for Iterative: the last accepted round).
+    module (for Iterative: the last accepted round). `signature_check` is `null` when no attempt reached the stopper
+    (nothing changed, no call worked, the job stopped): the interface was not checked.
+  - `refactored_code`: the module's code at the end (the accepted code, or the original when unchanged).
   - `before`, `after`, `smells_before`, `smells_after`: **per module**, see "Measurement".
   - `cost` (list price, tokens of the module's calls) and `seconds` (`refactor`: its Claude calls; `stopper`: its
     test runs; `waiting_tests`: waiting for the generated tests; `total`: the module from start to end).
-  - `path` and `worse_metrics` are added fields (adding does not change `schema_version`). Multi-Agent only, also
-    added: `multiagent` = `{"findings": "evaluation" | "measurement", "returns": 0 | 1, "verdicts": ["REJECT",
-    "APPROVE"], "stopped_at_cap": false, "kept_round": 2}` of the module's last attempt (`verdicts`: the Reviewer's
-    answers in order, `?` for an answer that starts with neither word; `returns`: Refactoring calls that came after a
-    Reviewer answer, within the cap; `kept_round`: the round written to `final`, null when none). For Multi-Agent,
-    `seconds.refactor` is the whole orchestrator call (the Reviewer included).
+  - `path`, `worse_metrics` and `refactored_code` are added fields (adding does not change `schema_version`).
+    Multi-Agent only, also added: `multiagent` = `{"findings": "evaluation" | "measurement", "returns": 0 | 1,
+    "verdicts": ["REJECT", "APPROVE"], "stopped_at_cap": false, "kept_round": 2}` of the module's last attempt
+    (`verdicts`: the Reviewer's answers in order, `?` for an answer that starts with neither word; `returns`:
+    Refactoring calls that came after a Reviewer answer, within the cap; `kept_round`: the round written to `final`,
+    null when none). For Multi-Agent, `seconds.refactor` is the whole orchestrator call (the Reviewer included).
 - `cost`, `seconds`: the whole run. `notes[]`: remarks of a finished run (e.g. the test generation was still running).
 
 **`events.jsonl`:** `step` (`approach`, `module`, `step`: `refactor` before every Claude call, `waiting_tests` when the
@@ -105,6 +108,21 @@ Refactoring subagent is called again (normally because the Reviewer sent the mod
 only those). A Multi-Agent attempt reads `refactor`, `review`, (`refactor`, `review`),
 (`waiting_tests`), `stopper` (a second `stopper` when the end failed and an earlier round is checked). The service
 forwards step names unchanged; the screen needs a label for `review` ("Reviewer").
+
+Before the stopper, an **unverified result** (Nisa, 13 December):
+
+- `candidate` (`approach`, `module`, `attempt`, `round`: null for Single, the code round for Iterative, the round
+  for Multi-Agent; `diff` against the **original** module, as `run_result.json`; `lines_changed`; `signature_check`,
+  compared at once). Comes right after the Claude call, before `waiting_tests` and `stopper`. Multi-Agent sends one
+  `candidate` per stopper check: the module at the end first, then, if that fails, each earlier round it checks.
+- `candidate_metrics` (the same keys; `before`, `after`, `smells_before`, `smells_after`, `warnings`,
+  `worse_metrics`): the analyzer on the candidate, run beside the stopper (~10 s, while the tests are awaited);
+  always before the module's `module_done`.
+- The final word is `module_done` and `run_result.json`. A `retry` step, or a next `candidate` of the same module,
+  replaces the candidate on the screen.
+
+`--job-id` (the service passes `<job id>-<approach>`) names the job and labels its containers; the default is the
+time with a random part, so two jobs started in the same second do not share a label.
 
 **Cancel:** the engine looks for `cancel` every 2 s and before every call, attempt and stopper run. It then kills the
 job's containers (every `docker run` of the engine has the label `refactor-tool-job=<job id>`) and stops the test

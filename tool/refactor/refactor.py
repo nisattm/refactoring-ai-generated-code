@@ -7,7 +7,8 @@
 Writes ``<out>/run_result.json`` (``RunResult`` of docs/tool-api.md, 3.4), ``<out>/events.jsonl`` (progress events,
 section 4), ``<out>/result.json`` (the engine's full record), ``<out>/diff.patch``, the refactored code in
 ``<out>/final`` and the logs of every call, test run and measurement. An empty file ``<out>/cancel`` stops the job.
-Exit codes: 0 done, 2 input error, 5 stopped by a usage limit (start the same job again later), 6 cancelled.
+Exit codes: 0 done, 2 input error, 3 error in the engine, 5 stopped by a usage limit (start the same job again
+later), 6 cancelled.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -35,6 +37,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--findings", help="Multi-Agent only: the evaluation of the code (Submission of docs/tool-api.md, "
                                       "3.1); without it the tool's own measurement gives the list of places")
     p.add_argument("--out", help="output folder (default: .work/tool/<job id>)")
+    p.add_argument("--job-id", help="id of the job (the service passes its own); default: time and a random part. "
+                                    "Labels the job's containers, so it must be unique")
     p.add_argument("--env-file", default=".env", help="token file of the account (never printed or copied)")
     p.add_argument("--image", default=engine.common.DEFAULT_IMAGE)
     p.add_argument("--effort", default=engine.common.DEFAULT_EFFORT)
@@ -48,7 +52,7 @@ def main(argv: list[str] | None = None, toolkit: engine.Toolkit | None = None) -
     if toolkit is None and not Path(args.env_file).is_file():
         print(f"token file {args.env_file} not found", file=sys.stderr)
         return 2
-    job_id = time.strftime("%Y%m%d-%H%M%S")
+    job_id = args.job_id or time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
     out = Path(args.out) if args.out else Path(".work") / "tool" / job_id
     job = engine.Job(Path(args.source), out, approach=args.approach, model=args.model,
                      selected=args.modules.split(",") if args.modules else None,
@@ -63,6 +67,9 @@ def main(argv: list[str] | None = None, toolkit: engine.Toolkit | None = None) -
     if record["status"] == "cancelled":
         print("cancelled", file=sys.stderr)
         return 6
+    if record["status"] == "crashed":
+        print("error in the engine: " + "; ".join(record["reasons"]), file=sys.stderr)
+        return 3
     print(f"result: {out / 'run_result.json'} (full record: {out / 'result.json'})")
     print(f"time: {record['time']}")
     print(f"cost (list price): {record['cost'].get('usd')} USD")
