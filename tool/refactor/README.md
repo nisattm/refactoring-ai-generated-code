@@ -69,11 +69,15 @@ The service starts `refactor.py` as a child process with `--out <job folder>` an
 - `status`: `done`, `waiting_quota` (usage limit; `resets_at`, ISO time), `failed` (input error; `errors[]` with
   `code` `invalid_input`), `cancelled`.
 - `engine_version`, `prompt_version`: hashes of the engine's `.py` files and of `prompts/*.md`; they change by
-  themselves with the code, for the cache key and `outdated` (section 6).
+  themselves with the code, for the cache key and `outdated` (section 6). `engine_version` covers only
+  `tool/refactor/*.py`: a change in the parts of `experiments/` it imports (`common.py`, `cost.py`, and for Multi-Agent
+  `run_multiagent.py`) does not change it (open question to Fatima).
 - `modules[]` in the order of the module names, each with the fields of 3.4:
   - `outcome` / `reason`: `accepted` / null; `unchanged` / `no_change` (Claude changed nothing), `tests_failed` or
     `signature_changed` (the reason of the last failed attempt, after 3); `failed` / `call_error` or `timeout` (no
-    call of any attempt worked), `limit` or `cancelled` (the job stopped before the module finished).
+    call of any attempt worked), `limit` or `cancelled` (the job stopped before the module finished),
+    `internal_error` (an unexpected error in the engine stopped this module; the others go on, the traceback is in
+    `modules/<name>/error.txt` and a note says so).
   - `warnings`: `["metrics_worse"]` when an accepted module got worse on a primary metric past the D20 threshold
     (ADR 003); `worse_metrics` names them. **Never a reason to reject** (Fatima, 13 December; #177).
     `["no_tests"]` when a module was accepted without any test file (the generation gave none, or `--no-tests`):
@@ -86,8 +90,9 @@ The service starts `refactor.py` as a child process with `--out <job folder>` an
   - `path` and `worse_metrics` are added fields (adding does not change `schema_version`). Multi-Agent only, also
     added: `multiagent` = `{"findings": "evaluation" | "measurement", "returns": 0 | 1, "verdicts": ["REJECT",
     "APPROVE"], "stopped_at_cap": false, "kept_round": 2}` of the module's last attempt (`verdicts`: the Reviewer's
-    answers in order, `?` for an answer that starts with neither word; `kept_round`: the round written to `final`,
-    null when none). For Multi-Agent, `seconds.refactor` is the whole orchestrator call (the Reviewer included).
+    answers in order, `?` for an answer that starts with neither word; `returns`: Refactoring calls that came after a
+    Reviewer answer, within the cap; `kept_round`: the round written to `final`, null when none). For Multi-Agent,
+    `seconds.refactor` is the whole orchestrator call (the Reviewer included).
 - `cost`, `seconds`: the whole run. `notes[]`: remarks of a finished run (e.g. the test generation was still running).
 
 **`events.jsonl`:** `step` (`approach`, `module`, `step`: `refactor` before every Claude call, `waiting_tests` when the
@@ -95,7 +100,8 @@ stopper has to wait for the generated tests, `stopper`, `retry` at the start of 
 `module_done` (`approach`, `module`, `outcome`), `run_done` (`approach`, `status`, the last line). `id` counts from 1
 within this file; the service numbers its own SSE stream. **Multi-Agent adds one step name, `review`:** the Reviewer
 subagent started (read from the call's stream as it comes); `refactor` comes again, inside the same call, when the
-Reviewer sent the module back. A Multi-Agent attempt reads `refactor`, `review`, (`refactor`, `review`),
+Refactoring subagent is called again (normally because the Reviewer sent the module back; `multiagent.returns` counts
+only those). A Multi-Agent attempt reads `refactor`, `review`, (`refactor`, `review`),
 (`waiting_tests`), `stopper` (a second `stopper` when the end failed and an earlier round is checked). The service
 forwards step names unchanged; the screen needs a label for `review` ("Reviewer").
 
@@ -119,7 +125,7 @@ Schema `refactor-tool-result/0.1`, the engine's own record (every attempt, round
 | `approach`, `model`, `effort` | as run |
 | `input` | `kind` (file or folder), `modules_found`, `modules_selected`, `lines_selected` |
 | `order` | `waves`, `imports` (module → modules it imports) |
-| `modules.<name>` | `result` (`passed`, `no_change`, `skipped`), `attempts[]` (`status`, `reason`, `calls`, Iterative `rounds`, `tests` (`files`, `ran`, `failures`), `interface` (`changed`, `added`), `outside_undone`, `feedback`), `lines_changed`, `seconds`; Multi-Agent: `findings` (`source`, counts) and per attempt `rounds` (`source`: `review <n>` or `end`, `verdict`, and for a checked round `accepted`, `tests`, `interface`), `subagent_calls` (started, per role), `returns`, `verdicts`, `stopped_at_cap`, `kept_round`, `blocked`, `stripped` |
+| `modules.<name>` | `result` (`passed`, `no_change`, `skipped`, `error` with `error`: the message), `attempts[]` (`status`, `reason`, `calls`, Iterative `rounds`, `tests` (`files`, `ran`, `failures`), `interface` (`changed`, `added`), `outside_undone`, `feedback`), `lines_changed`, `seconds`; Multi-Agent: `findings` (`source`, counts) and per attempt `rounds` (`source`: `review <n>` or `end`, `verdict`, and for a checked round `accepted`, `tests`, `interface`), `subagent_calls` (started, per role), `returns`, `verdicts`, `stopped_at_cap`, `kept_round`, `blocked`, `left_out` (the user's files never copied into the call's folder; a folder ends with `/`), `stripped` (files removed again before a later try) |
 | `multiagent` | Multi-Agent only: `mode` (`light`), `roles`, `max_refactoring_calls`, `max_returns`, `findings_file` |
 | `tests` | `source` (generated or given), per module the test files and the generation summary (plan, coverage) |
 | `metrics` | `before`, `after` (5 primary metrics, smell counts, `files`: the same per file), `delta` |
@@ -153,11 +159,24 @@ Nisa's part of the plan. It follows ADR 005 (Week 6) and the Week 7 module mode 
   both with the model the user chose.
 - The built-in subagent types are denied (`Agent(general-purpose)`, `Agent(Explore)`, `Agent(Plan)`,
   `Agent(statusline-setup)`, `Agent(claude)`, K6); a denied call is only counted (`blocked`).
-- No `--safe-mode` (with it the roles are not loaded, K1), with its compensations: an empty session folder
-  (`CLAUDE_CONFIG_DIR`) for every try; before the call the files Claude Code would load (hidden files and folders,
-  `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`) are removed from the call's copy of the code (the user's code may hold
-  them; they come back afterwards, stay in `final` and are listed as `stripped`); a model-written file of that kind
-  (from the stream, `common.forbidden_writes`) fails the attempt.
+- No `--safe-mode` (with it the roles are not loaded, K1), with its compensations:
+  - an empty session folder (`CLAUDE_CONFIG_DIR`) for every try;
+  - the files Claude Code would load (hidden files and folders, and `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` in
+    any case: the bind mount of Docker Desktop on Windows is case-insensitive) are never copied into the call's folder
+    (`left_out`; they stay in `original` and `final`, so a `.git` folder with read-only objects is not touched);
+    before every try the folder is cleaned of such files again (`stripped`, read-only ones made writable first);
+  - a model-written file of that kind (from the stream: `common.forbidden_writes` and the same names in any case)
+    fails the attempt, also when the try ended with a network error (no new try in that folder);
+  - `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` for the call (see below).
+
+  What the init event of the real run showed without `--safe-mode`: 19 skills (`deep-research`, `code-review`,
+  `simplify`, `loop`, `schedule`, ...), 53 slash commands, 3 built-in plugins (`cc-plugin-agents-md`,
+  `cc-plugin-telemetry`, `cc-plugin-plugin-authoring`), the 5 built-in subagent types besides the two roles (denied),
+  no MCP server, and an auto memory at `/session/projects/-work/memory/` (in the empty session folder, so nothing is
+  carried from one call to the next). The pinned CLI 2.1.308 reads `CLAUDE_CODE_DISABLE_AUTO_MEMORY` and turns the
+  auto memory off for a true value (seen in its code; it is not in `claude --help`), so the call sets it; that the
+  init event then shows no memory path is not yet seen in a run. Open: whether a skill or a built-in plugin can act
+  in the call (the roles have no Bash, and the prompts do not name any skill).
 - The role check of the experiments on the stream (`run_multiagent.analyze_roles`): an edit by the orchestrator, a
   role using a tool outside its list, a subagent starting a subagent, a denied call the roles need, a role call that
   failed. Any of them fails the attempt (`call_error`), and the next attempt is told why.
@@ -183,10 +202,11 @@ Nisa's part of the plan. It follows ADR 005 (Week 6) and the Week 7 module mode 
 2. One call with the tools `Read, Glob, Grep, Edit, Write, Agent` (the init event must list `Task` for `Agent`, K1).
    The engine reads the stream line by line as it comes (`engine.Orchestration`):
    - a Reviewer call starts: the module's text is kept (a round), `changes.diff` is rewritten, step `review`;
-   - the second Refactoring call starts (the return): step `refactor`;
-   - a third Refactoring call starts (a second return): the module's text is kept and the container is killed
-     (`stopped_at_cap`). The text is read when the call's event arrives, before its subagent can act; an edit that
-     still lands is ignored. The stopped call has no result event, so its cost is unknown; a note says so.
+   - the second Refactoring call starts: step `refactor`; it counts as a return when a Reviewer answer came before it;
+   - a third Refactoring call starts: the module's text is kept and the container is killed (`stopped_at_cap`); if the
+     process still runs 30 s later it is killed itself. The text is read when the call's event arrives, before its
+     subagent can act; an edit that still lands is ignored. The stopped call has no result event, so its cost is
+     unknown; a note says so.
 3. Changes to other files are undone. The rounds are the module at each Reviewer start and at the end, each counted
    when it differs from the one before (as M6). A module that is the original at the end is `no_change`.
 4. The stopper checks the module at the end; if that fails, the earlier rounds, latest first. The last round that
@@ -210,10 +230,12 @@ Nisa's part of the plan. It follows ADR 005 (Week 6) and the Week 7 module mode 
   the analyzer's `smells.csv` with unit and line, and the functions of `functions.csv` above the analyzer's high
   values (cyclomatic complexity over 10 or cognitive complexity over 15, `docs/tool-api.md` section 7), most complex
   first. Without the analyzer's unit files only the smell counts per id are left.
-- S22 (the LMS library list) is left out in both. At most 5 functions and 40 smells. Nothing found: "No specific
-  places were found.", and the refactoring subagent analyzes the module itself (Nisa, 13 December; in the
-  experiments an Analyzer's NONE meant "change nothing", but a static analysis that finds nothing does not mean
-  that nothing can be improved).
+- The file is checked when the job starts: fields of the wrong type (`modules` not a list, a smell's `line` not a
+  whole number, ...) are an input error (exit 2, `invalid_input`), as a file that is not a JSON object.
+- S22 (the LMS library list) is left out in both. At most 5 functions and 40 smells (then "and N more"). Nothing
+  found: "No specific places were found.", and the refactoring subagent analyzes the module itself (Nisa,
+  13 December; in the experiments an Analyzer's NONE meant "change nothing", but a static analysis that finds nothing
+  does not mean that nothing can be improved).
 
 **Prompts and where they come from** (`experiments/prompts/multiagent-module/`):
 
@@ -224,12 +246,23 @@ Nisa's part of the plan. It follows ADR 005 (Week 6) and the Week 7 module mode 
 | `multiagent-reviewer.md` | `reviewer.md` | the LMS sentence; "(REST API ...)"; "Do not modify tests"; the output of the feedback tests | the diff file; the rule names the public interface; reasons "each with the function or class" |
 | none | `analyzer-prep.md` | the whole role | `findings.md` from the analysis |
 
-**Real run (13 December, `tool/samples/single/gradebook.py`, 502 lines, Sonnet):** the init event listed `Task, Edit,
-Glob, Grep, Read, Write`; both subagents read `/task` without a denial; the Reviewer rejected twice (one return), the
-orchestrator stopped by itself; the one call took 2 min 27 s (`claude_s` 146.5) and 0.46 USD at list price. The test
-generation gave no tests on that Windows host, so only the public interface was checked. **Not verified yet:**
-`--agents` with `claude-haiku-5-5` and `claude-opus-5-5` (K5 checked Sonnet only), the kill at the cap with a real
-container (tests only), and a stopper run on real generated tests in this mode.
+**Real run (13 December, `tool/samples/single/gradebook.py`, 502 lines, Sonnet, `engine_version`
+`sha256:970d47b8783e258f`):** the code of that run was older than this README: it was made before the rebase on #250
+and before the fixes of the review, so its 600 s wait for tests and `warnings: []` with 0 test files come from the old
+stopper; the current code stops waiting once the generation has ended and flags such a module `no_tests`.
+
+- The init event listed `Task, Edit, Glob, Grep, Read, Write`; both subagents read `/task` without a denial; the
+  orchestrator called Refactoring, Reviewer, Refactoring, Reviewer and stopped by itself (no kill at the cap). The
+  one call took 2 min 27 s (`claude_s` 146.5) and 0.46 USD at list price.
+- The test generation gave no tests on that Windows host (its own errors, not this engine's), so **no test ran**.
+- **`gradebook.py` was accepted on the public-interface check alone, while the Reviewer's last verdict was
+  `REJECT`**: `Gradebook.ranking` now uses `sorted` with a key instead of the hand-written bubble sort, which orders
+  differently when a score is NaN (the first `REJECT`, on `grade_points` and `sum`, was fixed by the return). With
+  zero tests this is the expected outcome of "the stopper decides": the Reviewer steers the return only.
+
+**Not verified yet:** `--agents` with `claude-haiku-5-5` and `claude-opus-5-5` (K5 checked Sonnet only), the kill at
+the cap in a real call (tests only), `CLAUDE_CODE_DISABLE_AUTO_MEMORY` in a real call, and a stopper run on real
+generated tests in this mode.
 
 ## Stage 0: time of Single and Iterative on a 500-line file
 
