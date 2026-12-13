@@ -224,9 +224,12 @@ Nisa's part of the plan. It follows ADR 005 (Week 6) and the Week 7 module mode 
 | `multiagent-reviewer.md` | `reviewer.md` | the LMS sentence; "(REST API ...)"; "Do not modify tests"; the output of the feedback tests | the diff file; the rule names the public interface; reasons "each with the function or class" |
 | none | `analyzer-prep.md` | the whole role | `findings.md` from the analysis |
 
-**Not verified without a real run:** the init tool list without Bash (`Read, Glob, Grep, Edit, Write, Task`, expected
-from K1), `--agents` with `claude-haiku-5-5` and `claude-opus-5-5` (K5 checked Sonnet only), `Read(//task/**)` for
-the subagents, the kill at the cap, and the time of the light mode on a 500-line file (plan, risk 4).
+**Real run (13 December, `tool/samples/single/gradebook.py`, 502 lines, Sonnet):** the init event listed `Task, Edit,
+Glob, Grep, Read, Write`; both subagents read `/task` without a denial; the Reviewer rejected twice (one return), the
+orchestrator stopped by itself; the one call took 2 min 27 s (`claude_s` 146.5) and 0.46 USD at list price. The test
+generation gave no tests on that Windows host, so only the public interface was checked. **Not verified yet:**
+`--agents` with `claude-haiku-5-5` and `claude-opus-5-5` (K5 checked Sonnet only), the kill at the cap with a real
+container (tests only), and a stopper run on real generated tests in this mode.
 
 ## Stage 0: time of Single and Iterative on a 500-line file
 
