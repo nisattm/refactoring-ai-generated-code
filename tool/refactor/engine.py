@@ -42,13 +42,15 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
 import time
+import traceback
 import uuid
 import xml.etree.ElementTree as ET
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
@@ -74,6 +76,7 @@ MAX_CALLS, MAX_CODE_ROUNDS = common.MAX_CALLS, common.MAX_CODE_ROUNDS
 NETWORK_RETRIES, NETWORK_WAIT_S = 3, 60
 TESTS_WAIT_S = 600                      # the stopper waits at most this long for a module's generated tests
 CALL_TIMEOUT_S = 1800
+STOP_WAIT_S = 30                        # Multi-Agent: a call still running this long after a docker kill is killed
 TESTS_TIMEOUT_S = 300
 MAX_LINES = 1000                        # one file (plan, open question: proposal 1,000 lines)
 PRIMARY = common.PRIMARY
@@ -88,6 +91,11 @@ MA_INIT_TOOLS = (*ma.READ_TOOLS, *ma.EDIT_TOOLS, ma.INIT_SPAWN_NAME)  # what the
 MA_ROLES = ma.MODULE_ROLES              # refactoring: Read, Glob, Grep, Edit, Write; reviewer: Read, Glob, Grep
 TASK_MOUNT = "/task"                    # read-only in the call: findings.md and changes.diff (the Reviewer's diff)
 NO_CHANGES = "The module has not been changed yet.\n"
+# Without --safe-mode Claude Code keeps an auto memory (the init event of the real run of 13 December showed
+# memory_paths.auto = /session/projects/-work/memory/). The pinned CLI 2.1.308 reads this variable and turns the auto
+# memory off for a true value ("1"); it is not in `claude --help`, and its effect is not yet seen in a run.
+MA_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
+LOADED_NAMES = {n.lower() for n in common.FORBIDDEN_NAMES}      # CLAUDE.md, CLAUDE.local.md, AGENTS.md, any case
 
 
 class ToolError(Exception):
@@ -118,11 +126,11 @@ def now() -> str:
 
 class Toolkit:
     def claude(self, job: "Job", work: Path, session: Path, args: list[str], folder: Path, watch=None,
-               volumes: tuple = ()) -> dict:
+               volumes: tuple = (), env: dict | None = None) -> dict:
         """Run Claude Code with ``args`` in ``work`` (mounted at /work); write ``stream.jsonl`` and ``stderr.txt`` into
         ``folder``. Returns ``{"exit_code", "timed_out", "wall_s"}``. Multi-Agent only: ``volumes`` are more mounts
-        ``(host folder, container folder, read_only)``; ``watch`` is called with every line of the stream as it comes,
-        and when it returns True the call is stopped (``"stopped": True``)."""
+        ``(host folder, container folder, read_only)``, ``env`` more environment variables; ``watch`` is called with
+        every line of the stream as it comes, and when it returns True the call is stopped (``"stopped": True``)."""
         raise NotImplementedError
 
     def run_tests(self, job: "Job", code: Path, tests: list[Path], folder: Path) -> dict:
@@ -146,14 +154,16 @@ class DockerToolkit(Toolkit):
     def __init__(self, image: str = common.DEFAULT_IMAGE, env_file: str = ".env", pynguin_seconds: int = 60):
         self.image, self.env_file, self.pynguin_seconds = image, env_file, pynguin_seconds
 
-    def claude(self, job, work, session, args, folder, watch=None, volumes=()):
+    def claude(self, job, work, session, args, folder, watch=None, volumes=(), env=None):
         name = f"tool-{job.job_id}-{uuid.uuid4().hex[:6]}"
         cmd = ["docker", "run", "--rm", "--name", name, "--label", f"{LABEL}={job.job_id}", "--env-file", str(Path(self.env_file).resolve()),
                "-e", "CLAUDE_CONFIG_DIR=/session",
-               *[x for k, v in {**common.CLAUDE_ENV, common.COMPACT_ENV: str(common.DEFAULT_COMPACT_WINDOW)}.items()
+               *[x for k, v in {**common.CLAUDE_ENV, common.COMPACT_ENV: str(common.DEFAULT_COMPACT_WINDOW),
+                                **(env or {})}.items()
                  for x in ("-e", f"{k}={v}")],
                "-v", f"{work}:/work", "-v", f"{session}:/session",
-               *[x for host, inside, read_only in volumes for x in ("-v", f"{host}:{inside}{':ro' if read_only else ''}")],
+               *[x for host, inside, read_only in volumes
+                 for x in ("-v", f"{host}:{inside}{':ro' if read_only else ''}")],
                "-w", "/work", self.image, "claude", *args]
         if watch is not None:
             return self.claude_watched(cmd, folder, watch, lambda proc: subprocess.run(
@@ -173,13 +183,22 @@ class DockerToolkit(Toolkit):
     def claude_watched(cmd: list[str], folder: Path, watch, kill) -> dict:
         """The call of ``claude`` with its stream read line by line (Multi-Agent): every line goes to ``stream.jsonl``
         and to ``watch``; when ``watch`` returns True, ``kill(process)`` stops the call (``docker kill`` of its
-        container). The same timeout as ``claude``; the job's cancel kills the container by its label as before."""
+        container). The same timeout as ``claude``; the job's cancel kills the container by its label as before. If
+        the process still runs ``STOP_WAIT_S`` after a kill, it is killed itself (the container may then be left for
+        the job's label to find)."""
         timed_out = threading.Event()
         proc = None
 
+        def stop() -> None:
+            kill(proc)
+            try:
+                proc.wait(timeout=STOP_WAIT_S)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+
         def on_timeout():
             timed_out.set()
-            kill(proc)
+            stop()
 
         started, stopped, code = time.monotonic(), False, None
         timer = threading.Timer(CALL_TIMEOUT_S, on_timeout)
@@ -195,12 +214,12 @@ class DockerToolkit(Toolkit):
                     out.flush()
                     if not stopped and watch(line):
                         stopped = True
-                        kill(proc)
+                        threading.Thread(target=stop, daemon=True).start()     # reading goes on to the end
                 code = proc.wait()
             finally:
                 timer.cancel()
                 if proc.poll() is None:          # the watcher failed: never leave the container running
-                    kill(proc)
+                    stop()
                     proc.wait()
         return {"exit_code": code, "timed_out": timed_out.is_set(), "stopped": stopped,
                 "wall_s": round(time.monotonic() - started, 1)}
@@ -299,17 +318,27 @@ def fill(text: str, **values) -> str:
     return text
 
 
-def copy_code(src: Path, dest: Path) -> None:
+def copy_code(src: Path, dest: Path, leave_out=None) -> None:
+    """``leave_out`` (Multi-Agent only): a test on a file or folder name; a matching entry is not copied."""
     shutil.rmtree(dest, ignore_errors=True)
-    shutil.copytree(src, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache"))
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc", ".pytest_cache")
+    if leave_out is not None:
+        patterns = ignore
+
+        def ignore(folder, names):
+            return set(patterns(folder, names)) | {n for n in names if leave_out(n)}
+    shutil.copytree(src, dest, ignore=ignore)
 
 
-def reset_outside(work: Path, snapshot: Path, keep: str) -> list[str]:
+def reset_outside(work: Path, snapshot: Path, keep: str, skip=None) -> list[str]:
     """Undo every change in ``work`` except to the file ``keep`` (relative path): changed and deleted files come back
-    from ``snapshot``, new files are removed. Returns the paths that were undone."""
+    from ``snapshot``, new files are removed. Returns the paths that were undone. ``skip`` (Multi-Agent only): a test on
+    a relative path; matching paths are neither restored nor removed (they were left out of ``work`` on purpose)."""
     undone = []
     have = {p.relative_to(work).as_posix() for p in work.rglob("*") if p.is_file() and "__pycache__" not in p.parts}
     want = {p.relative_to(snapshot).as_posix() for p in snapshot.rglob("*") if p.is_file()}
+    if skip is not None:
+        have, want = {p for p in have if not skip(p)}, {p for p in want if not skip(p)}
     for rel in sorted(have | want):
         if rel == keep:
             continue
@@ -373,23 +402,52 @@ def agents_json(model: str) -> str:
 
 
 def loaded_by_claude_code(path: str) -> bool:
-    """A path Claude Code could load without ``--safe-mode`` (K1): hidden files and folders, CLAUDE.md, AGENTS.md."""
-    parts = Path(path).parts
-    return any(p.startswith(".") for p in parts) or (bool(parts) and parts[-1] in common.FORBIDDEN_NAMES)
+    """A path (or a single name) Claude Code could load without ``--safe-mode`` (K1): hidden files and folders, and
+    CLAUDE.md, CLAUDE.local.md, AGENTS.md in any case (the bind mount of Docker Desktop on Windows is case-insensitive:
+    a ``claude.md`` of the host opens as ``/work/CLAUDE.md``)."""
+    parts = [p for p in PurePosixPath(str(path).replace("\\", "/")).parts if p != "/"]
+    return any(p.startswith(".") for p in parts) or (bool(parts) and parts[-1].lower() in LOADED_NAMES)
+
+
+def loaded_written(paths: list[str]) -> list[str]:
+    """Edit / Write targets of the stream Claude Code would load: ``common.forbidden_writes`` of the experiments, and
+    the same names in any case."""
+    return sorted(set(common.forbidden_writes(paths)) | {p for p in paths if loaded_by_claude_code(p)})
+
+
+def _writable_and_again(function, path, _info) -> None:
+    """``shutil.rmtree`` on Windows: a read-only file (Git objects) is made writable and removed again."""
+    os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    function(path)
 
 
 def strip_for_agents(work: Path) -> list[str]:
-    """K1 compensation before a call without ``--safe-mode``: the user's code may hold files Claude Code would load
-    (``.claude/``, ``CLAUDE.md``, ...). They are removed from the call's copy only and come back afterwards with the
-    other files (``reset_outside``); a module is never one of them (``codemap.discover``)."""
+    """K1 compensation before every try of a call without ``--safe-mode``: files Claude Code would load are removed
+    from the call's copy. The user's own files of that kind are never copied there (``copy_code`` with ``leave_out``);
+    this removes what a try that ended early (a network error) may have left. Read-only files are made writable
+    first. Returns the removed paths."""
     removed = sorted(p.relative_to(work).as_posix() for p in work.rglob("*")
                      if p.is_file() and loaded_by_claude_code(p.relative_to(work).as_posix()))
     for rel in removed:
+        os.chmod(work / rel, stat.S_IWRITE | stat.S_IREAD)
         (work / rel).unlink()
     folders = [p for p in work.rglob("*") if p.is_dir() and loaded_by_claude_code(p.relative_to(work).as_posix())]
     for folder in sorted(folders, key=lambda p: len(p.parts), reverse=True):
-        shutil.rmtree(folder, ignore_errors=True)
+        if folder.exists():
+            shutil.rmtree(folder, onexc=_writable_and_again)
     return removed
+
+
+def left_out(snapshot: Path) -> list[str]:
+    """What ``copy_code(..., leave_out=loaded_by_claude_code)`` does not copy from ``snapshot``: files, and folders
+    with a final ``/`` (not their content: a ``.git`` folder is one entry)."""
+    out = []
+    for folder, dirs, files in os.walk(snapshot):
+        rel = Path(folder).relative_to(snapshot)
+        out += [(rel / f).as_posix() for f in files if loaded_by_claude_code(f)]
+        out += [(rel / d).as_posix() + "/" for d in dirs if loaded_by_claude_code(d)]
+        dirs[:] = [d for d in dirs if not loaded_by_claude_code(d)]
+    return sorted(out)
 
 
 def read_text(path: Path) -> str:
@@ -405,9 +463,10 @@ class Orchestration:
 
     It counts the subagent calls of the orchestrator per role (``parent_tool_use_id`` empty, as ADR 005 M5 counts
     them). When a Reviewer call starts it keeps the module's text (a round), writes the diff against the attempt's
-    start into ``changes.diff`` for the Reviewer and emits the step ``review``; a second Refactoring call (the return)
-    emits ``refactor``. When a Refactoring call past ``MAX_REFACTORING_CALLS`` starts (a second return), it keeps the
-    module's text and asks for the call to be stopped. The role check of the whole stream is ``Job.judge``."""
+    start into ``changes.diff`` for the Reviewer and emits the step ``review``; every further Refactoring call emits
+    ``refactor``, and it is a return when a Reviewer answer came after the Refactoring call before it. When a
+    Refactoring call past ``MAX_REFACTORING_CALLS`` starts, it keeps the module's text and asks for the call to be
+    stopped. The role check of the whole stream is ``Job.judge``."""
 
     def __init__(self, job: "Job", name: str, module_file: Path, start: str, path: str, diff_file: Path,
                  call_folder: Path):
@@ -418,6 +477,8 @@ class Orchestration:
         self.capped_text: str | None = None     # module text when a call past the cap started
         self.roles: dict = {}                   # filled by Job.judge
         self.verdicts: dict[str, str] = {}      # tool_use id -> APPROVE / REJECT / ?
+        self.returns = 0                        # Refactoring calls (within the cap) after a Reviewer answer
+        self.answered = False                   # a Reviewer answer came since the last Refactoring call started
         diff_file.write_text(NO_CHANGES, encoding="utf-8")
 
     def __call__(self, line: str) -> bool:
@@ -425,7 +486,15 @@ class Orchestration:
             event = json.loads(line)
         except ValueError:
             return False
-        if not isinstance(event, dict) or event.get("type") != "assistant" or event.get("parent_tool_use_id"):
+        if not isinstance(event, dict) or event.get("parent_tool_use_id"):
+            return False
+        if event.get("type") == "user":         # the answer of a subagent comes back as a tool result
+            reviewer_ids = {r["id"] for r in self.reviews}
+            if any(isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in reviewer_ids
+                   for b in (event.get("message") or {}).get("content") or []):
+                self.answered = True
+            return False
+        if event.get("type") != "assistant":
             return False
         for block in (event.get("message") or {}).get("content") or []:
             if not isinstance(block, dict) or block.get("type") != "tool_use" or block.get("name") not in \
@@ -439,10 +508,13 @@ class Orchestration:
             if role == "refactoring":
                 if self.counts[role] > MAX_REFACTORING_CALLS:
                     self.capped_text = text
-                    self.job.event(f"{self.name}: the Reviewer sent the module back a second time; the call is stopped")
+                    self.job.event(f"{self.name}: refactoring call {self.counts[role]} started (at most "
+                                   f"{MAX_REFACTORING_CALLS}); the call is stopped")
                     return True
                 if self.counts[role] > 1:
+                    self.returns += 1 if self.answered else 0
                     self.job.step(self.name, "refactor")
+                self.answered = False
             else:
                 self.diff_file.write_text(unified_diff(self.start, text, self.path) or NO_CHANGES, encoding="utf-8")
                 self.reviews.append({"id": block.get("id"), "text": text})
@@ -748,6 +820,18 @@ class Job:
         started = time.monotonic()
         try:
             self.module_attempts(name, entry, info, snapshot, importers)
+        except (LimitReached, Cancelled):
+            raise
+        except Exception as error:  # noqa: BLE001 - one broken module must not end the job without a result
+            message = f"{type(error).__name__}: {error}"
+            entry["result"], entry["error"] = "error", message
+            folder = self.out / "modules" / name
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+            with self.lock:
+                self.record["reasons"].append(f"{name}: stopped by an internal error ({message}); "
+                                              f"see modules/{name}/error.txt")
+            self.event(f"{name}: internal error: {message}")
         finally:
             entry["seconds"] = {
                 "stopper": round(sum(a.get("tests_s", 0) for a in entry["attempts"]), 1),
@@ -766,7 +850,7 @@ class Job:
                 self.step(name, "retry")
             folder = self.out / "modules" / name / f"a{attempt}"
             work, session = folder / "code", folder / "session"
-            copy_code(snapshot, work)
+            copy_code(snapshot, work, loaded_by_claude_code if self.approach == "multiagent" else None)
             shutil.rmtree(session, ignore_errors=True)
             session.mkdir(parents=True)
             self.event(f"{name}: attempt {attempt}")
@@ -870,7 +954,8 @@ class Job:
         task = folder / "task"
         task.mkdir(parents=True, exist_ok=True)
         (task / "findings.md").write_text(self.findings_text(name, info), encoding="utf-8")
-        stripped = strip_for_agents(work)
+        left = left_out(snapshot)                 # never copied into ``work`` (module_attempts, K1)
+        stripped: list[str] = []                  # removed again before a later try (a model-written file)
         prompt = fill_exact(load_prompt("multiagent-orchestrator.md"), module_name=info["name"], module_paths=path,
                             findings_path=f"{TASK_MOUNT}/findings.md", diff_path=f"{TASK_MOUNT}/changes.diff",
                             max_refactoring_calls=MAX_REFACTORING_CALLS)
@@ -880,27 +965,29 @@ class Job:
         tries: list[Orchestration] = []
 
         def watch(call_folder: Path) -> Orchestration:
+            """Before every try: nothing Claude Code would load is in ``work`` (K1), then a new watcher."""
+            stripped.extend(p for p in strip_for_agents(work) if p not in stripped)
             tries.append(Orchestration(self, name, work / path, start, path, task / "changes.diff", call_folder))
             return tries[-1]
 
         call = self.call(name, work, folder, prompt, None,
                          {"args": self.multiagent_args(prompt), "volumes": ((str(task), TASK_MOUNT, True),),
-                          "watch": watch, "judge": self.judge})
+                          "env": MA_ENV, "watch": watch, "judge": self.judge})
         w = tries[-1]
         reviews = [{"source": f"review {i}", "text": r["text"], "verdict": w.verdicts.get(r["id"])}
                    for i, r in enumerate(w.reviews, 1)]
         out = {"calls": [call["number"]], "subagent_calls": w.roles.get("subagent_calls") or dict(w.counts),
-               "returns": min(max(w.counts.get("refactoring", 0) - 1, 0), MAX_RETURNS),
-               "verdicts": [r["verdict"] for r in reviews], "stopped_at_cap": w.capped_text is not None,
-               "blocked": w.roles.get("blocked") or [], "stripped": stripped}
+               "returns": w.returns, "verdicts": [r["verdict"] for r in reviews],
+               "stopped_at_cap": w.capped_text is not None, "blocked": w.roles.get("blocked") or [],
+               "left_out": left, "stripped": stripped}
         if w.capped_text is not None:
             with self.lock:
-                self.record["reasons"].append(f"{name}, attempt {attempt}: the call was stopped when the Reviewer sent "
-                                              f"the module back a second time; its cost is not in the totals")
+                self.record["reasons"].append(f"{name}, attempt {attempt}: the call was stopped when Refactoring call "
+                                              f"{MAX_REFACTORING_CALLS + 1} started; its cost is not in the totals")
         if call["status"] != "ok":
             return {**out, "status": "failed", "reasons": call["invalid"] or [call["status"]],
                     "reason": call_reason(call)}
-        out["outside_undone"] = [p for p in reset_outside(work, snapshot, path) if p not in stripped]
+        out["outside_undone"] = reset_outside(work, snapshot, path, skip=loaded_by_claude_code)
         final = w.capped_text if w.capped_text is not None else read_text(work / path)
         rounds, previous = [], start
         for state in [*reviews, {"source": "end", "text": final, "verdict": None}]:
@@ -956,15 +1043,20 @@ class Job:
         """Status and reasons of a Multi-Agent call: ``classify`` with the session's tool list, the role check of the
         experiments (``run_multiagent.analyze_roles``: an edit by the orchestrator, a role using a tool outside its
         list, a subagent starting a subagent, a needed tool call denied, a role call that failed; a denied built-in
-        subagent type is only counted) and the K1 stream check (a model-written CLAUDE.md, AGENTS.md or hidden file).
-        A role call that the usage limit cut makes the call a usage limit. A call that ``watch`` stopped at the cap
-        has no result event; that is not an error."""
+        subagent type is only counted) and the K1 stream check (a model-written CLAUDE.md, AGENTS.md or hidden file, in
+        any case). The K1 check holds for every status: such a write fails the attempt also when the try ended with a
+        network error (no new try in that folder). A usage limit always stops the job; a role call that the usage limit
+        cut is one. A call that ``watch`` stopped at the cap has no result event; that is not an error."""
         if watch.capped_text is not None:      # no result event by design: only the init event is checked
             status, invalid = classify({**parsed, "result": {"subtype": "success"}}, stderr, self.model, MA_INIT_TOOLS)
         else:
             status, invalid = classify(parsed, stderr, self.model, MA_INIT_TOOLS)
-        if status not in ("ok", "error"):
+        if status == "limit":
             return status, invalid
+        written = loaded_written(parsed["files_written"])
+        loaded = [f"the model wrote files Claude Code would load: {', '.join(written[:5])}"] if written else []
+        if status not in ("ok", "error"):
+            return ("error", [*invalid, *loaded]) if loaded else (status, invalid)
         results = ma.full_tool_results((watch.call_folder / "stream.jsonl").read_text(encoding="utf-8",
                                                                                       errors="replace"))
         denials = (parsed["result"] or {}).get("permission_denials") or []
@@ -974,17 +1066,15 @@ class Job:
                           if r["id"] in results}
         if roles["interrupted_by_limit"]:
             return "limit", []
-        written = common.forbidden_writes(parsed["files_written"])
-        invalid = [*invalid, *roles["invalid"],
-                   *([f"the model wrote files Claude Code would load: {', '.join(written[:5])}"] if written else [])]
+        invalid = [*invalid, *roles["invalid"], *loaded]
         return ("error" if invalid else status), list(dict.fromkeys(invalid))
 
     # -- one Claude call
     def call(self, name: str, work: Path, folder: Path, prompt: str, session_id: str | None,
              setup: dict | None = None) -> dict:
         """One Claude Code call, repeated after a network error. ``setup`` (Multi-Agent only): ``args`` of the call,
-        more ``volumes``, ``watch`` (makes the ``Orchestration`` of one try from its call folder) and ``judge`` (the
-        role check after the call: ``(status, invalid)``); every try gets an empty session folder."""
+        more ``volumes`` and ``env``, ``watch`` (prepares one try and makes its ``Orchestration`` from its call folder)
+        and ``judge`` (the role check after the call: ``(status, invalid)``); every try gets an empty session folder."""
         tries = 0
         while True:
             self.check_cancel()
@@ -1009,7 +1099,8 @@ class Job:
                 shutil.rmtree(session, ignore_errors=True)
                 session.mkdir(parents=True)
                 watch = setup["watch"](call_folder)
-                ran = self.toolkit.claude(self, work, session, args, call_folder, watch=watch, volumes=setup["volumes"])
+                ran = self.toolkit.claude(self, work, session, args, call_folder, watch=watch, volumes=setup["volumes"],
+                                          env=setup["env"])
             self.check_cancel()
             parsed = common.parse_stream((call_folder / "stream.jsonl").read_text(encoding="utf-8", errors="replace"))
             stderr = (call_folder / "stderr.txt").read_text(encoding="utf-8", errors="replace") \

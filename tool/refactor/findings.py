@@ -42,11 +42,65 @@ SOURCES = {
 
 
 def load(path: Path) -> dict:
-    """The ``Submission`` file; ``ValueError`` when it is not a JSON object."""
+    """The ``Submission`` file; ``ValueError`` when it is not a JSON object or a field that is used here has the wrong
+    type (``validate``)."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("the findings file is not a JSON object (docs/tool-api.md, 3.1 Submission)")
+    validate(data)
     return data
+
+
+TEXT, WHOLE, NUMBER = (str,), (int,), (int, float)
+KIND_NAMES = {TEXT: "a text", WHOLE: "a whole number", NUMBER: "a number"}
+
+
+def _value(value, kinds: tuple, where: str) -> None:
+    if value is not None and (isinstance(value, bool) or not isinstance(value, kinds)):
+        raise ValueError(f"{where} must be {KIND_NAMES[kinds]} or null, not {type(value).__name__}")
+
+
+def _items(value, where: str) -> list:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError(f"{where} must be a list or null, not {type(value).__name__}")
+    return value
+
+
+def _object(value, where: str) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError(f"{where} must be an object, not {type(value).__name__}")
+    return value
+
+
+def validate(data: dict) -> None:
+    """The fields of the ``Submission`` (docs/tool-api.md 3.1) that the list of places uses, with their types; a
+    missing or null field is allowed. ``ValueError`` names the first wrong one."""
+    for i, module in enumerate(_items(data.get("modules"), "modules")):
+        where = f"modules[{i}]"
+        module = _object(module, where)
+        for key in ("name", "path"):
+            _value(module.get(key), TEXT, f"{where}.{key}")
+        if module.get("metrics") is not None:
+            for key, value in _object(module["metrics"], f"{where}.metrics").items():
+                _value(value, NUMBER, f"{where}.metrics.{key}")
+        for j, smell in enumerate(_items(module.get("smells"), f"{where}.smells")):
+            smell = _object(smell, f"{where}.smells[{j}]")
+            for key in ("id", "s_id", "name", "unit", "rule"):
+                _value(smell.get(key), TEXT, f"{where}.smells[{j}].{key}")
+            _value(smell.get("line"), WHOLE, f"{where}.smells[{j}].line")
+    for i, hotspot in enumerate(_items(data.get("hotspots"), "hotspots")):
+        where = f"hotspots[{i}]"
+        hotspot = _object(hotspot, where)
+        for key in ("module", "path", "unit"):
+            _value(hotspot.get(key), TEXT, f"{where}.{key}")
+        for key in ("line", "end_line"):
+            _value(hotspot.get(key), WHOLE, f"{where}.{key}")
+        for key in ("cc", "cognitive", "problem_score"):
+            _value(hotspot.get(key), NUMBER, f"{where}.{key}")
+        for j, sid in enumerate(_items(hotspot.get("smells"), f"{where}.smells")):
+            _value(sid, TEXT, f"{where}.smells[{j}]")
 
 
 def _path(value) -> str:
@@ -96,8 +150,8 @@ def _rows(path: Path) -> list[dict]:
 def from_measurement(analysis: Path, file_metrics: dict | None, module: dict) -> dict:
     """The findings of ``module`` from the tool's own measurement of the original code (``analysis``: the analyzer's
     output folder; ``file_metrics``: the module's entry of ``runresult.file_metrics``)."""
-    smell_rows = [r for r in _rows(analysis / "smells.csv")
-                  if _path(r.get("path")) == module["path"] and r.get("counted") == "1" and r.get("s_id") not in LMS_ONLY]
+    smell_rows = [r for r in _rows(analysis / "smells.csv") if _path(r.get("path")) == module["path"]
+                  and r.get("counted") == "1" and r.get("s_id") not in LMS_ONLY]
     smells = [{"id": r["s_id"], "name": SMELL_NAMES.get(r["s_id"], ""), "unit": r.get("unit"),
                "line": int(_number(r.get("line")) or 0) or None, "rule": r.get("rule")} for r in smell_rows]
     smells.sort(key=lambda s: (s["line"] or 0, s["id"]))
@@ -153,6 +207,8 @@ def render(found: dict) -> str:
                      f"smells {', '.join(h['smells'])}" if h.get("smells") else "",
                      f"problem score {h['problem_score']}" if h.get("problem_score") is not None else ""]
             lines.append(f"- {h.get('unit') or '?'}{where}: " + ", ".join(f for f in facts if f))
+        if len(hotspots) > MAX_HOTSPOTS:
+            lines.append(f"- and {len(hotspots) - MAX_HOTSPOTS} more")
     smells = found.get("smells") or []
     if smells:
         lines += ["", "Code smells:"]

@@ -162,6 +162,8 @@ def module_reason(entry: dict) -> tuple[str, str | None]:
         return "unchanged", "no_change"
     if result in ("waiting", "running"):
         return "failed", entry.get("stop_reason") or "limit"
+    if result == "error":                 # an unexpected error in the engine stopped this module only
+        return "failed", "internal_error"
     reasons = [a.get("reason") for a in entry.get("attempts") or [] if a.get("reason")]
     last = reasons[-1] if reasons else "tests_failed"
     if all(r in ("timeout", "call_error") for r in reasons):
