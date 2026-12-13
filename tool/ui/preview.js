@@ -11,17 +11,27 @@
                         Iterative sends one per code round
      candidate_metrics  {approach, module, attempt, round, before, after, warnings?}, about 10 s later
    A `retry` step of the same module means the stopper rejected the candidate. Only previewEventOf() knows the
-   shape. Without these events nothing changes on the screen. */
+   shape. Without these events nothing changes on the screen.
+
+   A candidate is never shown as accepted and never in green, not even after module_done: Iterative keeps the last
+   round that passed (not always the last candidate) and Multi-Agent may keep an earlier round, so the accepted code
+   is only the one of the result screen. When the stopper has decided, the preview gives way to a neutral line. */
 
 const PREVIEW_TEXT = {
   pending: "Ön sonuç — testler henüz bitmedi, doğrulanmadı",
-  signature: "Arayüz değişti, yeniden denenecek",
+  signature: "Ön sonuç — arayüz değişti, bu hal kabul edilmeyecek",
   rejected: "Bu deneme testlerden geçmedi, geri alındı",
-  unchanged: "Testlerden geçmedi: kod değiştirilmeden bırakıldı",
-  accepted: "Stopper'dan geçti: kabul edildi",
+  rejectedSignature: "Arayüz değiştiği için bu deneme geri alındı",
+  decided: "Stopper bu tur için karar verdi; hangi turun tutulduğu sonuçta görünür",
+  accepted: "Sonuç geldi: kabul edildi; kabul edilen kod sonuç ekranında",
+  unchanged: "Sonuç geldi: kod değiştirilmeden bırakıldı",
+  failed: "Sonuç geldi: modül refactor edilemedi",
   stopped: "İş bitmeden durdu: ön sonuç doğrulanmadı",
 };
-const PREVIEW_KIND = {pending: "warn", signature: "bad", rejected: "bad", unchanged: "bad", accepted: "good", stopped: "bad"};
+// never "good": a preview is not a result (neutral = the plain banner)
+const PREVIEW_KIND = {pending: "warn", signature: "bad", rejected: "bad", rejectedSignature: "bad", decided: "",
+                      accepted: "", unchanged: "", failed: "", stopped: "bad"};
+const PREVIEW_FINAL = ["accepted", "unchanged", "failed"]; // the result has come: only the label stays
 
 /** {kind: "candidate" | "metrics", ...} for a preview event, else null. The one place that knows the shape. */
 function previewEventOf(name, data) {
@@ -53,7 +63,8 @@ function takePreview(name, data) {
   if (event && event.kind === "candidate") {
     const key = keyOf(event.approach);
     const verdict = event.signature && event.signature.ok === false ? "signature" : "pending";
-    previews[key] = {...event, verdict, metrics: null, node: null}; // the next candidate replaces the last one
+    // the next candidate replaces the last one; stopperSeen: a stopper step of this candidate came
+    previews[key] = {...event, verdict, metrics: null, node: null, stopperSeen: false};
     const who = isCompareJob(state.job) ? `${APPROACH_TEXT[key] || key}: ` : "";
     log(data.at, `${who}Ön sonuç geldi (${placeOf(event)}); testler henüz bitmedi`, verdict === "signature" ? "bad" : null);
     renderPreviews();
@@ -69,16 +80,23 @@ function takePreview(name, data) {
   }
   if (name === "job_done") {
     for (const each of Object.values(previews)) {
-      if (["pending", "signature"].includes(each.verdict)) setVerdict(each, "stopped");
+      if (["pending", "signature", "decided"].includes(each.verdict)) setVerdict(each, "stopped");
     }
     return false;
   }
   const preview = previews[keyOf(data.approach)];
   if (!preview || (preview.module && data.module && data.module !== preview.module)) return false;
-  if (name === "step" && (data.step === "retry" || (isNumber(data.attempt) && isNumber(preview.attempt) && data.attempt > preview.attempt))) {
-    setVerdict(preview, "rejected");
-  } else if (name === "module_done") {
-    setVerdict(preview, data.outcome === "accepted" ? "accepted" : "unchanged");
+  if (name === "module_done") {
+    setVerdict(preview, PREVIEW_FINAL.includes(data.outcome) ? data.outcome : "unchanged");
+  } else if (name === "step" && !PREVIEW_FINAL.includes(preview.verdict)) {
+    const later = isNumber(data.attempt) && isNumber(preview.attempt) && data.attempt > preview.attempt;
+    if (data.step === "retry" || later) {
+      setVerdict(preview, preview.signature && preview.signature.ok === false ? "rejectedSignature" : "rejected");
+    } else if (data.step === "stopper") {
+      preview.stopperSeen = true;
+    } else if (data.step === "refactor" && preview.stopperSeen) {
+      setVerdict(preview, "decided"); // Iterative: the next round started; whether this round was kept is not known
+    }
   }
   return false;
 }
@@ -125,7 +143,9 @@ function previewNode(preview, open) {
 
 function paintPreview(preview) {
   const node = preview.node;
-  node.className = `preview banner ${PREVIEW_KIND[preview.verdict] || "warn"}`;
+  node.className = `preview banner ${PREVIEW_KIND[preview.verdict] ?? "warn"}`;
+  const final = PREVIEW_FINAL.includes(preview.verdict);
+  for (const part of node.querySelectorAll(".preview-signature, .preview-metrics, .preview-diff")) part.hidden = final;
   const where = [preview.module, placeOf(preview)].filter(Boolean).join(" · ");
   node.querySelector(".preview-label").replaceChildren(el("strong", {text: PREVIEW_TEXT[preview.verdict] || preview.verdict}),
     el("span", {class: "preview-where", text: ` · ${where}`}));
