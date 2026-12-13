@@ -1,0 +1,175 @@
+"""Runs the refactoring engine (``tool/refactor/refactor.py``, Fatima) for one job of the service.
+
+The engine is a child process per approach, with ``--out <job folder>/runs/<approach>``. While it runs, its
+``events.jsonl`` is forwarded line by line to the job's own event file (the SSE stream) and a cancel of the job is
+passed on as the file ``<out>/cancel``. At the end its ``run_result.json`` (docs/tool-api.md, 3.4) becomes one entry
+of ``job["runs"]`` as it is, and the generation summaries of the tests become ``job["tests"]`` (3.3).
+
+The tests are generated once, by the first approach; the next approaches of a ``compare`` job get them with
+``--tests`` (3.3: "Testler bir kez üretilir").
+
+Chosen in ``app.py`` with ``TOOL_ENGINE=real``; the fake runner stays the default for the screens and the tests.
+On the computer (not in a container: the engine runs ``docker run`` itself), from the repository root, in cmd::
+
+    set TOOL_ENGINE=real
+    python -m uvicorn tool.server.app:app --port 8000
+
+Needs Docker, the images ``refactoring-env`` and ``refactoring-pynguin``, the token file (``TOOL_ENV_FILE``, default
+``.env``) and, on Windows, Git for Windows (its ``usr\bin`` is put on the engine's PATH here).
+
+Not yet: a job stopped by a usage limit stays ``waiting_quota`` and is resumed only at the next start of the service.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+ENGINE = REPO / "tool" / "refactor" / "refactor.py"
+ENV_FILE = os.environ.get("TOOL_ENV_FILE", ".env")
+POLL_S = 0.5
+COVERAGE_WARNING_BELOW = 60.0         # docs/tool-api.md, 3.3: proposal 60 %, open point of Şevval
+AVAILABLE = ("single", "iterative")    # Multi-Agent's light mode (Nisa) is not in the engine yet
+GIT_SH = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "usr" / "bin"
+
+sys.path.insert(0, str(ENGINE.parent))
+
+
+def versions() -> dict:
+    """``engine_version`` and ``prompt_version`` of the engine on disk (hashes of its code and prompts)."""
+    import runresult  # noqa: PLC0415 (the engine's folder is on sys.path only for this)
+
+    return runresult.versions(ENGINE.parent)
+
+
+def environment() -> dict:
+    """The engine's environment: on Windows Git's ``sh`` and ``xargs`` for the test generation."""
+    env = dict(os.environ)
+    if os.name == "nt" and GIT_SH.is_dir() and str(GIT_SH).lower() not in env.get("PATH", "").lower():
+        env["PATH"] = str(GIT_SH) + os.pathsep + env.get("PATH", "")
+    return env
+
+
+def command(source: Path, approach: str, model: str, modules: list[str], out: Path, tests: Path | None) -> list[str]:
+    cmd = [sys.executable, str(ENGINE), str(source), "--approach", approach, "--model", model, "--out", str(out),
+           "--env-file", ENV_FILE]
+    if modules:
+        cmd += ["--modules", ",".join(modules)]
+    if tests is not None:
+        cmd += ["--tests", str(tests)]
+    return cmd
+
+
+def tests_of(folder: Path, modules: list[str]) -> dict:
+    """``job["tests"]`` (3.3) from the generation's ``<module>/summary.json`` (tool/testgen/generate.sh)."""
+    tests = {}
+    for module in modules:
+        try:
+            summary = json.loads((folder / module / "summary.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            tests[module] = {"status": "failed", "plan": None, "kept": {"pynguin": 0, "claude": 0}, "dropped": 0,
+                             "line_coverage": None, "coverage_warning": True, "seconds": None}
+            continue
+        pynguin, claude = summary.get("pynguin") or {}, summary.get("claude") or {}
+        dropped = claude.get("tests_dropped")
+        coverage = summary.get("line_coverage")
+        tests[module] = {
+            "status": "done", "plan": summary.get("plan"),
+            "kept": {"pynguin": pynguin.get("tests_kept") or 0, "claude": claude.get("tests_kept") or 0},
+            "dropped": len(dropped) if isinstance(dropped, list) else (dropped or 0),
+            "line_coverage": coverage,
+            "coverage_warning": coverage is None or coverage < COVERAGE_WARNING_BELOW,
+            "seconds": summary.get("total_seconds"),
+        }
+    return tests
+
+
+def not_available(approach: str) -> dict:
+    return {"schema_version": 1, "approach": approach, "status": "failed", "modules": [],
+            "cost": {"usd": 0.0, "input_tokens": 0, "output_tokens": 0}, "seconds": 0.0,
+            "errors": [{"code": "not_available", "message": f"{approach} is not in the engine yet"}], "notes": []}
+
+
+def run(job_id: str) -> None:
+    from tool.server import app as svc  # noqa: PLC0415 (the service imports this module)
+
+    job = svc.load_job(job_id)
+    submission = svc.load_submission(job["submission_id"])
+    source = svc.DATA / "submissions" / job["submission_id"] / submission["filename"]
+    folder = svc.job_folder(job_id)
+    runs, tests_folder = [], None
+    for approach in job["approaches"]:
+        if approach not in AVAILABLE:
+            runs.append(not_available(approach))
+            svc.update_job(job_id, runs=runs)
+            svc.emit(job_id, "run_done", approach=approach, status="failed")
+            continue
+        out = folder / "runs" / approach
+        out.mkdir(parents=True, exist_ok=True)
+        if tests_folder is None:
+            for module in job["modules"]:
+                svc.emit(job_id, "tests", module=module, status="running")
+        result, code = run_engine(svc, job_id, command(source, approach, job["model"], job["modules"], out,
+                                                       tests_folder), out)
+        if tests_folder is None:
+            tests_folder = out / "tests"
+            tests = tests_of(tests_folder, job["modules"])
+            svc.update_job(job_id, tests=tests)
+            for module, entry in tests.items():
+                svc.emit(job_id, "tests", module=module, status=entry["status"], line_coverage=entry["line_coverage"])
+        if result is None:
+            raise RuntimeError(f"the engine wrote no run_result.json (exit code {code}); see {out}")
+        runs.append(result)
+        svc.update_job(job_id, runs=runs)
+        if result["status"] == "cancelled" or svc.load_job(job_id)["status"] == "cancelled":
+            return
+        if result["status"] == "waiting_quota":
+            svc.update_job(job_id, status="waiting_quota", resets_at=result.get("resets_at"))
+            svc.emit(job_id, "status", status="waiting_quota", resets_at=result.get("resets_at"))
+            return
+        if result["status"] == "failed":
+            error = (result.get("errors") or [{"code": "engine_failed", "message": f"exit code {code}"}])[0]
+            svc.update_job(job_id, status="failed", finished_at=svc.now(), error=error)
+            svc.emit(job_id, "error", **error)
+            svc.emit(job_id, "job_done", status="failed")
+            return
+
+
+def run_engine(svc, job_id: str, cmd: list[str], out: Path) -> tuple[dict | None, int]:
+    """Start the engine, forward its events, pass a cancel on; returns its ``run_result.json`` and exit code."""
+    events = out / "events.jsonl"
+    with (out / "engine.out").open("w", encoding="utf-8") as log:
+        process = subprocess.Popen(cmd, cwd=REPO, env=environment(), stdout=log, stderr=subprocess.STDOUT)
+        forwarded, cancel_sent = 0, False
+        while True:
+            finished = process.poll() is not None
+            forwarded = forward(svc, job_id, events, forwarded)
+            if finished:
+                break
+            if not cancel_sent and (svc.STOP.is_set() or svc.load_job(job_id)["status"] == "cancelled"):
+                (out / "cancel").write_text("", encoding="utf-8")
+                cancel_sent = True
+            time.sleep(POLL_S)
+    try:
+        return json.loads((out / "run_result.json").read_text(encoding="utf-8")), process.returncode
+    except (OSError, ValueError):
+        return None, process.returncode
+
+
+def forward(svc, job_id: str, events: Path, done: int) -> int:
+    """Pass the engine's new complete lines on to the job's events (the service numbers them itself)."""
+    if not events.is_file():
+        return done
+    lines = events.read_text(encoding="utf-8").split("\n")[:-1]     # the last piece may be half written
+    for line in lines[done:]:
+        event = json.loads(line)
+        name = event.pop("event")
+        event.pop("id", None)
+        event.pop("at", None)
+        svc.emit(job_id, name, **event)
+    return len(lines)

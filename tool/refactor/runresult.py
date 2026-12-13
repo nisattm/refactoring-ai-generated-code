@@ -193,12 +193,14 @@ def build(record: dict, diffs: dict[str, str], approach: str, versions_: dict) -
         before = before_files.get(entry["path"], {})
         after = after_files.get(entry["path"], {})
         worse = worse_metrics(before.get("primary"), after.get("primary")) if outcome == "accepted" else []
+        warnings = (["metrics_worse"] if worse else []) + \
+            (["no_tests"] if outcome == "accepted" and not tests.get("files") else [])
         mine = [c for c in calls if c.get("module") == name]
         ran, failed = tests.get("ran") or 0, len(tests.get("failures") or [])
         seconds = entry.get("seconds") or {}
         run["modules"].append({
             "module": name, "path": entry["path"], "outcome": outcome, "attempts": len(entry.get("attempts") or []),
-            "reason": reason, "warnings": ["metrics_worse"] if worse else [], "worse_metrics": worse,
+            "reason": reason, "warnings": warnings, "worse_metrics": worse,
             "diff": diffs.get(name, "") if outcome == "accepted" else "",
             "before": before.get("primary"), "after": after.get("primary"),
             "smells_before": before.get("smell_counts"), "smells_after": after.get("smell_counts"),
