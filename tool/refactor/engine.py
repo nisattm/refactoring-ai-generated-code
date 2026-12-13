@@ -308,6 +308,7 @@ class Job:
         self.event_count = 0
         self.attempt_of: dict[str, int] = {}
         self.cancelled = threading.Event()
+        self.generation = None
 
     # -- recording
     def event(self, text: str) -> None:
@@ -420,6 +421,7 @@ class Job:
             self.event(f"test generation started for {', '.join(m['name'] for m in selected)}")
             generation = self.toolkit.generate_tests(self, self.out / "original", [m["name"] for m in selected],
                                                      self.tests_root)
+            self.generation = generation
         t0 = time.monotonic()
         self.record["metrics"]["before"] = self.toolkit.measure(self, self.out / "original", self.out / "measure-before")
         measure_s = time.monotonic() - t0
@@ -519,6 +521,14 @@ class Job:
                 self.step(names[0], "waiting_tests")
                 told = True
             self.check_cancel()
+            if self.generation is not None and self.generation.poll() is not None:
+                note = (f"the test generation ended without tests for {', '.join(pending)} "
+                        f"(see {', '.join(n + '.log' for n in pending)} in {self.tests_root})")
+                with self.lock:
+                    if note not in self.record["reasons"]:
+                        self.record["reasons"].append(note)
+                self.event(note + "; going on without")
+                return time.monotonic() - started
             if time.monotonic() - started > TESTS_WAIT_S:
                 self.event(f"no generated tests after {TESTS_WAIT_S} s for {', '.join(pending)}; going on without")
                 return time.monotonic() - started
