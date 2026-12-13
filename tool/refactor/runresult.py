@@ -24,7 +24,8 @@ PRIMARY = ("mean_cc", "mean_cognitive", "mi_weighted", "duplication_pct", "smell
 THRESHOLDS = {"mean_cc": 0.01, "mean_cognitive": 0.01, "mi_weighted": 0.1, "duplication_pct": 0.05, "smell_count": 1}
 HIGHER_IS_BETTER = {"mi_weighted"}
 OUTCOMES = {"passed": "accepted", "no_change": "unchanged", "skipped": "unchanged"}
-STATUSES = {"done": "done", "limit": "waiting_quota", "error": "failed", "cancelled": "cancelled"}
+STATUSES = {"done": "done", "limit": "waiting_quota", "error": "failed", "cancelled": "cancelled",
+            "crashed": "failed"}
 
 
 # --- per-module metrics from the analyzer's files --------------------------------------------------------------------
@@ -56,6 +57,11 @@ def _jscpd_lines(analysis: Path) -> dict[str, int]:
     except (OSError, ValueError):
         return {}
     lines = {}
+    files = (data.get("summary") or {}).get("files") if isinstance(data, dict) else None
+    for f in files if isinstance(files, list) else []:      # jscpd 4: summary.files[] with path and lines
+        if isinstance(f, dict) and isinstance(f.get("path"), str) and isinstance(f.get("lines"), int):
+            rel = f["path"].replace("\\", "/")
+            lines[rel.split("/lms/")[-1] if "/lms/" in rel else rel.removeprefix("lms/")] = f["lines"]
     formats = (data.get("statistics") or {}).get("formats") if isinstance(data, dict) else None
     for fmt in (formats.values() if isinstance(formats, dict) else []):
         sources = fmt.get("sources") if isinstance(fmt, dict) else None
@@ -182,7 +188,7 @@ def module_reason(entry: dict) -> tuple[str, str | None]:
     return "unchanged", stopper[-1] if stopper else last
 
 
-def build(record: dict, diffs: dict[str, str], approach: str, versions_: dict) -> dict:
+def build(record: dict, diffs: dict[str, str], approach: str, versions_: dict, codes: dict | None = None) -> dict:
     """``run_result.json`` from the engine's record (before the diffs are taken out of it)."""
     status = STATUSES.get(record.get("status"), "failed")
     run = {"schema_version": SCHEMA_VERSION, "job_id": record.get("job_id"), "approach": approach, "status": status,
@@ -214,11 +220,12 @@ def build(record: dict, diffs: dict[str, str], approach: str, versions_: dict) -
             "module": name, "path": entry["path"], "outcome": outcome, "attempts": len(entry.get("attempts") or []),
             "reason": reason, "warnings": warnings, "worse_metrics": worse,
             "diff": diffs.get(name, "") if outcome == "accepted" else "",
+            "refactored_code": (codes or {}).get(name),
             "before": before.get("primary"), "after": after.get("primary"),
             "smells_before": before.get("smell_counts"), "smells_after": after.get("smell_counts"),
             "tests_run": {"passed": ran - failed, "failed": failed, "error": tests.get("error"),
                           "files": tests.get("files", 0)},
-            "signature_check": {"ok": not changed, "changed": changed},
+            "signature_check": {"ok": not changed, "changed": changed} if check is not None else None,
             "cost": cost_of(mine),
             "seconds": {"refactor": round(sum(c.get("wall_s") or 0 for c in mine), 1),
                         "stopper": seconds.get("stopper", 0.0), "waiting_tests": seconds.get("waiting_tests", 0.0),
@@ -229,8 +236,8 @@ def build(record: dict, diffs: dict[str, str], approach: str, versions_: dict) -
     if status == "done":
         run["notes"] = list(record.get("reasons") or [])
     else:
-        run["errors"] = [{"code": "limit" if status == "waiting_quota" else status, "message": r}
-                         for r in record.get("reasons") or []]
+        code = {"waiting_quota": "limit", "failed": "internal"}.get(status, status)
+        run["errors"] = [{"code": code, "message": r} for r in record.get("reasons") or []]
     return run
 
 
