@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Refactor aracı</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <!-- Screens of the refactoring tool, Stage 1 (Week 8). Contract: docs/tool-api.md. One screen is shown at a time. -->
+  <header class="topbar">
+    <div class="brand">
+      <h1>Refactor aracı</h1>
+      <p>Python kodunu değerlendir, refactor et, farkı incele</p>
+    </div>
+    <ol class="stepper" aria-label="Adımlar">
+      <li data-screen="input">Kod</li>
+      <li data-screen="evaluation">Değerlendirme</li>
+      <li data-screen="progress">İlerleme</li>
+      <li data-screen="result">Sonuç</li>
+    </ol>
+    <button type="button" class="ghost" disabled title="Geçmiş listesi Aşama 2'de gelecek">
+      Geçmiş <span class="soon">yakında</span>
+    </button>
+  </header>
+
+  <div id="notice" class="notice" role="alert" hidden>
+    <span id="notice-text"></span>
+    <button type="button" id="notice-action" class="ghost small" hidden></button>
+    <button type="button" id="notice-close" class="notice-close" aria-label="Kapat">×</button>
+  </div>
+
+  <main>
+    <!-- 1. Input -->
+    <section id="screen-input" class="screen" aria-labelledby="input-title">
+      <div class="screen-head">
+        <div>
+          <h2 id="input-title">Kodu yapıştırın ya da bir dosya açın</h2>
+          <p class="meta">Tek dosya, yalnızca standart kütüphane, en fazla 1.000 satır.</p>
+        </div>
+      </div>
+      <div class="input-grid">
+        <div class="panel editor-panel">
+          <div class="editor-toolbar">
+            <label class="filename">Dosya adı
+              <input id="filename" type="text" value="main.py" spellcheck="false" autocomplete="off">
+            </label>
+            <div class="toolbar-buttons">
+              <button type="button" id="open-file">.py dosyası aç</button>
+              <input type="file" id="file-input" accept=".py,text/x-python" hidden>
+              <button type="button" disabled title="Zip ile proje yükleme Aşama 3'te gelecek">
+                Zip yükle <span class="soon">Aşama 3</span>
+              </button>
+            </div>
+          </div>
+          <textarea id="code" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"
+                    aria-label="Python kodu" aria-describedby="line-count line-note"
+                    placeholder="Python kodunu buraya yapıştırın…"></textarea>
+          <div class="editor-foot">
+            <span id="line-count" class="line-count" aria-live="polite">0 / 1.000 satır</span>
+            <span id="line-note" class="line-note" hidden>1.000 satırı aşan kod refactor edilemez.</span>
+          </div>
+        </div>
+
+        <aside class="panel options">
+          <fieldset>
+            <legend>Yaklaşım</legend>
+            <label class="choice">
+              <input type="radio" name="approach" value="single" checked>
+              <span><b>Single</b><small>Her denemede tek çağrı</small></span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="approach" value="iterative">
+              <span><b>Iterative</b><small>Turlarla; geçmeyen tur geri alınır</small></span>
+            </label>
+            <label class="choice is-disabled">
+              <input type="radio" name="approach" value="multiagent" disabled>
+              <span><b>Multi-Agent</b><small>yakında</small></span>
+            </label>
+          </fieldset>
+          <fieldset>
+            <legend>Model</legend>
+            <label class="choice">
+              <input type="radio" name="model" value="sonnet" checked>
+              <span><b>Standart</b><small>Sonnet, varsayılan</small></span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="model" value="haiku">
+              <span><b>Hızlı</b><small>Haiku</small></span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="model" value="opus">
+              <span><b>Opus</b><small>Opus</small></span>
+            </label>
+          </fieldset>
+          <fieldset>
+            <legend>Diğer</legend>
+            <label class="toggle is-disabled">
+              <input type="checkbox" disabled>
+              <span>Karşılaştır: üç kart yan yana <span class="soon">yakında</span></span>
+            </label>
+            <label class="toggle is-disabled">
+              <input type="checkbox" disabled>
+              <span>Bitince tarayıcı bildirimi <span class="soon">yakında</span></span>
+            </label>
+          </fieldset>
+          <button type="button" id="evaluate" class="primary wide">Değerlendir</button>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 2. Evaluation -->
+    <section id="screen-evaluation" class="screen" aria-labelledby="evaluation-title" hidden>
+      <div class="screen-head">
+        <div>
+          <h2 id="evaluation-title">Değerlendirme</h2>
+          <p id="eval-meta" class="meta"></p>
+        </div>
+        <div class="actions">
+          <button type="button" id="eval-back" class="ghost">← Kodu düzenle</button>
+          <span id="eval-choice" class="choice-summary"></span>
+          <button type="button" id="refactor" class="primary">Refactor et</button>
+        </div>
+      </div>
+      <div id="eval-problems" class="problems" hidden></div>
+      <div id="eval-metrics" class="metric-row"></div>
+      <p id="eval-empty" class="empty" hidden>
+        Analizör sonucu yok: metrikler, sorunlu fonksiyonlar ve kod kokuları analizör servise bağlanınca burada görünecek.
+      </p>
+      <div class="eval-grid">
+        <div class="panel code-panel">
+          <div class="panel-head">
+            <h3>Kod</h3>
+            <span id="eval-code-note" class="muted"></span>
+          </div>
+          <div id="eval-code" class="code-view" tabindex="0" aria-label="Kod, satır numaralarıyla"></div>
+        </div>
+        <div class="side">
+          <div class="panel">
+            <h3>En sorunlu 5 fonksiyon</h3>
+            <ol id="hotspots" class="hotspots"></ol>
+            <div id="hotspot-reason" class="reason" aria-live="polite" hidden></div>
+          </div>
+          <div class="panel">
+            <h3>Kod kokuları</h3>
+            <div id="smells"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Progress -->
+    <section id="screen-progress" class="screen" aria-labelledby="progress-title" hidden>
+      <div class="screen-head">
+        <div>
+          <h2 id="progress-title">Refactor sürüyor</h2>
+          <p id="progress-meta" class="meta"></p>
+        </div>
+        <div class="actions">
+          <span id="elapsed" class="elapsed">Geçen süre —</span>
+          <button type="button" id="cancel" class="danger">İptal</button>
+        </div>
+      </div>
+      <p id="progress-status" class="status-line" aria-live="polite"></p>
+      <div id="quota" class="banner warn" hidden></div>
+      <div id="connection" class="banner" hidden>
+        <span id="connection-text"></span>
+        <button type="button" id="reconnect" class="ghost small" hidden>Durumu yenile</button>
+      </div>
+      <div class="panel">
+        <ol id="steps" class="steps" aria-label="Adımlar"></ol>
+      </div>
+      <details class="panel log">
+        <summary>Olay günlüğü</summary>
+        <ol id="event-log" class="event-log"></ol>
+      </details>
+    </section>
+
+    <!-- 4. Result -->
+    <section id="screen-result" class="screen" aria-labelledby="result-title" hidden>
+      <div class="screen-head">
+        <div>
+          <h2 id="result-title">Sonuç</h2>
+          <p id="result-meta" class="meta"></p>
+        </div>
+        <div class="actions">
+          <button type="button" id="result-back" class="ghost">← Değerlendirme</button>
+          <button type="button" id="new-code" class="ghost">Yeni kod</button>
+        </div>
+      </div>
+      <div id="result-job"></div>
+      <div id="result-modules"></div>
+      <p id="result-engine" class="muted small"></p>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span id="health" class="muted small"></span>
+  </footer>
+</body>
+</html>
