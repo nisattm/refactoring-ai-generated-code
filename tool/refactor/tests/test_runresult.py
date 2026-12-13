@@ -277,3 +277,32 @@ def test_without_tests_an_accepted_module_is_flagged(tmp_path):
     code, record, kit = run(tmp_path, [], tests=False, toolkit=FileToolkit([{"write": {"shop/prices.py": PRICES_BETTER}}]))
     (module,) = result_of(tmp_path)["modules"]
     assert module["outcome"] == "accepted" and module["warnings"] == ["no_tests"]
+
+
+def test_the_versions_cover_the_code_the_engine_depends_on(tmp_path):
+    root = tmp_path / "repo"
+    for rel, text in {"tool/refactor/engine.py": "a", "tool/refactor/prompts/single.md": "p",
+                      "experiments/run_multiagent.py": "m", "experiments/prompts/multiagent/plan.md": "q",
+                      "scripts/analyzer/aggregate.py": "s", "tool/testgen/generate.sh": "g",
+                      "tool/refactor/tests/test_engine.py": "t", "docs/notes.md": "d"}.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text)
+    here = root / "tool" / "refactor"
+    first = runresult.versions(here)
+    for rel, key in (("experiments/run_multiagent.py", "engine_version"), ("scripts/analyzer/aggregate.py", "engine_version"),
+                     ("tool/testgen/generate.sh", "engine_version"), ("experiments/prompts/multiagent/plan.md", "prompt_version"),
+                     ("tool/refactor/prompts/single.md", "prompt_version")):
+        before = runresult.versions(here)
+        (root / rel).write_text((root / rel).read_text() + "x")
+        after = runresult.versions(here)
+        assert after[key] != before[key], rel
+        other = "prompt_version" if key == "engine_version" else "engine_version"
+        assert after[other] == before[other], rel
+    before = runresult.versions(here)
+    (root / "tool/refactor/tests/test_engine.py").write_text("changed")      # tests and docs do not count
+    (root / "docs/notes.md").write_text("changed")
+    assert runresult.versions(here) == before and before != first
+    (root / "experiments/run_multiagent.py").write_bytes(b"m\r\n")         # line ends do not count
+    crlf = runresult.versions(here)
+    (root / "experiments/run_multiagent.py").write_bytes(b"m\n")
+    assert runresult.versions(here) == crlf
