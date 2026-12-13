@@ -505,7 +505,7 @@ function renderSmells(submission, emptyText) {
   const rows = smells.map((smell) => {
     const row = el("tr", {class: isNumber(smell.line) ? "is-clickable" : null, tabindex: isNumber(smell.line) ? "0" : null},
       el("td", null, el("code", {text: smell.id || ""})),
-      el("td", {text: smell.name || ""}),
+      el("td", {text: smell.name_tr || smell.name || ""}),  // name_tr: İlay's Turkish names; name stays English
       el("td", {text: smell.rule || ""}),
       el("td", {text: smell.unit || smell.path || ""}),
       el("td", {class: "num", text: isNumber(smell.line) ? smell.line : ""}));
