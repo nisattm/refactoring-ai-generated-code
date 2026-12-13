@@ -56,11 +56,15 @@ def _jscpd_lines(analysis: Path) -> dict[str, int]:
     except (OSError, ValueError):
         return {}
     lines = {}
-    for fmt in (data.get("statistics") or {}).get("formats", {}).values():
-        for name, source in (fmt.get("sources") or {}).items():
+    formats = (data.get("statistics") or {}).get("formats") if isinstance(data, dict) else None
+    for fmt in (formats.values() if isinstance(formats, dict) else []):
+        sources = fmt.get("sources") if isinstance(fmt, dict) else None
+        if not isinstance(sources, dict):       # some jscpd versions give only a count here: use the files' lines
+            continue
+        for name, source in sources.items():
             rel = name.replace("\\", "/")
             rel = rel.split("/lms/")[-1] if "/lms/" in rel else rel.removeprefix("lms/")
-            if isinstance(source.get("lines"), int):
+            if isinstance(source, dict) and isinstance(source.get("lines"), int):
                 lines[rel] = source["lines"]
     return lines
 
