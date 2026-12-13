@@ -846,9 +846,11 @@ async function onCancel() {
   const jobId = state.job.job_id;
   try {
     const {data: job} = await api("POST", `/jobs/${encodeURIComponent(jobId)}/cancel`);
+    untrack(jobId); // history.js: the user stopped it, no notification
     showResult(job);
   } catch (error) {
     if (error.code === "job_finished") { // it finished in the meantime: show its result
+      untrack(jobId);
       await refreshAndShowResult(jobId);
       showNotice("İş zaten bitmişti; sonucu gösteriliyor.", "info");
     } else {

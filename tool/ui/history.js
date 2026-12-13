@@ -6,7 +6,8 @@
    Only jobs started in this browser notify (their ids are kept in localStorage). Without a service worker nothing
    notifies once every tab of the tool is closed; the list then shows the result when the page is opened again. */
 
-const MY_JOBS_KEY = "refactor-tool:my-jobs"; // localStorage: open jobs started in this browser
+const MY_JOBS_KEY = "refactor-tool:my-jobs"; // localStorage: open jobs started in this browser (to notify)
+const STARTED_KEY = "refactor-tool:started"; // localStorage: every job started here, also finished ("bu tarayıcıdan")
 const NOTIFY_KEY = "refactor-tool:notify"; // localStorage: "1" when the user turned the notification on
 const REFRESH_MS = 5000; // the list and the open jobs are checked this often
 const OPEN_STATUSES = ["queued", "running", "waiting_quota"];
@@ -23,36 +24,44 @@ const MODE_TEXT = {quick: "Hızlı refactor", compare: "Karşılaştırma"};
 const DATE_TIME = new Intl.DateTimeFormat("tr-TR", {day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit"});
 
 // not `history`: that name is the browser's own (window.history), used by app.js
-const jobList = {jobs: null, timer: null, loading: null, error: false};
+const jobList = {jobs: null, timer: null, loading: null, error: false, shown: null}; // shown: what the list shows
 
 // ---------------------------------------------------------------- jobs started in this browser
 
-function myJobs() {
+function readIds(key) {
   try {
-    const ids = JSON.parse(localStorage.getItem(MY_JOBS_KEY) || "[]");
+    const ids = JSON.parse(localStorage.getItem(key) || "[]");
     return Array.isArray(ids) ? ids.filter((id) => typeof id === "string") : [];
   } catch {
     return [];
   }
 }
 
-function saveMyJobs(ids) {
+function saveIds(key, ids, keep) {
   try {
-    localStorage.setItem(MY_JOBS_KEY, JSON.stringify(ids.slice(-20)));
-  } catch { /* storage blocked: no notification for jobs of earlier pages */ }
+    localStorage.setItem(key, JSON.stringify(ids.slice(-keep)));
+  } catch { /* storage blocked: no notification and no "bu tarayıcıdan" for jobs of earlier pages */ }
+}
+
+function myJobs() {
+  return readIds(MY_JOBS_KEY);
 }
 
 /** Called by app.js when this browser starts a job. */
 function trackJob(job) {
-  if (!job || !job.job_id || FINISHED.includes(job.status)) return;
+  if (!job || !job.job_id) return;
+  const started = readIds(STARTED_KEY);
+  if (!started.includes(job.job_id)) saveIds(STARTED_KEY, [...started, job.job_id], 50);
+  if (FINISHED.includes(job.status)) return; // a cached result: nothing to wait for
   const ids = myJobs();
-  if (!ids.includes(job.job_id)) saveMyJobs([...ids, job.job_id]);
+  if (!ids.includes(job.job_id)) saveIds(MY_JOBS_KEY, [...ids, job.job_id], 20);
   scheduleRefresh(0);
 }
 
+/** No notification for this job any more (it finished, or the user cancelled it). */
 function untrack(jobId) {
   const ids = myJobs();
-  if (ids.includes(jobId)) saveMyJobs(ids.filter((id) => id !== jobId));
+  if (ids.includes(jobId)) saveIds(MY_JOBS_KEY, ids.filter((id) => id !== jobId), 20);
 }
 
 // ---------------------------------------------------------------- the notification
@@ -113,9 +122,10 @@ async function onNotifyToggle(event) {
 function jobFinished(job, status) {
   if (!job || !myJobs().includes(job.job_id)) return;
   untrack(job.job_id);
-  const watching = !document.hidden && state.job && state.job.job_id === job.job_id &&
-                   (state.screen === "progress" || state.screen === "result");
-  if (!watching) notify(job, status);
+  // looking at it: its screen is shown, or the address names it (at load, before route() has opened it)
+  const opening = new URLSearchParams(location.hash.slice(1)).get("job") === job.job_id;
+  const shown = state.job && state.job.job_id === job.job_id && (state.screen === "progress" || state.screen === "result");
+  if (document.hidden || !(shown || opening)) notify(job, status);
 }
 
 function notify(job, status) {
@@ -130,7 +140,7 @@ function notify(job, status) {
     notification.onclick = () => {
       window.focus();
       notification.close();
-      resumeJob(job.job_id); // the result (app.js)
+      resumeJob(job.job_id, ++state.navigation); // the result (app.js); a load still running for another address is dropped
     };
   } catch { /* some browsers allow notifications only from a service worker: stay silent */ }
 }
@@ -206,6 +216,7 @@ function showHistoryCount() {
 // ---------------------------------------------------------------- the screen
 
 function showHistory() {
+  ++state.navigation; // as route() in app.js: a job or evaluation still loading does not replace this screen
   const url = new URL(location.href);
   url.hash = "history";
   history.replaceState(null, "", url);
@@ -219,6 +230,11 @@ function renderHistory() {
   const jobs = jobList.jobs;
   $("history-status").textContent = jobList.error ? "Servise ulaşılamadı; liste güncel olmayabilir."
     : openJobs().length ? `${openJobs().length} iş sürüyor ya da bekliyor; liste ${REFRESH_MS / 1000} sn'de bir yenilenir.` : "";
+  const started = readIds(STARTED_KEY);
+  const key = JSON.stringify([jobs, started]);
+  if (key === jobList.shown && box.isConnected && box.childElementCount) return; // unchanged: keep the keyboard focus
+  jobList.shown = key;
+  const focused = box.contains(document.activeElement) ? document.activeElement.getAttribute("href") : null;
   if (!jobs) {
     box.replaceChildren(el("p", {class: "empty", text: "Yükleniyor…"}));
     return;
@@ -227,7 +243,7 @@ function renderHistory() {
     box.replaceChildren(el("p", {class: "empty", text: "Henüz iş yok. Bir kodu değerlendirip refactor ya da karşılaştırma başlatın."}));
     return;
   }
-  const mine = new Set(myJobs());
+  const mine = new Set(started);
   const rows = jobs.map((job) => {
     const status = HISTORY_STATUS[job.status] || {text: job.status || "?", kind: ""};
     const approaches = (Array.isArray(job.approaches) ? job.approaches : []).map((a) => APPROACH_TEXT[a] || a).join(", ");
@@ -235,7 +251,7 @@ function renderHistory() {
     link.addEventListener("click", (event) => {
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return; // a new tab opens it by itself
       event.preventDefault();
-      resumeJob(job.job_id);
+      resumeJob(job.job_id, ++state.navigation);
     });
     const date = new Date(job.created_at);
     // one wrapper per cell: on a phone the cell is a two-column grid of its label and this
@@ -254,6 +270,10 @@ function renderHistory() {
   box.replaceChildren(el("table", {class: "history"},
     el("thead", null, el("tr", null, ["Dosya", "İş", "Model", "Durum", "Tarih"].map((h) => el("th", {scope: "col", text: h})))),
     el("tbody", null, rows)));
+  if (focused) { // a status changed: the focus goes back to the same job's link
+    const again = [...box.querySelectorAll("a.history-file")].find((a) => a.getAttribute("href") === focused);
+    if (again) again.focus();
+  }
 }
 
 // ---------------------------------------------------------------- wiring
