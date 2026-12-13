@@ -85,12 +85,23 @@ def drop_tests(tree: ast.Module, names: set[str]) -> ast.Module:
     return tree
 
 
-def run_pytest(test_file: Path, code: Path, report: Path, extra: list[str] | None = None) -> set[str]:
-    """Run the tests once; return the names of the tests that did not pass."""
+def run_pytest(test_file: Path, code: Path, report: Path, cov_module: str | None = None,
+               cov_json: Path | None = None) -> set[str]:
+    """Run the tests once; return the names of the tests that did not pass.
+
+    With ``cov_module`` the run is measured with coverage.py (``coverage run``, so it works in both images: the
+    Pynguin image and ``refactoring-env``, which has coverage but not pytest-cov) and written to ``cov_json``."""
     env = dict(os.environ, PYTHONPATH=str(code), PYTHONDONTWRITEBYTECODE="1")
-    cmd = [sys.executable, "-m", "pytest", str(test_file), "-q", "-p", "no:cacheprovider",
-           f"--junitxml={report}", *(extra or [])]
+    pytest = ["-m", "pytest", str(test_file), "-q", "-p", "no:cacheprovider", f"--junitxml={report}"]
+    if cov_module:
+        env["COVERAGE_FILE"] = str(report.with_suffix(".coverage"))
+        cmd = [sys.executable, "-m", "coverage", "run", f"--source={cov_module}", *pytest]
+    else:
+        cmd = [sys.executable, *pytest]
     subprocess.run(cmd, env=env, cwd=test_file.parent, capture_output=True, text=True, check=False)
+    if cov_module and cov_json is not None:
+        subprocess.run([sys.executable, "-m", "coverage", "json", "-o", str(cov_json)], env=env,
+                       cwd=test_file.parent, capture_output=True, text=True, check=False)
     failing: set[str] = set()
     if not report.exists():
         raise RuntimeError(f"pytest wrote no report for {test_file}")
@@ -130,8 +141,7 @@ def stabilize(tests: Path, code: Path, module: str, out: Path, runs: int = 2, co
     }
     if coverage:
         cov_json = out / "coverage.json"
-        still = run_pytest(target, code, out / "final.xml",
-                           [f"--cov={module}", f"--cov-report=json:{cov_json}", "--cov-report="])
+        still = run_pytest(target, code, out / "final.xml", module, cov_json)
         summary["final_run_failing"] = sorted(still)
         if cov_json.exists():
             totals = json.loads(cov_json.read_text())["totals"]

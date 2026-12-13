@@ -1,0 +1,46 @@
+#!/bin/sh
+# Test generation for several modules of one code folder at the same time
+# (Week 8, test generation, task 5: zip / several modules). Each module runs
+# generate.sh in its own process; at most PARALLEL at once (default 3).
+#
+# Usage: sh tool/testgen/generate_many.sh <code folder> <modules|auto> <output folder> [pynguin seconds]
+#   modules  comma-separated module names (e.g. pricing,orders,shop.cart), or
+#            "auto": every top-level .py file of the code folder (test files and
+#            __init__.py left out). The tool will pass the modules chosen on the
+#            evaluation screen (Fatima's module list).
+# Output: <out>/<module>/ (as generate.sh) and <out>/summary.json (all modules,
+# wall-clock seconds of the whole run).
+set -eu
+
+CODE=$(cd "$1" && pwd)
+LIST=$2
+mkdir -p "$3"
+OUT=$(cd "$3" && pwd)
+SECONDS_MAX=${4:-60}
+PARALLEL=${PARALLEL:-3}
+TOOL=$(cd "$(dirname "$0")" && pwd)
+
+if [ "$LIST" = auto ]; then
+  LIST=$(cd "$CODE" && ls *.py 2>/dev/null | grep -v -e '^test_' -e '_test\.py$' -e '^__init__\.py$' \
+         -e '^conftest\.py$' | sed 's/\.py$//' | tr '\n' ',' | sed 's/,$//')
+fi
+[ -n "$LIST" ] || { echo "no modules"; exit 2; }
+echo "modules: $LIST (at most $PARALLEL at once)"
+
+start=$(date +%s)
+echo "$LIST" | tr ',' '\n' | xargs -P "$PARALLEL" -I{} \
+  sh -c 'sh "$0/generate.sh" "$1" "$2" "$3/$2" "$4" > "$3/$2.log" 2>&1; echo "done: $2"' \
+  "$TOOL" "$CODE" {} "$OUT" "$SECONDS_MAX"
+end=$(date +%s)
+
+python3 - "$OUT" "$LIST" "$((end - start))" "$PARALLEL" <<'PY' > "$OUT/summary.json"
+import json, sys
+from pathlib import Path
+out, modules, seconds, parallel = Path(sys.argv[1]), sys.argv[2].split(","), int(sys.argv[3]), int(sys.argv[4])
+results = {}
+for m in modules:
+    f = out / m / "summary.json"
+    results[m] = json.loads(f.read_text()) if f.is_file() else {"error": f"no summary, see {m}.log"}
+print(json.dumps({"modules": results, "parallel": parallel, "wall_seconds": seconds}, indent=2))
+PY
+cat "$OUT/summary.json"
