@@ -132,7 +132,9 @@ python tool/refactor/refactor.py tool/samples/single/gradebook.py --approach sin
 python tool/refactor/refactor.py tool/samples/single/gradebook.py --approach iterative --out .work/tool/stage0-iterative
 ```
 
-The background test generation calls `sh` (Git Bash on Windows). Without `sh`, generate the tests first with
+The background test generation calls `sh` (Git Bash on Windows: `C:\Program Files\Git\usr\bin` must be on
+`PATH`, for `sh` and `xargs`). The engine starts it with `MSYS_NO_PATHCONV=1`, without which Git's `sh` rewrites the
+Docker arguments into Windows paths (checked on Windows on 13 December: with it, the generation ran). Without `sh`, generate the tests first with
 `tool/testgen` and pass them with `--tests`. `time` in `result.json` gives the times for the plan's table.
 
 ## Tests
