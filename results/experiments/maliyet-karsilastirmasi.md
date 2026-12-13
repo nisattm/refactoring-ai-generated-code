@@ -11,7 +11,7 @@ Ana koşular: Single **sm02**, Iterative **im01**, Multi-Agent **mm03**. sm03–
 | sm03 | 29 | 0 | 21,11 | 91,9 | 428 | 64 | 1284 | 0 | 13,04 | 43,1 |
 | sm04 | 29 | 0 | 21,69 | 92,5 | 431 | 62 | 1247 | 0 | 12,83 | 44,0 |
 | sm05 | 29 | 0 | 21,08 | 92,0 | 402 | 59 | 1198 | 0 | 12,64 | 42,2 |
-| **im01** | 58 | 0 | 27,78 | 93,0 | 512 | 67 | 1609 | 0 | 15,43 | 95,8 |
+| **im01** | 58 | 0 | 27,78 | 93,0 | 512 | 67 | 1609 | 0 | 15,43 | 52,4 |
 | **mm03** | 32 | 2 | 44,15 | 87,8 | 1413 | 352 | 483 | 69 | 33,16 | 142,9 |
 
 **Single aralığı (sm02–sm05):** maliyet 12,60–13,04 USD (%3,5 fark), toplam girdi 21,1–22,7 M token, çıktı 399–431 bin token, model süresi 42,2–44,0 dk.
@@ -20,7 +20,7 @@ Ana koşular: Single **sm02**, Iterative **im01**, Multi-Agent **mm03**. sm03–
 
 | | Maliyet | Toplam girdi | Çıktı | Düşünme | Model süresi |
 |---|---|---|---|---|---|
-| im01 / sm02 | 1,22× | 1,22× | 1,28× | 1,20× | 2,20× |
+| im01 / sm02 | 1,22× | 1,22× | 1,28× | 1,20× | 1,20× |
 | mm03 / sm02 | 2,63× | 1,94× | 3,54× | 6,29× | 3,29× |
 
 ## Bulgular
@@ -35,7 +35,7 @@ Ana koşular: Single **sm02**, Iterative **im01**, Multi-Agent **mm03**. sm03–
 - **USD gerçek ödeme değildir.** Koşular Pro abonelikle yapıldı. `usd`, aynı token'ların API fiyatıyla (`price_date` 2026-10-29) ne tutacağının tahminidir.
 - **mm03'te 2 geçersiz çağrı var** (`valid=false`, ağ ya da limit kesintisi sonrası yeniden başlatılan denemeler). Tabloya dahil edildi, çünkü kotadan harcandılar. Çıkarılırsa mm03 değerleri biraz düşer.
 - **Ajan adımı (`num_turns`) yalnızca ana ajanı sayar.** mm03'ün 483 adımı, 69 alt ajanın adımlarını içermez. Bu yüzden adım sayısı yaklaşımlar arasında karşılaştırılmamalı.
-- **im01 model süresi (95,8 dk) çağrıların duvar saati toplamından (54,0 dk) büyük.** `api_duration_s` bir çağrıdaki birden fazla API isteğini topluyor olabilir. *Doğrulanmadı*, Fatima'ya sorulacak.
+- **Iterative'de `api_duration_s` oturum içinde birikimli kaydedilir; toplam, her oturumun son değeriyle hesaplandı.** Bir modülün iki çağrısı aynı oturumda çalışır ve Claude Code API süresini oturum toplamı olarak verir; 2. satır 1. çağrının süresini tekrar içerir. Satırları doğrudan toplamak im01 için 95,8 dk verir; `session_id` başına son değer 52,4 dk (duvar saati 54,0 dk). Single ve Multi-Agent etkilenmez (her çağrı ayrı oturum).
 - `duration_s` (duvar saati) mm03'te 540 dk; bu, alt ajanları bekleme süresini de içerir. Model süresi için `api_duration_s` kullanıldı.
 
 ## Yeniden üretme
