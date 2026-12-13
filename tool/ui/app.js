@@ -66,6 +66,8 @@ const STATUS_TEXT = {
 };
 
 const OUTCOME_TEXT = {accepted: "Kabul edildi", unchanged: "Değişmeden bırakıldı", failed: "Çalışmadı"};
+// RunResult.modules[].warnings other than metrics_worse and no_tests, which get their own banners
+const WARNING_TEXT = {};
 const APPROACH_TEXT = {single: "Single", iterative: "Iterative", multiagent: "Multi-Agent"};
 const MODEL_TEXT = {sonnet: "Standart (Sonnet)", haiku: "Hızlı (Haiku)", opus: "Opus"};
 const PLAN_TEXT = {"pynguin+claude": "Pynguin + Claude testleri", "claude-only": "yalnızca Claude testleri (B planı)"};
@@ -130,11 +132,26 @@ function timeOfDay(iso) {
   return Number.isNaN(date.getTime()) ? "" : date.toLocaleTimeString("tr-TR");
 }
 
+// The line boundaries of Python's str.splitlines(), used by the service (line count) and by the engine's difflib
+const LINE_BREAK = /\r\n|[\n\v\f\r\x1c\x1d\x1e\x85\u2028\u2029]/g;
+const TRAILING_BREAK = /(?:\r\n|[\n\v\f\r\x1c\x1d\x1e\x85\u2028\u2029])$/;
+const stripBreak = (line) => line.replace(TRAILING_BREAK, "");
+
+/** The lines with their line breaks, as Python's str.splitlines(keepends=True). */
+function linesWithBreaks(text) {
+  const lines = [];
+  let start = 0;
+  for (const match of text.matchAll(LINE_BREAK)) {
+    lines.push(text.slice(start, match.index + match[0].length));
+    start = match.index + match[0].length;
+  }
+  if (start < text.length) lines.push(text.slice(start));
+  return lines;
+}
+
 /** Lines as the service counts them: Python's len(code.splitlines()). */
 function countLines(text) {
-  if (!text) return 0;
-  const breaks = (text.match(/\r\n|[\n\v\f\r\x1c\x1d\x1e\x85\u2028\u2029]/g) || []).length;
-  return /[\n\v\f\r\x1c\x1d\x1e\x85\u2028\u2029]$/.test(text) ? breaks : breaks + 1;
+  return linesWithBreaks(text).length;
 }
 
 /** Lines for display, numbered as Python numbers them (\n, \r\n and \r end a line). */
@@ -217,6 +234,8 @@ const state = {
   clock: null,
   progress: null,
   shownResult: null, // job_id whose result is on the screen
+  navigation: 0, // counts address changes, so a late answer for an earlier address is dropped
+  renders: 0, // counts result renders, so only the latest one fills the screen
   editors: [], // Monaco diff editors and their models, disposed when the result screen is left
 };
 
@@ -249,9 +268,16 @@ function setHash(key, value) {
   history.replaceState(null, "", url.hash ? url : url.pathname + url.search);
 }
 
-function showNotice(text, kind = "error") {
+function showNotice(text, kind = "error", action = null) {
   $("notice-text").textContent = text;
   $("notice").className = `notice ${kind}`;
+  const button = $("notice-action");
+  button.hidden = !action;
+  button.textContent = action ? action.label : "";
+  button.onclick = action ? () => {
+    hideNotice();
+    action.run();
+  } : null;
   $("notice").hidden = false;
 }
 
@@ -260,10 +286,26 @@ function hideNotice() {
 }
 
 async function route() {
+  const navigation = ++state.navigation;
+  closeStream(); // the address changed: the job shown so far is no longer followed
+  stopClock();
   const hash = new URLSearchParams(location.hash.slice(1));
-  if (hash.get("job")) return resumeJob(hash.get("job"));
-  if (hash.get("sub")) return openSubmission(hash.get("sub"));
+  if (hash.get("job")) return resumeJob(hash.get("job"), navigation);
+  if (hash.get("sub")) return openSubmission(hash.get("sub"), navigation);
   show("input");
+}
+
+/** After a failed load: an unknown id goes back to the input; otherwise (the service may be restarting) the address
+    and the screen stay and the notice offers to try again. */
+function loadFailed(error, notFound, retry) {
+  if (error.code === notFound) {
+    setHash(null);
+    show("input");
+    showNotice(errorText(error));
+    return;
+  }
+  if (!state.screen) show("input");
+  showNotice(errorText(error), "error", {label: "Yeniden dene", run: retry});
 }
 
 // ---------------------------------------------------------------- 1. input
@@ -316,14 +358,13 @@ async function evaluate() {
 
 // ---------------------------------------------------------------- 2. evaluation
 
-async function openSubmission(submissionId) {
+async function openSubmission(submissionId, navigation) {
+  const left = () => navigation !== undefined && navigation !== state.navigation; // the address changed meanwhile
   try {
     const {data: submission} = await api("GET", `/submissions/${encodeURIComponent(submissionId)}`);
-    showEvaluation(submission, submission.original_code ?? storedCode(submission.submission_id));
+    if (!left()) showEvaluation(submission, submission.original_code ?? storedCode(submission.submission_id));
   } catch (error) {
-    setHash(null);
-    show("input");
-    showNotice(errorText(error));
+    if (!left()) loadFailed(error, "submission_not_found", () => openSubmission(submissionId));
   }
 }
 
@@ -337,7 +378,8 @@ function showEvaluation(submission, code) {
                 isNumber(submission.evaluation_s) && `değerlendirme ${duration(submission.evaluation_s)}`];
   $("eval-meta").textContent = meta.filter(Boolean).join(" · ");
 
-  const problems = Array.isArray(submission.problems) ? submission.problems : [];
+  const problems = (Array.isArray(submission.problems) ? submission.problems : [])
+    .map((problem) => ({...problem, line: problemLine(problem)}));
   const box = $("eval-problems");
   box.replaceChildren();
   box.hidden = submission.supported !== false && !problems.length;
@@ -345,7 +387,8 @@ function showEvaluation(submission, code) {
     box.append(el("h3", {text: "Bu kod refactor edilemez"}),
                el("ul", null, problems.map((problem) => el("li", null,
                  el("span", {text: PROBLEM_TEXT[problem.code] || `Sorun: ${problem.code}`}),
-                 problem.message && el("code", {class: "detail", text: problem.line ? `satır ${problem.line}: ${problem.message}` : problem.message})))));
+                 problem.message && el("code", {class: "detail", text: problem.line
+                   ? `satır ${problem.line}: ${problem.message.replace(/^line \d+: /, "")}` : problem.message})))));
   }
 
   const metrics = submission.metrics && typeof submission.metrics === "object" ? submission.metrics : null;
@@ -353,19 +396,28 @@ function showEvaluation(submission, code) {
     el("div", {class: "metric-name", text: metric.name}),
     el("div", {class: "metric-value", text: number(metrics ? metrics[metric.key] : null, metric)}),
     el("div", {class: "metric-note", text: `${metric.note}, ${metric.higherIsBetter ? "yüksek" : "düşük"} daha iyi`}))));
-  $("eval-empty").hidden = Boolean(metrics);
+  const unsupported = submission.supported === false;
+  $("eval-empty").hidden = Boolean(metrics) || unsupported;
 
   const marked = problems.filter((p) => isNumber(p.line)).map((p) => p.line);
   renderCode($("eval-code"), code, marked);
   const hotspots = Array.isArray(submission.hotspots) ? submission.hotspots : [];
   $("eval-code-note").textContent = code != null && hotspots.length ? "Bir fonksiyona tıklayınca kodda işaretlenir" : "";
-  renderHotspots(hotspots, Boolean(metrics));
-  renderSmells(submission, Boolean(metrics));
+  const notMeasured = unsupported ? "Desteklenmeyen kod ölçülmez." : "Analizör sonucu yok.";
+  renderHotspots(hotspots, metrics ? "Fonksiyon bulunmadı." : notMeasured);
+  renderSmells(submission, metrics ? "Kod kokusu bulunmadı." : notMeasured);
 
   const refactor = $("refactor");
   refactor.disabled = submission.supported === false;
   refactor.title = refactor.disabled ? "Kodda sorun olduğu için refactor başlatılamaz" : "";
   $("eval-choice").textContent = `${APPROACH_TEXT[selected("approach")]} · ${MODEL_TEXT[selected("model")]}`;
+}
+
+/** The line of a problem: its `line`, or for a syntax error the number in its message ("line 3: ..."). */
+function problemLine(problem) {
+  if (isNumber(problem.line)) return problem.line;
+  const found = problem.code === "syntax_error" && /^line (\d+)/.exec(problem.message || "");
+  return found ? Number(found[1]) : null;
 }
 
 function renderCode(container, code, marked = []) {
@@ -395,13 +447,13 @@ function highlight(container, start, end) {
   if (first) container.scrollTo({top: Math.max(0, first.offsetTop - 48), behavior: "smooth"});
 }
 
-function renderHotspots(hotspots, analyzed) {
+function renderHotspots(hotspots, emptyText) {
   const list = $("hotspots");
   const reason = $("hotspot-reason");
   list.replaceChildren();
   reason.hidden = true;
   if (!hotspots.length) {
-    list.append(el("li", {class: "empty", text: analyzed ? "Fonksiyon bulunmadı." : "Analizör sonucu yok."}));
+    list.append(el("li", {class: "empty", text: emptyText}));
     return;
   }
   for (const spot of hotspots.slice(0, 5)) {
@@ -426,23 +478,24 @@ function showReason(spot) {
   const rows = Object.entries(parts).map(([key, value]) =>
     el("tr", null, el("th", {scope: "row", text: SCORE_PART_TEXT[key] || key}), el("td", {text: number(value)})));
   const reason = $("hotspot-reason");
-  reason.replaceChildren(
+  reason.replaceChildren(...[ // replaceChildren would show a null as the text "null"
     el("h4", {text: `Neden ${spot.unit || "bu fonksiyon"}?`}),
     rows.length ? el("table", {class: "parts"}, el("tbody", null, rows,
       el("tr", {class: "total"}, el("th", {scope: "row", text: "Sorun puanı"}), el("td", {text: number(spot.problem_score)}))))
                 : el("p", {class: "empty", text: "Puanın parçaları yok."}),
-    Array.isArray(spot.smells) && spot.smells.length ? el("p", {class: "muted", text: `Kod kokuları: ${spot.smells.join(", ")}`}) : null);
+    Array.isArray(spot.smells) && spot.smells.length ? el("p", {class: "muted", text: `Kod kokuları: ${spot.smells.join(", ")}`}) : null,
+  ].filter(Boolean));
   reason.hidden = false;
 }
 
-function renderSmells(submission, analyzed) {
+function renderSmells(submission, emptyText) {
   const smells = (Array.isArray(submission.modules) ? submission.modules : [])
     .flatMap((module) => (Array.isArray(module.smells) ? module.smells : []))
     .sort((a, b) => (a.line || 0) - (b.line || 0));
   const box = $("smells");
   box.replaceChildren();
   if (!smells.length) {
-    box.append(el("p", {class: "empty", text: analyzed ? "Kod kokusu bulunmadı." : "Analizör sonucu yok."}));
+    box.append(el("p", {class: "empty", text: emptyText}));
     return;
   }
   const rows = smells.map((smell) => {
@@ -487,16 +540,16 @@ async function startJob() {
 
 // ---------------------------------------------------------------- 3. progress (docs/tool-api.md, section 4)
 
-async function resumeJob(jobId) {
+async function resumeJob(jobId, navigation) {
+  const left = () => navigation !== undefined && navigation !== state.navigation; // the address changed meanwhile
   try {
     const {data: job} = await api("GET", `/jobs/${encodeURIComponent(jobId)}`);
+    if (left()) return;
     state.job = job;
     if (FINISHED.includes(job.status)) showResult(job);
     else showProgress(job);
   } catch (error) {
-    setHash(null);
-    show("input");
-    showNotice(errorText(error));
+    if (!left()) loadFailed(error, "job_not_found", () => resumeJob(jobId));
   }
 }
 
@@ -561,6 +614,11 @@ function openStream(jobId) {
   on("run_done", (data) => log(data.at, `${APPROACH_TEXT[data.approach] || data.approach} bitti (${STATUS_TEXT[data.status] || data.status})`));
   on("error", (data) => log(data.at, `Hata: ${data.message || data.code}`, "bad")); // the service's own `error` event
   on("job_done", onJobDone);
+  source.addEventListener("open", () => { // connected again: the banner goes before the next event, which can take minutes
+    if (state.source !== source || !state.progress.lost) return;
+    state.progress.lost = false;
+    $("connection").hidden = true;
+  });
   source.addEventListener("error", (event) => {
     if (state.source !== source || typeof event.data === "string") return; // the service's `error` event, above
     // the browser reconnects by itself with Last-Event-ID; a closed stream does not come back
@@ -644,11 +702,12 @@ function onJobDone(data) {
 }
 
 async function refreshAndShowResult(jobId) {
+  const navigation = state.navigation;
   try {
     const {data: job} = await api("GET", `/jobs/${encodeURIComponent(jobId)}`);
-    showResult(job);
+    if (navigation === state.navigation) showResult(job); // else the address changed meanwhile
   } catch (error) {
-    showNotice(errorText(error));
+    if (navigation === state.navigation) showNotice(errorText(error));
   }
 }
 
@@ -664,7 +723,7 @@ function renderProgress() {
     const when = Number.isNaN(at.getTime()) ? "" : at.toLocaleTimeString("tr-TR", {hour: "2-digit", minute: "2-digit"});
     quota.textContent = `Kota doldu, pencere açılınca devam edecek${when ? ` (yaklaşık ${when})` : ""}.`;
   }
-  $("progress-status").textContent = quota.hidden ? STATUS_TEXT[progress.status] || progress.status || "" : "";
+  $("progress-status").textContent = finished || !quota.hidden ? "" : STATUS_TEXT[progress.status] || progress.status || "";
 
   const tests = Object.values(progress.tests);
   const testState = !tests.length ? "pending"
@@ -747,6 +806,7 @@ async function showResult(job) {
   if (state.shownResult === job.job_id && state.screen === "result") return; // job_done and the cancel answer can both arrive
   state.job = job;
   state.shownResult = job.job_id;
+  const render = ++state.renders;
   setHash("job", job.job_id);
   show("result");
 
@@ -783,7 +843,7 @@ async function showResult(job) {
       state.submission = submission;
     } catch { /* the result is shown without it */ }
   }
-  if (state.shownResult !== job.job_id) return; // the screen changed while waiting
+  if (render !== state.renders || state.screen !== "result") return; // the screen changed while waiting
   const original = (submission && typeof submission.original_code === "string") ? submission.original_code : storedCode(job.submission_id);
   const oneModule = runs.length === 1 && (runs[0].modules || []).length === 1;
   for (const run of runs) {
@@ -822,8 +882,8 @@ function renderModule(job, run, module, original) {
     card.append(el("div", {class: "banner warn",
       text: `Bazı metrikler kötüleşti${names ? `: ${names}` : ""}. Bu bir ret sebebi değil; değişiklik ${ran ? "testlerden ve imza kontrolünden" : "imza kontrolünden"} geçti.`}));
   }
-  for (const other of warnings.filter((w) => w !== "metrics_worse")) {
-    card.append(el("div", {class: "banner warn", text: `Uyarı: ${other}`}));
+  for (const other of warnings.filter((w) => w !== "metrics_worse" && w !== "no_tests")) {
+    card.append(el("div", {class: "banner warn", text: `Uyarı: ${WARNING_TEXT[other] || other}`}));
   }
 
   if (outcome === "accepted") {
@@ -835,11 +895,11 @@ function renderModule(job, run, module, original) {
   }
 
   if (outcome === "accepted") card.append(renderMetricChanges(module.before, module.after, worse)); // else the code is unchanged
-  card.append(el("div", {class: "facts"},
-    renderTests(module, tests),
-    renderSignature(module.signature_check),
-    renderTimes(module.seconds),
-    renderCost(module.cost)));
+  // a module that was not accepted: the stopper facts are those of its last attempt, if any attempt reached the stopper
+  const checks = outcome === "accepted" ? [renderTests(module, tests, false), renderSignature(module.signature_check, false)]
+    : stopperRan(module) ? [renderTests(module, tests, true), renderSignature(module.signature_check, true)]
+    : [fact("Stopper", el("p", {class: "muted", text: "Stopper sonucu yok: hiçbir deneme stopper'a ulaşmadı."}))];
+  card.append(el("div", {class: "facts"}, checks, renderTimes(module.seconds), renderCost(module.cost)));
   const smells = renderSmellCounts(module.smells_before, module.smells_after);
   if (smells) card.append(smells);
   return card;
@@ -875,8 +935,9 @@ function compare(metric, before, after) {
 }
 
 function signed(delta, metric) {
-  const text = (metric.integer ? INTEGER : DECIMAL).format(Math.abs(delta));
-  const sign = delta > 0 ? "+" : delta < 0 ? "−" : "±";
+  const shown = metric.integer ? Math.round(Math.abs(delta)) : Math.round(Math.abs(delta) * 100) / 100; // as displayed
+  const text = (metric.integer ? INTEGER : DECIMAL).format(shown);
+  const sign = shown === 0 ? "±" : delta > 0 ? "+" : "−";
   return metric.percent ? `${sign}${text} puan` : `${sign}${text}`;
 }
 
@@ -884,15 +945,30 @@ function fact(title, ...children) {
   return el("section", {class: "fact"}, el("h4", {text: title}), ...children);
 }
 
-/** Whether any generated test ran on the new code; 0 of 0 is never shown as a pass. */
+/** Whether any generated test ran on the new code; 0 of 0 is never shown as a pass. The engine's warning
+    no_tests (accepted without any generated test) counts as none. */
 function testsRan(module) {
   const run = module.tests_run || {};
-  return (run.passed || 0) + (run.failed || 0) > 0;
+  return !hasWarning(module, "no_tests") && (run.passed || 0) + (run.failed || 0) > 0;
+}
+
+function hasWarning(module, warning) {
+  return Array.isArray(module.warnings) && module.warnings.includes(warning);
+}
+
+/** Whether a stopper run decided anything: the engine writes a passing signature check and 0 test files also
+    when no attempt reached the stopper (tool/refactor/runresult.py, build). */
+function stopperRan(module) {
+  const run = module.tests_run || {};
+  const check = module.signature_check || {};
+  return (run.passed || 0) + (run.failed || 0) > 0 || run.files > 0 || Boolean(run.error)
+    || (Array.isArray(check.changed) && check.changed.length > 0);
 }
 
 function noTestsWarning(module, tests) {
   const run = module.tests_run || {};
-  const generated = isNumber(run.files) ? run.files > 0 : Boolean(tests && tests.status === "done");
+  const generated = !hasWarning(module, "no_tests")
+    && (isNumber(run.files) ? run.files > 0 : Boolean(tests && tests.status === "done"));
   const waited = module.seconds && module.seconds.waiting_tests;
   return el("div", {class: "banner warn"},
     el("strong", {text: generated ? "Testler koşulamadı: " : "Testler üretilemedi: "}),
@@ -901,43 +977,48 @@ function noTestsWarning(module, tests) {
     run.error ? el("code", {class: "detail", text: run.error}) : null);
 }
 
-function renderTests(module, tests) {
+function renderTests(module, tests, lastAttempt) {
   const run = module.tests_run || {};
   const items = [];
   if (testsRan(module)) {
-    items.push(el("p", {class: run.failed ? "bad-text" : "good-text"},
-                  `${INTEGER.format(run.passed || 0)} geçti · ${INTEGER.format(run.failed || 0)} kaldı`));
+    const counts = `${INTEGER.format(run.passed || 0)} geçti · ${INTEGER.format(run.failed || 0)} kaldı`;
+    items.push(el("p", {class: run.failed ? "bad-text" : lastAttempt ? null : "good-text",
+                        text: lastAttempt ? `Son deneme: ${counts}` : counts}));
+  } else if (hasWarning(module, "no_tests")) {
+    items.push(el("p", {class: "warn-text", text: "Bu modül için üretilen test koşulmadı."}));
   } else {
     items.push(el("p", {class: "warn-text", text: run.files === 0 ? "Hiç test koşulmadı (0 test dosyası)." : "Hiç test koşulmadı."}));
   }
   if (run.error) items.push(el("p", {class: "bad-text", text: `Test koşusu hatası: ${run.error}`}));
-  if (tests) {
+  if (tests && tests.status === "failed") { // its plan, coverage and counts would describe tests that do not exist
+    items.push(el("p", {class: "warn-text", text: "Test üretimi: başarısız."}));
+  } else if (tests) {
     if (tests.plan) items.push(el("p", {text: `Plan: ${PLAN_TEXT[tests.plan] || tests.plan}`}));
     if (isNumber(tests.line_coverage)) items.push(el("p", {text: `Satır kapsamı: ${number(tests.line_coverage, {percent: true})}`}));
-    if (tests.coverage_warning && tests.status !== "failed") {
-      items.push(el("p", {class: "warn-text", text: "Kapsam düşük: davranış kısmen kontrol edildi."}));
-    }
+    if (tests.coverage_warning) items.push(el("p", {class: "warn-text", text: "Kapsam düşük: davranış kısmen kontrol edildi."}));
     const kept = tests.kept && typeof tests.kept === "object" ? tests.kept : null;
     if (kept) {
       const parts = [isNumber(kept.pynguin) && `Pynguin ${kept.pynguin}`, isNumber(kept.claude) && `Claude ${kept.claude}`,
                      isNumber(tests.dropped) && `atılan ${tests.dropped}`].filter(Boolean);
       if (parts.length) items.push(el("p", {class: "muted", text: `Tutulan testler: ${parts.join(" · ")}`}));
     }
-    const generation = {pending: "bekliyor", running: "sürüyor", failed: "başarısız"}[tests.status] || tests.status;
+    const generation = {pending: "bekliyor", running: "sürüyor"}[tests.status] || tests.status;
     if (tests.status && tests.status !== "done") items.push(el("p", {class: "warn-text", text: `Test üretimi: ${generation}.`}));
   } else {
     items.push(el("p", {class: "muted", text: "Üretilen testlerin bilgisi yok."}));
   }
-  return fact("Testler", items);
+  return fact(lastAttempt ? "Testler (son deneme)" : "Testler", items);
 }
 
-function renderSignature(check) {
-  if (!check || typeof check !== "object") return fact("İmza kontrolü", el("p", {class: "muted", text: "Bilgi yok."}));
+function renderSignature(check, lastAttempt) {
+  const title = lastAttempt ? "İmza kontrolü (son deneme)" : "İmza kontrolü";
+  if (!check || typeof check !== "object") return fact(title, el("p", {class: "muted", text: "Bilgi yok."}));
   const changed = Array.isArray(check.changed) ? check.changed : [];
   if (check.ok && !changed.length) {
-    return fact("İmza kontrolü", el("p", {class: "good-text", text: "Genel arayüz korundu: public fonksiyon ve sınıf imzaları aynı."}));
+    return fact(title, lastAttempt ? el("p", {class: "muted", text: "Son denemede imzalar korunmuştu."})
+                                   : el("p", {class: "good-text", text: "Genel arayüz korundu: public fonksiyon ve sınıf imzaları aynı."}));
   }
-  return fact("İmza kontrolü", el("p", {class: "bad-text", text: "İmzalar değişti:"}),
+  return fact(title, el("p", {class: "bad-text", text: lastAttempt ? "Son denemede imzalar değişti:" : "İmzalar değişti:"}),
               el("ul", {class: "plain"}, changed.map((c) => el("li", null, el("code", {text: c})))));
 }
 
@@ -1014,8 +1095,10 @@ function renderDiff(module, file, original) {
   const labels = el("div", {class: "diff-labels"}, el("span", {text: `Orijinal · ${file}`}), el("span", {text: "Refactor sonrası"}));
   const host = el("div", {class: "diff-host"}, el("p", {class: "empty pad", text: "Fark görünümü yükleniyor…"}));
   body.append(labels, host);
+  const shownFor = state.shownResult;
+  const stillShown = () => host.isConnected && state.screen === "result" && state.shownResult === shownFor;
   loadMonaco().then((monaco) => {
-    if (!host.isConnected) return;
+    if (!stillShown()) return; // the result was left while Monaco loaded
     host.replaceChildren();
     const editor = monaco.editor.createDiffEditor(host, {
       readOnly: true, originalEditable: false, renderSideBySide: true, automaticLayout: true,
@@ -1046,7 +1129,7 @@ function renderDiff(module, file, original) {
     });
     head.append(el("span", {class: "diff-tools"}, unchanged, sideBySide));
   }).catch(() => {
-    if (!host.isConnected) return;
+    if (!stillShown()) return;
     labels.remove();
     host.replaceWith(el("p", {class: "diff-note", text: "Fark görünümü (Monaco) yüklenemedi, internet bağlantısı olmayabilir; birleşik fark gösteriliyor."}),
                      renderUnifiedDiff(diff, files));
@@ -1055,8 +1138,10 @@ function renderDiff(module, file, original) {
 }
 
 let monacoLoading = null;
+let monacoScript = null; // the loader's <script>, added once
 
 function loadMonaco() {
+  if (window.monaco && window.monaco.editor) return Promise.resolve(window.monaco); // loaded after an earlier timeout
   if (monacoLoading) return monacoLoading;
   monacoLoading = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("Monaco timed out")), MONACO_TIMEOUT_MS);
@@ -1064,10 +1149,7 @@ function loadMonaco() {
       clearTimeout(timer);
       reject(error);
     };
-    const script = document.createElement("script");
-    script.src = `${MONACO_BASE}/vs/loader.js`;
-    script.onerror = () => fail(new Error("Monaco loader did not load"));
-    script.onload = () => {
+    const start = () => {
       // workers from another origin start through a data: URL (Monaco's cross-domain setup)
       window.MonacoEnvironment = {
         getWorkerUrl: () => "data:text/javascript;charset=utf-8," + encodeURIComponent(
@@ -1080,7 +1162,20 @@ function loadMonaco() {
         resolve(window.monaco);
       }, fail);
     };
-    document.head.append(script);
+    if (window.require && typeof window.require.config === "function") return start(); // the loader is there
+    if (monacoScript && !monacoScript.dataset.failed) { // still loading since an earlier try: wait for it
+      monacoScript.addEventListener("load", start);
+      monacoScript.addEventListener("error", () => fail(new Error("Monaco loader did not load")));
+      return;
+    }
+    monacoScript = document.createElement("script");
+    monacoScript.src = `${MONACO_BASE}/vs/loader.js`;
+    monacoScript.addEventListener("error", () => {
+      monacoScript.dataset.failed = "1";
+      fail(new Error("Monaco loader did not load"));
+    });
+    monacoScript.addEventListener("load", start);
+    document.head.append(monacoScript);
   });
   monacoLoading.catch(() => { monacoLoading = null; }); // a later result tries again
   return monacoLoading;
@@ -1095,35 +1190,42 @@ function disposeEditors() {
 }
 
 /** The files and hunks of a unified diff, or null if it is not well formed (the line counts of every hunk
-    are checked, so a removed line "-- x" is never read as a file header). */
+    are checked, so a removed line "-- x" is never read as a file header). Lines are split as Python's
+    str.splitlines(keepends=True), as tool/refactor/engine.py makes its diff with difflib, and keep their breaks:
+    a last line without a break is a file that ends without one (difflib), as is a "\ No newline" line (git). */
 function parseUnifiedDiff(text) {
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
-  if (lines[lines.length - 1] === "") lines.pop();
   const files = [];
   let file = null, hunk = null, oldLeft = 0, newLeft = 0;
   const newFile = () => {
     file = {oldPath: null, newPath: null, hunks: []};
     files.push(file);
   };
-  for (const line of lines) {
+  const noNewline = (line) => { // "\ No newline at end of file": the line before it has no break
+    const last = hunk && hunk.lines[hunk.lines.length - 1];
+    if (!last || last.type === "\\") return false;
+    last.text = stripBreak(last.text);
+    hunk.lines.push({type: "\\", text: line});
+    return true;
+  };
+  for (const line of linesWithBreaks(text.replace(/\r\n/g, "\n"))) {
+    const bare = stripBreak(line);
     if (hunk && (oldLeft > 0 || newLeft > 0)) {
-      const type = line === "" ? " " : line[0]; // some tools drop the space of an empty context line
-      if (type === "\\") {
-        hunk.lines.push({type, text: line});
+      if (bare.startsWith("\\")) {
+        if (!noNewline(bare)) return null;
         continue;
       }
+      const type = bare === "" ? " " : line[0]; // some tools drop the space of an empty context line
       if (type === " ") { oldLeft--; newLeft--; } else if (type === "-") oldLeft--; else if (type === "+") newLeft--;
       else return null;
       if (oldLeft < 0 || newLeft < 0) return null;
-      hunk.lines.push({type, text: line.slice(1)});
+      hunk.lines.push({type, text: bare === "" ? line : line.slice(1)});
       continue;
     }
-    if (line.startsWith("\\")) { // "\ No newline at end of file" after the last line of a hunk
-      if (!hunk) return null;
-      hunk.lines.push({type: "\\", text: line});
+    if (bare.startsWith("\\")) { // after the last line of a hunk
+      if (!noNewline(bare)) return null;
       continue;
     }
-    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/.exec(line);
+    const header = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/.exec(bare);
     if (header) {
       if (!file) newFile();
       hunk = {oldStart: Number(header[1]), oldCount: header[2] === undefined ? 1 : Number(header[2]),
@@ -1136,63 +1238,47 @@ function parseUnifiedDiff(text) {
     }
     hunk = null;
     const path = (rest) => rest.split("\t")[0].replace(/^[ab]\//, "");
-    if (line.startsWith("diff ")) newFile();
-    else if (line.startsWith("--- ")) {
+    if (bare.startsWith("diff ")) newFile();
+    else if (bare.startsWith("--- ")) {
       if (!file || file.hunks.length || file.oldPath !== null) newFile();
-      file.oldPath = path(line.slice(4));
-    } else if (line.startsWith("+++ ")) {
+      file.oldPath = path(bare.slice(4));
+    } else if (bare.startsWith("+++ ")) {
       if (!file || file.hunks.length) return null;
-      file.newPath = path(line.slice(4));
-    } else if (/^[ +-]/.test(line)) return null; // a diff line outside any hunk
+      file.newPath = path(bare.slice(4));
+    } else if (/^[ +-]/.test(bare)) return null; // a diff line outside any hunk
     // other header lines (index, mode, rename) carry nothing needed here
   }
   if (hunk && (oldLeft > 0 || newLeft > 0)) return null; // cut off
-  // difflib (tool/refactor/engine.py) writes no "\ No newline" line: its diff just ends without a newline
-  const last = hunk && hunk.lines[hunk.lines.length - 1];
-  if (last && last.type !== "\\" && !/\n$/.test(text)) hunk.lines.push({type: "\\", text: "\\ No newline at end of file"});
   return files.length ? files : null;
 }
 
-/** The original with the diff applied, or null on any mismatch: one file only, hunks in order, every context
-    and removed line equal to the original's line at the stated place (no fuzz), and the end-of-file newline. */
+/** The original with the diff applied, or null on any mismatch: one file only, hunks in order at their stated
+    lines, every context and removed line equal to the original's line including its break (no fuzz). */
 function applyPatch(original, files) {
   if (files.length !== 1 || !files[0].hunks.length) return null;
-  const source = original.replace(/\r\n?/g, "\n");
-  const endsWithNewline = source.endsWith("\n");
-  const lines = source === "" ? [] : (endsWithNewline ? source.slice(0, -1) : source).split("\n");
+  const lines = linesWithBreaks(original.replace(/\r\n?/g, "\n"));
   const out = [];
-  let position = 0, oldNoNewline = false, newNoNewline = false, touchesEnd = false;
+  let position = 0;
   for (const hunk of files[0].hunks) {
     const start = hunk.oldCount === 0 ? hunk.oldStart : hunk.oldStart - 1;
     if (start < position || start > lines.length) return null;
     out.push(...lines.slice(position, start));
     position = start;
     if (hunk.newStart !== (hunk.newCount === 0 ? out.length : out.length + 1)) return null;
-    let previous = null;
     for (const line of hunk.lines) {
-      if (line.type === "\\") {
-        if (previous === null) return null;
-        if (previous === " " || previous === "-") oldNoNewline = true;
-        if (previous === " " || previous === "+") newNoNewline = true;
-        continue;
-      }
-      previous = line.type;
+      if (line.type === "\\") continue; // already applied to the line before it
       if (line.type === "+") {
         out.push(line.text);
         continue;
       }
-      if (position >= lines.length || lines[position] !== line.text) return null;
+      if (lines[position] !== line.text) return null;
       if (line.type === " ") out.push(line.text);
       position++;
     }
-    touchesEnd = position === lines.length;
   }
   out.push(...lines.slice(position));
-  if (touchesEnd) {
-    if (oldNoNewline === endsWithNewline) return null; // the diff's end of file is not the original's
-  } else if (oldNoNewline || newNoNewline) return null;
-  const newline = touchesEnd ? !newNoNewline : endsWithNewline;
-  return out.length ? out.join("\n") + (newline ? "\n" : "") : "";
+  if (out.slice(0, -1).some((line) => !TRAILING_BREAK.test(line))) return null; // lines would run together
+  return out.join("");
 }
 
 /** The plain view: the unified diff with coloured lines and both line numbers. */
@@ -1204,7 +1290,7 @@ function renderUnifiedDiff(text, files) {
     el("span", {class: "ud-no", text: oldNo ?? ""}), el("span", {class: "ud-no", text: newNo ?? ""}),
     el("span", {class: "ud-sign", text: sign}), el("span", {class: "ud-src", text: content || " "})));
   if (!files) { // not well formed: colour by the first character only
-    for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
+    for (const line of linesWithBreaks(text.replace(/\r\n/g, "\n")).map(stripBreak)) {
       const kind = line.startsWith("@@") ? "hunk" : line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "ctx";
       row(kind, null, null, "", line);
     }
@@ -1218,9 +1304,9 @@ function renderUnifiedDiff(text, files) {
       let newNo = hunk.newCount === 0 ? hunk.newStart + 1 : hunk.newStart;
       for (const line of hunk.lines) {
         if (line.type === "\\") row("meta", null, null, "", line.text);
-        else if (line.type === "+") row("add", null, newNo++, "+", line.text);
-        else if (line.type === "-") row("del", oldNo++, null, "−", line.text);
-        else row("ctx", oldNo++, newNo++, "", line.text);
+        else if (line.type === "+") row("add", null, newNo++, "+", stripBreak(line.text));
+        else if (line.type === "-") row("del", oldNo++, null, "−", stripBreak(line.text));
+        else row("ctx", oldNo++, newNo++, "", stripBreak(line.text));
       }
     }
   }
@@ -1278,6 +1364,7 @@ document.addEventListener("DOMContentLoaded", () => {
     $("code").focus();
   });
   $("notice-close").addEventListener("click", hideNotice);
+  window.addEventListener("hashchange", route); // an address typed by hand; setHash uses replaceState, so no loop
   updateLineCount();
   showHealth();
   route();
