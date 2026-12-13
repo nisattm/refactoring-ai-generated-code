@@ -171,7 +171,7 @@ Nisa's part of the plan. It follows ADR 005 (Week 6) and the Week 7 module mode 
 | --- | --- | --- |
 | Analyzer | one read-only call before the modules writes a list per module (`analyzer-prep.md`) | none: the findings of the analysis (`--findings`, otherwise the tool's measurement) in `/task/findings.md` |
 | Returns of the Reviewer | at most 2 (3 Refactoring calls, M5), checked after the run | at most 1 (2 Refactoring calls), enforced during the call: a third Refactoring call stops the call |
-| Tests inside the call | the orchestrator runs the feedback test command (Bash, M3); the Reviewer gets its output | none (the tool gives no shell); the stopper runs after the call |
+| Tests inside the call | the orchestrator runs the feedback test command (Bash, M3); the Reviewer gets its output | none (the tool gives no shell); the stopper runs after the call, and its failures reach the next attempt (Nisa, 13 December: the same rule as the tool's Single and Iterative) |
 | What the Reviewer sees | the module's files and the test output, not the starting code (it followed from M4) | the module's file and `/task/changes.diff`, its diff against the code before the attempt (the tool hides no folders; decision of 13 December) |
 | Prompts | LMS-specific (`lms/`, `INTERFACE.md`, REST API and OpenAPI rules) | general (`prompts/multiagent-*.md`), for any Python file or folder |
 | Model | Sonnet 5.5 | sonnet, haiku or opus |
@@ -208,7 +208,9 @@ Nisa's part of the plan. It follows ADR 005 (Week 6) and the Week 7 module mode 
   values (cyclomatic complexity over 10 or cognitive complexity over 15, `docs/tool-api.md` section 7), most complex
   first. Without the analyzer's unit files only the smell counts per id are left.
 - S22 (the LMS library list) is left out in both. At most 5 functions and 40 smells. Nothing found: "No specific
-  places were found.", and the refactoring subagent analyzes the module itself.
+  places were found.", and the refactoring subagent analyzes the module itself (Nisa, 13 December; in the
+  experiments an Analyzer's NONE meant "change nothing", but a static analysis that finds nothing does not mean
+  that nothing can be improved).
 
 **Prompts and where they come from** (`experiments/prompts/multiagent-module/`):
 
