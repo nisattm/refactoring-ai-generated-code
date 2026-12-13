@@ -1,0 +1,106 @@
+"""Tests of the service with the engine runner (tool/server/engine_runner.py) and a fake engine script that writes
+the engine's files (events.jsonl, run_result.json, the tests' summaries). No Docker, no Claude.
+
+Run: docker run --rm -v "$PWD:/work" -w /work refactoring-env python -m pytest tool/server/tests -q -p no:cacheprovider
+"""
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+FAKE = Path(__file__).resolve().parent / "fake_engine.py"
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from tool.server import app as service
+    from tool.server import engine_runner
+
+    monkeypatch.setattr(service, "DATA", tmp_path)
+    monkeypatch.setattr(service, "RUNNER", engine_runner.run)
+    monkeypatch.setattr(engine_runner, "ENGINE", FAKE)
+    monkeypatch.setattr(engine_runner, "POLL_S", 0.02)
+    with TestClient(service.app) as test_client:
+        yield test_client
+
+
+def start(client, **body):
+    sub = client.post("/api/submissions", json={"code": "def add(a, b):\n    return a + b\n", "filename": "calc.py"})
+    response = client.post("/api/jobs", json={"submission_id": sub.json()["submission_id"], **body})
+    assert response.status_code == 202
+    return response.json()["job_id"]
+
+
+def wait(client, job_id, until=("done", "failed", "cancelled", "waiting_quota"), seconds=20):
+    end = time.time() + seconds
+    while time.time() < end:
+        job = client.get(f"/api/jobs/{job_id}").json()
+        if job["status"] in until:
+            return job
+        time.sleep(0.05)
+    raise AssertionError(f"job {job_id} did not reach {until}")
+
+
+def events(tmp_path, job_id):
+    lines = (tmp_path / "jobs" / job_id / "events.jsonl").read_text().splitlines()
+    return [json.loads(line) for line in lines]
+
+
+def test_a_quick_job_runs_the_engine(client, tmp_path):
+    job_id = start(client, approach="iterative", model="haiku")
+    job = wait(client, job_id)
+    assert job["status"] == "done"
+    (run,) = job["runs"]
+    assert run["approach"] == "iterative" and run["modules"] == [{"module": "calc", "outcome": "accepted"}]
+    assert job["tests"]["calc"] == {"status": "done", "plan": "pynguin+claude", "kept": {"pynguin": 24, "claude": 9},
+                                    "dropped": 2, "line_coverage": 91.0, "coverage_warning": False, "seconds": 98}
+    args = json.loads((tmp_path / "jobs" / job_id / "runs" / "iterative" / "args.json").read_text())
+    assert args[0].endswith("calc.py") and args[args.index("--model") + 1] == "haiku"
+    assert args[args.index("--modules") + 1] == "calc" and "--tests" not in args
+    names = [e["event"] for e in events(tmp_path, job_id)]
+    assert names == ["status", "status", "tests", "step", "module_done", "run_done", "tests", "job_done"]
+    assert [e["id"] for e in events(tmp_path, job_id)] == list(range(1, len(names) + 1))   # the service's numbers
+    step = events(tmp_path, job_id)[3]
+    assert step["approach"] == "iterative" and step["step"] == "refactor" and step["attempt"] == 1
+
+
+def test_compare_generates_the_tests_once(client, tmp_path):
+    job = wait(client, start(client, mode="compare"))
+    assert job["status"] == "done" and [r["approach"] for r in job["runs"]] == ["single", "iterative", "multiagent"]
+    assert job["runs"][2]["status"] == "failed" and job["runs"][2]["errors"][0]["code"] == "not_available"
+    second = json.loads((tmp_path / "jobs" / job["job_id"] / "runs" / "iterative" / "args.json").read_text())
+    assert second[second.index("--tests") + 1].endswith(str(Path("runs") / "single" / "tests"))
+
+
+def test_a_usage_limit_waits_for_the_quota(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE", "limit")
+    job = wait(client, start(client))
+    assert job["status"] == "waiting_quota" and job["resets_at"] == "2026-12-14T03:00:00+00:00"
+
+
+def test_an_engine_failure_fails_the_job(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE", "failed")
+    job = wait(client, start(client))
+    assert job["status"] == "failed" and job["error"]["code"] == "invalid_input"
+    assert [e["event"] for e in events(tmp_path, job["job_id"])][-1] == "job_done"
+
+
+def test_cancel_reaches_the_engine(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE", "wait")
+    job_id = start(client)
+    end = time.time() + 10
+    while not any(e["event"] == "step" for e in (events(tmp_path, job_id) if (tmp_path / "jobs" / job_id / "events.jsonl").exists() else [])):
+        assert time.time() < end
+        time.sleep(0.05)
+    assert client.post(f"/api/jobs/{job_id}/cancel").json()["status"] == "cancelled"
+    out = tmp_path / "jobs" / job_id / "runs" / "single"
+    end = time.time() + 10
+    while not (out / "run_result.json").exists():
+        assert time.time() < end
+        time.sleep(0.05)
+    assert (out / "cancel").exists()
+    time.sleep(0.3)
+    assert client.get(f"/api/jobs/{job_id}").json()["status"] == "cancelled"
