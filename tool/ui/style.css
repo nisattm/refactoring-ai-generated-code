@@ -360,6 +360,7 @@ table.parts { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
 table.parts th { text-align: left; font-weight: 400; color: var(--muted); padding: 0.15rem 0; }
 table.parts td { text-align: right; font-variant-numeric: tabular-nums; padding: 0.15rem 0; }
 table.parts tr.total th, table.parts tr.total td { color: var(--text); font-weight: 700; border-top: 1px solid var(--border); }
+table.parts tr.is-slowest th, table.parts tr.is-slowest td { color: var(--warn); font-weight: 600; }
 
 table.smells { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
 table.smells th { text-align: left; color: var(--muted); font-weight: 600; border-bottom: 1px solid var(--border); padding: 0.25rem; }
@@ -506,11 +507,12 @@ ul.plain { margin: 0; padding-left: 1.1rem; }
   .input-grid, .eval-grid { grid-template-columns: minmax(0, 1fr); }
   .metric-row { grid-template-columns: repeat(auto-fill, minmax(10rem, 1fr)); }
   .facts { grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); }
+  /* below about 900 px of diff width Monaco shows the diff inline by itself */
+  .diff-labels, .side-toggle { display: none; }
 }
 @media (max-width: 640px) {
   .topbar, main, .footer { padding-left: 1rem; padding-right: 1rem; }
   .notice { width: calc(100% - 2rem); }
   .stepper { margin: 0; flex-wrap: wrap; }
   .filename input { width: 100%; }
-  .diff-labels { display: none; }
 }

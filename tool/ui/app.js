@@ -676,7 +676,8 @@ function renderProgress() {
   const steps = [
     {label: testState === "done" ? "Testler hazır" : "Testler üretiliyor", state: testState,
      detail: coverage.length ? `Satır kapsamı ${coverage.map((c) => number(c, {percent: true})).join(", ")}`
-       : testState === "error" ? "Test üretimi başarısız" : ""},
+       : testState === "error" ? "Test üretimi başarısız"
+       : testState === "pending" && finished ? "test bilgisi gelmedi" : ""},
     {label: "Refactor", state: step === "refactor" ? "active" : afterRefactor ? "done" : "pending",
      detail: [progress.module, step === "refactor" && progress.attempt > 1 && `deneme ${progress.attempt}`].filter(Boolean).join(" · ")},
     {label: "Stopper", state: step === "waiting_tests" || step === "stopper" ? "active" : step === "module_done" ? "done" : "pending",
@@ -811,12 +812,15 @@ function renderModule(job, run, module, original) {
     el("span", {class: `badge ${outcome === "accepted" ? "good" : outcome ? "bad" : ""}`, text: OUTCOME_TEXT[outcome] || outcome || "—"}),
     isNumber(module.attempts) ? el("span", {class: "muted", text: `Deneme ${module.attempts} / 3`}) : null));
 
+  const tests = job.tests && job.tests[module.module];
+  const ran = testsRan(module);
+  if (outcome === "accepted" && !ran) card.append(noTestsWarning(module, tests));
   const warnings = Array.isArray(module.warnings) ? module.warnings : [];
   const worse = Array.isArray(module.worse_metrics) ? module.worse_metrics : [];
   if (warnings.includes("metrics_worse")) {
     const names = worse.map((key) => METRIC_NAME[key] || key).join(", ");
     card.append(el("div", {class: "banner warn",
-      text: `Bazı metrikler kötüleşti${names ? `: ${names}` : ""}. Bu bir ret sebebi değil; değişiklik testlerden ve imza kontrolünden geçti.`}));
+      text: `Bazı metrikler kötüleşti${names ? `: ${names}` : ""}. Bu bir ret sebebi değil; değişiklik ${ran ? "testlerden ve imza kontrolünden" : "imza kontrolünden"} geçti.`}));
   }
   for (const other of warnings.filter((w) => w !== "metrics_worse")) {
     card.append(el("div", {class: "banner warn", text: `Uyarı: ${other}`}));
@@ -832,7 +836,7 @@ function renderModule(job, run, module, original) {
 
   if (outcome === "accepted") card.append(renderMetricChanges(module.before, module.after, worse)); // else the code is unchanged
   card.append(el("div", {class: "facts"},
-    renderTests(module, job.tests && job.tests[module.module]),
+    renderTests(module, tests),
     renderSignature(module.signature_check),
     renderTimes(module.seconds),
     renderCost(module.cost)));
@@ -880,27 +884,47 @@ function fact(title, ...children) {
   return el("section", {class: "fact"}, el("h4", {text: title}), ...children);
 }
 
+/** Whether any generated test ran on the new code; 0 of 0 is never shown as a pass. */
+function testsRan(module) {
+  const run = module.tests_run || {};
+  return (run.passed || 0) + (run.failed || 0) > 0;
+}
+
+function noTestsWarning(module, tests) {
+  const run = module.tests_run || {};
+  const generated = isNumber(run.files) ? run.files > 0 : Boolean(tests && tests.status === "done");
+  const waited = module.seconds && module.seconds.waiting_tests;
+  return el("div", {class: "banner warn"},
+    el("strong", {text: generated ? "Testler koşulamadı: " : "Testler üretilemedi: "}),
+    el("span", {text: `davranış testlerle kontrol edilmedi${module.signature_check ? ", yalnızca imza kontrolü yapıldı" : ""}.`}),
+    isNumber(waited) && waited > 0 ? el("span", {text: ` Stopper üretilen testleri ${duration(waited)} bekledi.`}) : null,
+    run.error ? el("code", {class: "detail", text: run.error}) : null);
+}
+
 function renderTests(module, tests) {
   const run = module.tests_run || {};
   const items = [];
-  if ((run.passed || 0) + (run.failed || 0) > 0) {
+  if (testsRan(module)) {
     items.push(el("p", {class: run.failed ? "bad-text" : "good-text"},
                   `${INTEGER.format(run.passed || 0)} geçti · ${INTEGER.format(run.failed || 0)} kaldı`));
-  } else if (isNumber(run.passed) || isNumber(run.failed)) {
-    items.push(el("p", {class: "muted", text: "Test koşulmadı."}));
+  } else {
+    items.push(el("p", {class: "warn-text", text: run.files === 0 ? "Hiç test koşulmadı (0 test dosyası)." : "Hiç test koşulmadı."}));
   }
   if (run.error) items.push(el("p", {class: "bad-text", text: `Test koşusu hatası: ${run.error}`}));
   if (tests) {
     if (tests.plan) items.push(el("p", {text: `Plan: ${PLAN_TEXT[tests.plan] || tests.plan}`}));
     if (isNumber(tests.line_coverage)) items.push(el("p", {text: `Satır kapsamı: ${number(tests.line_coverage, {percent: true})}`}));
-    if (tests.coverage_warning) items.push(el("p", {class: "warn-text", text: "Kapsam düşük: davranış kısmen kontrol edildi."}));
+    if (tests.coverage_warning && tests.status !== "failed") {
+      items.push(el("p", {class: "warn-text", text: "Kapsam düşük: davranış kısmen kontrol edildi."}));
+    }
     const kept = tests.kept && typeof tests.kept === "object" ? tests.kept : null;
     if (kept) {
       const parts = [isNumber(kept.pynguin) && `Pynguin ${kept.pynguin}`, isNumber(kept.claude) && `Claude ${kept.claude}`,
                      isNumber(tests.dropped) && `atılan ${tests.dropped}`].filter(Boolean);
       if (parts.length) items.push(el("p", {class: "muted", text: `Tutulan testler: ${parts.join(" · ")}`}));
     }
-    if (tests.status && tests.status !== "done") items.push(el("p", {class: "warn-text", text: `Test üretimi: ${tests.status}`}));
+    const generation = {pending: "bekliyor", running: "sürüyor", failed: "başarısız"}[tests.status] || tests.status;
+    if (tests.status && tests.status !== "done") items.push(el("p", {class: "warn-text", text: `Test üretimi: ${generation}.`}));
   } else {
     items.push(el("p", {class: "muted", text: "Üretilen testlerin bilgisi yok."}));
   }
@@ -919,18 +943,23 @@ function renderSignature(check) {
 
 function renderTimes(seconds) {
   const s = seconds && typeof seconds === "object" ? seconds : {};
-  const rows = [["Refactor (Claude çağrıları)", s.refactor], ["Testleri bekleme", s.waiting_tests],
-                ["Stopper (test koşusu)", s.stopper], ["Toplam", s.total]]
-    .filter(([, value]) => isNumber(value))
-    .map(([name, value], i, all) => el("tr", {class: i === all.length - 1 && name === "Toplam" ? "total" : null},
-      el("th", {scope: "row", text: name}), el("td", {text: duration(value)})));
+  const steps = [["Refactor (Claude çağrıları)", s.refactor], ["Üretilen testleri bekleme", s.waiting_tests],
+                 ["Stopper (test koşusu)", s.stopper]].filter(([, value]) => isNumber(value));
+  const slowest = Math.max(0, ...steps.map(([, value]) => value));
+  const rows = steps.map(([name, value]) => el("tr", {class: value > 0 && value === slowest ? "is-slowest" : null},
+    el("th", {scope: "row", text: name}), el("td", {text: duration(value)})));
+  if (isNumber(s.total)) {
+    rows.push(el("tr", {class: "total"}, el("th", {scope: "row", text: "Toplam"}), el("td", {text: duration(s.total)})));
+  }
   return fact("Süre", rows.length ? el("table", {class: "parts"}, el("tbody", null, rows)) : el("p", {class: "muted", text: "Bilgi yok."}));
 }
 
 function renderCost(cost) {
   const c = cost && typeof cost === "object" ? cost : {};
   const tokens = [isNumber(c.input_tokens) && `${INTEGER.format(c.input_tokens)} girdi`,
-                  isNumber(c.output_tokens) && `${INTEGER.format(c.output_tokens)} çıktı`].filter(Boolean);
+                  isNumber(c.output_tokens) && `${INTEGER.format(c.output_tokens)} çıktı`,
+                  isNumber(c.cache_read_tokens) && `${INTEGER.format(c.cache_read_tokens)} önbellekten okunan`,
+                  isNumber(c.cache_write_tokens) && `${INTEGER.format(c.cache_write_tokens)} önbelleğe yazılan`].filter(Boolean);
   return fact("Tahmini maliyet",
     el("p", {class: "big", text: isNumber(c.usd) ? USD.format(c.usd) : "—"}),
     tokens.length ? el("p", {class: "muted", text: `${tokens.join(" · ")} token`}) : null,
@@ -1002,7 +1031,7 @@ function renderDiff(module, file, original) {
     });
     editor.setModel(models);
     state.editors.push({editor, models: [models.original, models.modified]});
-    const sideBySide = el("button", {type: "button", class: "ghost small", text: "Satır içi göster"});
+    const sideBySide = el("button", {type: "button", class: "ghost small side-toggle", text: "Satır içi göster"});
     sideBySide.addEventListener("click", () => {
       const inline = sideBySide.textContent === "Satır içi göster";
       editor.updateOptions({renderSideBySide: !inline});
