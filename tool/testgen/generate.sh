@@ -11,13 +11,16 @@
 #
 # Output: <out>/stable/ (Pynguin), <out>/claude/stable/ (Claude), <out>/summary.json
 set -eu
+# Windows (Git's sh): pwd -W gives C:/Users/... for the Docker mounts; /c/Users/... mounts an empty folder
+# with MSYS_NO_PATHCONV=1 on some machines (13 December). Elsewhere pwd -W fails and pwd is used.
+export MSYS_NO_PATHCONV=1
 
-CODE=$(cd "$1" && pwd)
+CODE=$(cd "$1" && { pwd -W 2>/dev/null || pwd; })
 MODULE=$2
 mkdir -p "$3"
-OUT=$(cd "$3" && pwd)
+OUT=$(cd "$3" && { pwd -W 2>/dev/null || pwd; })
 SECONDS_MAX=${4:-60}
-TOOL=$(cd "$(dirname "$0")" && pwd)
+TOOL=$(cd "$(dirname "$0")" && { pwd -W 2>/dev/null || pwd; })
 PYNGUIN_IMAGE=${PYNGUIN_IMAGE:-refactoring-pynguin}
 CLAUDE_IMAGE=${CLAUDE_IMAGE:-refactoring-env}
 TEST_IMAGE=${TEST_IMAGE:-refactoring-env}   # tests and helper scripts: Python 3.14, as the refactored code
@@ -29,15 +32,26 @@ CLAUDE_MAX=${CLAUDE_MAX:-3}           # Claude calls of the whole job at once (I
 CLAUDE_TIMEOUT=${CLAUDE_TIMEOUT:-150} # seconds per call
 COVERAGE_WARNING=${COVERAGE_WARNING:-60}  # line coverage below this: coverage_warning (docs/tool-api.md 3.3)
 NAME=$(echo "$MODULE" | tr . _)
-NONET="docker run --rm -i --network none --read-only --tmpfs /tmp --tmpfs /home/gen:rw,mode=1777 -v $TOOL:/tool:ro -v $CODE:/code:ro -v $OUT:/out -w /tmp $TEST_IMAGE"
+nonet() {   # helper scripts and tests: no network, read-only code; a function, so paths with spaces stay whole
+  docker run --rm -i --network none --read-only --tmpfs /tmp --tmpfs /home/gen:rw,mode=1777 \
+    -v "$TOOL:/tool:ro" -v "$CODE:/code:ro" -v "$OUT:/out" -w /tmp "$TEST_IMAGE" "$@"
+}
 
+rm -f "$OUT/summary.json"   # the engine takes a parsing summary.json as "tests ready"
+start=$(date +%s)
+# Whatever happens, there is a summary at the end: a failed one if the script stops early (Fatima, 13 Dec)
+finish() {
+  [ -s "$OUT/summary.json" ] && return 0
+  printf '{"status": "failed", "plan": null, "kept": {"pynguin": 0, "claude": 0}, "dropped": 0, "line_coverage": null, "coverage_warning": true, "seconds": %s, "total_seconds": %s, "error": "generate.sh stopped before the end; see the log of %s"}\n' \
+    "$(( $(date +%s) - start ))" "$(( $(date +%s) - start ))" "$MODULE" > "$OUT/summary.json"
+}
+trap finish EXIT
+trap 'exit 143' TERM INT   # stopped by the engine or Ctrl+C: still write the failed summary
 [ -f "$ENV_FILE" ] || { echo "token file $ENV_FILE not found (docs/environment.md, 4a)"; exit 2; }
 if [ -z "${CLAUDE_SLOTS:-}" ]; then   # run alone: own slots, cleared from an earlier interrupted run
   CLAUDE_SLOTS=$OUT/.claude-slots
   rm -rf "$CLAUDE_SLOTS"
 fi
-rm -f "$OUT/summary.json"   # the engine takes a parsing summary.json as "tests ready"
-start=$(date +%s)
 
 # 1. Pynguin + stable tests
 sh "$TOOL/run_pynguin.sh" "$CODE" "$MODULE" "$OUT" "$SECONDS_MAX" > "$OUT/run_pynguin.out" 2>&1 || true
@@ -48,11 +62,11 @@ rm -rf "$OUT/claude"
 mkdir -p "$OUT/claude"
 if [ -s "$OUT/stable/test_$NAME.py" ] && [ -f "$OUT/stable/coverage.json" ]; then
   plan=pynguin+claude
-  n=$($NONET python /tool/claude_tests.py --code /code --module "$MODULE" --out /out/claude --batch "$BATCH" --max-tests "$MAX_TESTS" \
+  n=$(nonet python /tool/claude_tests.py --code /code --module "$MODULE" --out /out/claude --batch "$BATCH" --max-tests "$MAX_TESTS" \
       --coverage /out/stable/coverage.json)
 else
   plan=claude-only
-  n=$($NONET python /tool/claude_tests.py --code /code --module "$MODULE" --out /out/claude --batch "$BATCH" --max-tests "$MAX_TESTS" --all)
+  n=$(nonet python /tool/claude_tests.py --code /code --module "$MODULE" --out /out/claude --batch "$BATCH" --max-tests "$MAX_TESTS" --all)
 fi
 
 # 3. Claude writes tests (separate calls, never see the refactoring): one call per batch of at most
@@ -84,10 +98,10 @@ if [ "$n" -gt 0 ]; then
   i=1
   while [ "$i" -le "$n" ]; do claude_call "$i" & i=$((i + 1)); done
   wait
-  $NONET python /tool/claude_tests.py --code /code --module "$MODULE" --out /out/claude --merge > /dev/null
+  nonet python /tool/claude_tests.py --code /code --module "$MODULE" --out /out/claude --merge > /dev/null
   set -e
   if [ -s "$OUT/claude/test_${NAME}_claude.py" ]; then
-    $NONET python /tool/stabilize.py "/out/claude/test_${NAME}_claude.py" --code /code --module "$MODULE" \
+    nonet python /tool/stabilize.py "/out/claude/test_${NAME}_claude.py" --code /code --module "$MODULE" \
       --out /out/claude/stable --runs 2 > "$OUT/claude/stabilize.out" 2>&1 || true
   fi
 fi
@@ -97,13 +111,13 @@ t2=$(date +%s)
 dirs=""
 [ -s "$OUT/stable/test_$NAME.py" ] && dirs="$dirs /out/stable"
 [ -s "$OUT/claude/stable/test_${NAME}_claude.py" ] && dirs="$dirs /out/claude/stable"
-[ -n "$dirs" ] && $NONET sh -c "cd /tmp && PYTHONPATH=/code COVERAGE_FILE=/tmp/.coverage \
+[ -n "$dirs" ] && nonet sh -c "cd /tmp && PYTHONPATH=/code COVERAGE_FILE=/tmp/.coverage \
   python -m coverage run --source=$MODULE -m pytest $dirs -q -p no:cacheprovider; \
   COVERAGE_FILE=/tmp/.coverage python -m coverage json -o /out/coverage.json; \
   COVERAGE_FILE=/tmp/.coverage python -m coverage report" > "$OUT/combined.out" 2>&1 || true
 end=$(date +%s)
 
-$NONET python - "$plan" "$n" "$((t1 - start))" "$((t2 - t1))" "$((end - start))" "$COVERAGE_WARNING" <<'PY' > "$OUT/summary.tmp"
+nonet python - "$plan" "$n" "$((t1 - start))" "$((t2 - t1))" "$((end - start))" "$COVERAGE_WARNING" <<'PY' > "$OUT/summary.tmp"
 import json, sys
 from pathlib import Path
 plan, batches, pyn_s, claude_s, total_s, warn_below = sys.argv[1:]

@@ -1,0 +1,99 @@
+{
+  "duplicates": [
+    {
+      "firstFile": {
+        "end": 245,
+        "endLoc": {
+          "column": 33,
+          "line": 245,
+          "position": 7918
+        },
+        "name": "order_pricing.py",
+        "start": 239,
+        "startLoc": {
+          "column": 4,
+          "line": 239,
+          "position": 7615
+        }
+      },
+      "format": "python",
+      "fragment": "    text = text + \"-\" * 40 + \"\\n\"\n    for line in order.lines:\n        name = line.product.name\n        if len(name) > 20:\n            name = name[:17] + \"...\"\n        text = text + name.ljust(20) + str(line.quantity).rjust(4) + (\"%.2f\" % line_total(line)).rjust(12) + \"\\n\"\n    text = text + \"-\" * 40 + \"\\n\"",
+      "isNew": false,
+      "kind": "exact",
+      "lines": 7,
+      "secondFile": {
+        "end": 266,
+        "endLoc": {
+          "column": 33,
+          "line": 266,
+          "position": 8928
+        },
+        "name": "order_pricing.py",
+        "start": 260,
+        "startLoc": {
+          "column": 4,
+          "line": 260,
+          "position": 8625
+        }
+      },
+      "tokens": 87
+    }
+  ],
+  "statistics": {
+    "detectionDate": "2026-12-13T18:18:33.155Z",
+    "formats": {
+      "python": {
+        "clones": 1,
+        "duplicatedLines": 7,
+        "duplicatedTokens": 87,
+        "lines": 305,
+        "newClones": 0,
+        "newDuplicatedLines": 0,
+        "percentage": 2.2950819672131146,
+        "percentageTokens": 3.9509536784741144,
+        "sources": 1,
+        "tokens": 2202
+      }
+    },
+    "total": {
+      "clones": 1,
+      "duplicatedLines": 7,
+      "duplicatedTokens": 87,
+      "lines": 305,
+      "newClones": 0,
+      "newDuplicatedLines": 0,
+      "percentage": 2.2950819672131146,
+      "percentageTokens": 3.9509536784741144,
+      "sources": 1,
+      "tokens": 2202
+    }
+  },
+  "summary": {
+    "by": "tokens",
+    "files": [
+      {
+        "bytes": 10423,
+        "complexity": 93,
+        "duplicatedLines": 14,
+        "duplicatedTokens": 174,
+        "format": "python",
+        "lines": 305,
+        "path": "order_pricing.py",
+        "tokens": 2202
+      }
+    ],
+    "folders": [
+      {
+        "bytes": 10423,
+        "complexity": 93,
+        "duplicatedLines": 14,
+        "files": 1,
+        "lines": 305,
+        "path": ".",
+        "tokens": 2202
+      }
+    ],
+    "totalFiles": 1,
+    "totalFolders": 1
+  }
+}
