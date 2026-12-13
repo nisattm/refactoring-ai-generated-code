@@ -18,6 +18,7 @@ from typing import Literal
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 SCHEMA_VERSION = 1
@@ -418,3 +419,6 @@ def fake_runner(job_id: str) -> None:
 
 
 RUNNER = fake_runner  # the engine's entry point replaces this (Fatima, #245)
+
+# The screens (tool/ui, Nisa) at /; mounted last, so every /api route above comes first
+app.mount("/", StaticFiles(directory=Path(__file__).resolve().parent.parent / "ui", html=True), name="ui")

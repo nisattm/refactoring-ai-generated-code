@@ -4,6 +4,7 @@ Run: docker run --rm -v "$PWD:/work" -w /work refactoring-env python -m pytest t
 """
 import os
 import time
+from pathlib import Path
 
 import pytest
 
@@ -39,6 +40,15 @@ def wait(client, job_id, seconds=10):
 
 def test_health(client):
     assert client.get("/api/health").json()["schema_version"] == 1
+
+
+def test_screens_are_served_at_the_root(client):
+    page = Path(__file__).resolve().parents[2] / "ui" / "index.html"
+    response = client.get("/")
+    assert response.status_code == 200 and response.headers["content-type"].startswith("text/html")
+    assert response.content == page.read_bytes()
+    assert client.get("/app.js").status_code == 200 and client.get("/style.css").status_code == 200
+    assert client.get("/api/jobs/job_missing").json()["error"]["code"] == "job_not_found"  # /api still comes first
 
 
 @pytest.mark.parametrize(("code", "filename", "problem"), [
