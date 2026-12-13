@@ -249,6 +249,8 @@ data: {"approach": "single", "module": "inventory", "step": "stopper", "attempt"
 | `tests` | `{"module": "inventory", "status": "done", "line_coverage": 91.0}` | "Testler üretiliyor / hazır" |
 | `step` | `{"approach", "module", "step", "attempt"}`; `step`: `refactor`, `waiting_tests`, `stopper`, `retry` | "refactor / stopper / deneme 2" |
 | `module_done` | `{"approach", "module", "outcome"}` | Zip'te modül sonucu tek tek gelir |
+| `candidate` | `{"approach", "module", "attempt", "round", "diff", "lines_changed", "signature_check"}`; `diff` orijinal modüle göre | Doğrulanmamış ön sonuç (stopper'dan önce) |
+| `candidate_metrics` | `{"approach", "module", "attempt", "round", "before", "after", "smells_before", "smells_after", "warnings"}` | Ön sonucun metrikleri (~10 sn sonra) |
 | `run_done` | `{"approach", "status"}` | Karşılaştırmada bir yaklaşım bitti |
 | `job_done` | `{"status"}` | Bitti; arayüz `GET /api/jobs/{id}` ile sonucu alır |
 | `error` | `{"code", "message"}` | Hata mesajı |
