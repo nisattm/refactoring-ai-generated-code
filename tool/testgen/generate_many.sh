@@ -1,7 +1,8 @@
 #!/bin/sh
 # Test generation for several modules of one code folder at the same time
 # (Week 8, test generation, task 5: zip / several modules). Each module runs
-# generate.sh in its own process; at most PARALLEL at once (default 3).
+# generate.sh in its own process; at most PARALLEL at once (default 3). The
+# Claude calls of all modules share CLAUDE_MAX slots (default 3, Işıl).
 #
 # Usage: sh tool/testgen/generate_many.sh <code folder> <modules|auto> <output folder> [pynguin seconds]
 #   modules  comma-separated module names (e.g. pricing,orders,shop.cart), or
@@ -26,6 +27,12 @@ if [ "$LIST" = auto ]; then
 fi
 [ -n "$LIST" ] || { echo "no modules"; exit 2; }
 echo "modules: $LIST (at most $PARALLEL at once)"
+
+# One set of Claude slots for the whole job: at most CLAUDE_MAX Claude calls at once over all modules
+CLAUDE_SLOTS=$OUT/.claude-slots
+rm -rf "$CLAUDE_SLOTS"
+mkdir -p "$CLAUDE_SLOTS"
+export CLAUDE_SLOTS
 
 start=$(date +%s)
 echo "$LIST" | tr ',' '\n' | xargs -P "$PARALLEL" -I{} \

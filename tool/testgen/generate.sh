@@ -23,10 +23,20 @@ CLAUDE_IMAGE=${CLAUDE_IMAGE:-refactoring-env}
 TEST_IMAGE=${TEST_IMAGE:-refactoring-env}   # tests and helper scripts: Python 3.14, as the refactored code
 ENV_FILE=${ENV_FILE:-.env}
 MODEL=${MODEL:-claude-sonnet-5-5}
+BATCH=${BATCH:-5}                     # functions per Claude call
+MAX_TESTS=${MAX_TESTS:-4}             # tests per function asked of Claude (output tokens = time and cost)
+CLAUDE_MAX=${CLAUDE_MAX:-3}           # Claude calls of the whole job at once (Işıl, 13 December)
+CLAUDE_TIMEOUT=${CLAUDE_TIMEOUT:-150} # seconds per call
+COVERAGE_WARNING=${COVERAGE_WARNING:-60}  # line coverage below this: coverage_warning (docs/tool-api.md 3.3)
 NAME=$(echo "$MODULE" | tr . _)
 NONET="docker run --rm -i --network none --read-only --tmpfs /tmp --tmpfs /home/gen:rw,mode=1777 -v $TOOL:/tool:ro -v $CODE:/code:ro -v $OUT:/out -w /tmp $TEST_IMAGE"
 
 [ -f "$ENV_FILE" ] || { echo "token file $ENV_FILE not found (docs/environment.md, 4a)"; exit 2; }
+if [ -z "${CLAUDE_SLOTS:-}" ]; then   # run alone: own slots, cleared from an earlier interrupted run
+  CLAUDE_SLOTS=$OUT/.claude-slots
+  rm -rf "$CLAUDE_SLOTS"
+fi
+rm -f "$OUT/summary.json"   # the engine takes a parsing summary.json as "tests ready"
 start=$(date +%s)
 
 # 1. Pynguin + stable tests
@@ -34,25 +44,47 @@ sh "$TOOL/run_pynguin.sh" "$CODE" "$MODULE" "$OUT" "$SECONDS_MAX" > "$OUT/run_py
 t1=$(date +%s)
 
 # 2. Targets for Claude (uncovered functions, or all of them: plan B)
+rm -rf "$OUT/claude"
 mkdir -p "$OUT/claude"
 if [ -s "$OUT/stable/test_$NAME.py" ] && [ -f "$OUT/stable/coverage.json" ]; then
   plan=pynguin+claude
-  n=$($NONET python /tool/claude_tests.py --code /code --module "$MODULE" --out /out/claude --coverage /out/stable/coverage.json)
+  n=$($NONET python /tool/claude_tests.py --code /code --module "$MODULE" --out /out/claude --batch "$BATCH" --max-tests "$MAX_TESTS" \
+      --coverage /out/stable/coverage.json)
 else
   plan=claude-only
-  n=$($NONET python /tool/claude_tests.py --code /code --module "$MODULE" --out /out/claude --all)
+  n=$($NONET python /tool/claude_tests.py --code /code --module "$MODULE" --out /out/claude --batch "$BATCH" --max-tests "$MAX_TESTS" --all)
 fi
 
-# 3. Claude writes tests (separate call, never sees the refactoring)
-claude_status=skipped
+# 3. Claude writes tests (separate calls, never see the refactoring): one call per batch of at most
+#    BATCH functions, in parallel, but at most CLAUDE_MAX calls of the whole job at once. The slots are
+#    folders in CLAUDE_SLOTS (mkdir is atomic); generate_many.sh gives all modules the same folder.
+claude_call() {
+  while :; do
+    slot=1
+    while [ "$slot" -le "$CLAUDE_MAX" ]; do
+      if mkdir "$CLAUDE_SLOTS/$slot" 2>/dev/null; then
+        docker run --rm --env-file "$ENV_FILE" -e DISABLE_AUTOUPDATER=1 \
+          -v "$CODE:/work/code:ro" -v "$OUT/claude:/work/out" -w /work "$CLAUDE_IMAGE" \
+          timeout "$CLAUDE_TIMEOUT" claude -p "$(cat "$OUT/claude/prompt_$1.txt")" --model "$MODEL" \
+            --tools Read,Write --allowedTools Read,Write --permission-mode dontAsk --output-format json \
+          > "$OUT/claude/claude_$1.json" 2> "$OUT/claude/claude_$1.err"
+        echo $? > "$OUT/claude/status_$1"
+        rmdir "$CLAUDE_SLOTS/$slot"
+        return 0
+      fi
+      slot=$((slot + 1))
+    done
+    sleep 1
+  done
+}
+
 if [ "$n" -gt 0 ]; then
   set +e
-  docker run --rm --env-file "$ENV_FILE" -e DISABLE_AUTOUPDATER=1 \
-    -v "$CODE:/work/code:ro" -v "$OUT/claude:/work/out" -w /work "$CLAUDE_IMAGE" \
-    timeout 150 claude -p "$(cat "$OUT/claude/prompt.txt")" --model "$MODEL" \
-      --tools Read,Write --allowedTools Read,Write --permission-mode dontAsk --output-format json \
-    > "$OUT/claude/claude.json" 2> "$OUT/claude/claude.err"
-  claude_status=$?
+  mkdir -p "$CLAUDE_SLOTS"
+  i=1
+  while [ "$i" -le "$n" ]; do claude_call "$i" & i=$((i + 1)); done
+  wait
+  $NONET python /tool/claude_tests.py --code /code --module "$MODULE" --out /out/claude --merge > /dev/null
   set -e
   if [ -s "$OUT/claude/test_${NAME}_claude.py" ]; then
     $NONET python /tool/stabilize.py "/out/claude/test_${NAME}_claude.py" --code /code --module "$MODULE" \
@@ -71,22 +103,50 @@ dirs=""
   COVERAGE_FILE=/tmp/.coverage python -m coverage report" > "$OUT/combined.out" 2>&1 || true
 end=$(date +%s)
 
-$NONET python - "$plan" "$claude_status" "$n" "$((t1 - start))" "$((t2 - t1))" "$((end - start))" <<'PY' > "$OUT/summary.json"
+$NONET python - "$plan" "$n" "$((t1 - start))" "$((t2 - t1))" "$((end - start))" "$COVERAGE_WARNING" <<'PY' > "$OUT/summary.tmp"
 import json, sys
 from pathlib import Path
-plan, claude_status, targets, pyn_s, claude_s, total_s = sys.argv[1:]
+plan, batches, pyn_s, claude_s, total_s, warn_below = sys.argv[1:]
 out = Path("/out")
 def load(p):
     p = out / p
-    return json.loads(p.read_text()) if p.is_file() else None
+    try:
+        return json.loads(p.read_text())
+    except (OSError, ValueError):
+        return None
 pyn, cl, cov = load("stable/summary.json"), load("claude/stable/summary.json"), load("coverage.json")
+calls = []
+for i in range(1, int(batches) + 1):
+    answer = load(f"claude/claude_{i}.json") or {}
+    usage = answer.get("usage") or {}
+    status = (out / f"claude/status_{i}").read_text().strip() if (out / f"claude/status_{i}").is_file() else None
+    calls.append({
+        "batch": i, "exit": int(status) if status and status.lstrip("-").isdigit() else status,
+        "timed_out": status == "124", "is_error": answer.get("is_error"),
+        "seconds": round(answer["duration_ms"] / 1000, 1) if answer.get("duration_ms") else None,
+        "usd": answer.get("total_cost_usd"),
+        "tokens": {k: usage.get(k) for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+                                             "cache_read_input_tokens")},
+    })
+line = cov and round(cov["totals"]["percent_covered"], 1)
+kept = {"pynguin": (pyn or {}).get("tests_kept") or 0, "claude": (cl or {}).get("tests_kept") or 0}
 print(json.dumps({
+    # fields of docs/tool-api.md, 3.3 (tests)
+    "status": "done" if sum(kept.values()) else "failed",
     "plan": plan,
+    "kept": kept,
+    "dropped": len((pyn or {}).get("tests_dropped") or []) + len((cl or {}).get("tests_dropped") or []),
+    "line_coverage": line,
+    "coverage_warning": line is None or line < float(warn_below),
+    "seconds": int(total_s),
+    # details
     "pynguin": {"tests_kept": pyn and pyn["tests_kept"], "line_coverage": pyn and pyn["line_coverage"], "seconds": int(pyn_s)},
-    "claude": {"targets": int(targets), "status": claude_status, "tests_generated": cl and cl["tests_generated"],
-               "tests_kept": cl and cl["tests_kept"], "tests_dropped": cl and cl["tests_dropped"], "seconds": int(claude_s)},
-    "line_coverage": cov and round(cov["totals"]["percent_covered"], 1),
+    "claude": {"targets": len(load("claude/targets.json") or []), "batches": int(batches), "calls": calls,
+               "usd": round(sum(c["usd"] or 0 for c in calls), 4),
+               "tests_generated": cl and cl["tests_generated"], "tests_kept": cl and cl["tests_kept"],
+               "tests_dropped": cl and cl["tests_dropped"], "seconds": int(claude_s)},
     "total_seconds": int(total_s),
 }, indent=2))
 PY
+mv "$OUT/summary.tmp" "$OUT/summary.json"   # whole file at once: the engine waits for it to parse
 cat "$OUT/summary.json"
