@@ -63,9 +63,9 @@ Plan: örnek kodlar önbellekten açılır; canlı olarak bir değerlendirme ve 
 
 1. **Giriş ekranı** (1 dk). `order_pricing.py`'yi ".py dosyası aç" ile aç: satır sayacı (306 / 1.000), yaklaşım ve model seçimi, zip'in Aşama 3 olduğu.
 2. **Değerlendirme** (1 dk). "Değerlendir": metrik kartları, en sorunlu fonksiyonlar (tıklayınca koddaki satırlar işaretlenir ve "neden" açılır), smell listesi. Desteklenmeyen kod örneği: `import numpy` yazıp göster ("Refactor et" kapanır).
-3. **Canlı hızlı refactor** (4 dk). Single + Standart ile "Refactor et". İlerleme ekranı: testler ve refactor aynı anda; refactor bitince turuncu **ön sonuç** (doğrulanmamış fark) gelir, stopper testleri bitince sonuç açılır. Beklerken Geçmiş'i göster: iş "çalışıyor" görünür, sayfadan çıkıp geri gelinebilir.
+3. **Canlı hızlı refactor** (4 dk). Tek seferde (Single) + Dengeli (Sonnet) ile "Refactor et". İlerleme ekranı: testler ve refactor aynı anda; refactor bitince turuncu **ön sonuç** (doğrulanmamış fark) gelir, stopper testleri bitince sonuç açılır. Beklerken Geçmiş'i göster: iş "çalışıyor" görünür, sayfadan çıkıp geri gelinebilir.
 4. **Sonuç** (2 dk). Yan yana fark (Monaco), metrikler önce → sonra (MI'da yüksek, diğerlerinde düşük iyi), testler ve kapsam, imza kontrolü, adım süreleri, tahmini maliyet. Değişiklikleri tek tek kabul/ret: birini reddet → "bu birleşim testlerden geçmedi" uyarısı.
-5. **Karşılaştırma, önbellekten** (2 dk). Aynı dosyanın üç yaklaşımla sonucu yan yana (önceden koşulmuş, "önbellekten" etiketiyle anında açılır). Multi-Agent kartında Reviewer satırı.
+5. **Karşılaştırma, önbellekten** (2 dk). Aynı dosyanın üç yaklaşımla sonucu yan yana (önceden koşulmuş, "önbellekten" etiketiyle anında açılır). İnceleme ile (Multi-Agent) kartında İnceleme satırı.
 6. **Hafta 7 sonuçlarıyla bağlantı.** Deney dashboard'u (`experiments/dashboard.py`) ayrı kalır; araçla yapılan refactor'lar deney sonucu değildir (`runs.csv`'ye yazılmaz).
 
 Canlı adım için yedek: aynı dosyanın önbellekteki sonucu (adım 5'teki gibi anında açılır).
@@ -78,7 +78,7 @@ Koşulacak işler (her biri bir kez; Max kotası harcar):
 
 | Dosya | İş |
 |---|---|
-| `tool/samples/single/order_pricing.py` | Hızlı: Single, Standart |
+| `tool/samples/single/order_pricing.py` | Tek yöntem: Tek seferde (Single), Dengeli (Sonnet) |
 | `tool/samples/single/order_pricing.py` | Karşılaştırma (Single, Iterative, Multi-Agent) |
 | `tool/samples/single/gradebook.py` | Hızlı: Iterative, Standart |
 | `tool/samples/single/gradebook.py` | Karşılaştırma |

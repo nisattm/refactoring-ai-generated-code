@@ -12,10 +12,10 @@ let hunkWidgetCount = 0; // Monaco content widget ids must be unique per page
 // What the version with every change accepted passed: the stopper with tests, or (no test ran: 0 of 0 or the
 // engine's no_tests) only the signature check. Any other choice passed nothing.
 const PICK_TEXT = {
-  tested: {default: "Varsayılan: hepsi kabul (testlerden ve imza kontrolünden geçen hal).",
-           warning: "Bu birleşim testlerden geçmedi: yalnızca tümü kabul edilmiş hali stopper'dan geçti."},
-  untested: {default: "Varsayılan: hepsi kabul (kabul edilen hal; testler koşulmadı, yalnızca imza kontrolünden geçti).",
-             warning: "Bu birleşim hiçbir kontrolden geçmedi: yalnızca tümü kabul edilmiş hali imza kontrolünden geçti (testler koşulmadı)."},
+  tested: {default: "Varsayılan: hepsi kabul. Testlerden ve imza kontrolünden geçen hal budur.",
+           warning: "Bu seçim test edilmedi. Yalnızca hepsi kabul edilmiş hal testlerden geçti."},
+  untested: {default: "Varsayılan: hepsi kabul. Test koşulmadı; bu hal yalnızca imza kontrolünden geçti.",
+             warning: "Bu seçim hiç kontrol edilmedi. Yalnızca hepsi kabul edilmiş hal imza kontrolünden geçti."},
 };
 
 /** The controls of one diff. renderDiff (app.js) calls exactly one of useMonaco, useUnified or disable. tested:
@@ -30,7 +30,7 @@ function hunkPicker(file, original, modified, tested) {
   const count = el("span", {class: "hunk-count", "aria-live": "polite"});
   const acceptAll = el("button", {type: "button", class: "ghost small", text: "Tümünü kabul et"});
   const rejectAll = el("button", {type: "button", class: "ghost small", text: "Tümünü reddet"});
-  const download = el("button", {type: "button", class: "primary small", text: "Seçilenlerle dosyayı indir"});
+  const download = el("button", {type: "button", class: "primary small", text: "Seçilenlerle indir"});
   const warning = el("p", {class: "banner warn hunk-warning", role: "status", hidden: true, text: texts.warning});
   const note = el("p", {class: "muted small hunk-note", text: "Değişiklikler hazırlanıyor…"});
   const list = el("ol", {class: "hunk-list"});
@@ -52,8 +52,9 @@ function hunkPicker(file, original, modified, tested) {
     details.hidden = true;
     warning.hidden = true;
     count.textContent = "";
-    if (reason === null) node.hidden = true; // no diff at all
-    else note.textContent = `Değişiklikler tek tek seçilemiyor: ${reason}.`;
+    bar.hidden = true; // nothing to accept, reject or download
+    if (reason === null) node.hidden = true; // no diff at all, or the diff's own note says why
+    else note.textContent = `Değişiklikler tek tek seçilemiyor: ${lower(reason.slice(0, 1))}${reason.slice(1)}.`;
   }
 
   /** found: [{oFrom, oTo, mFrom, mTo}] as 0-based, end-exclusive line ranges of the original and the new text. */
@@ -68,8 +69,9 @@ function hunkPicker(file, original, modified, tested) {
     merge = mergeWith;
     reveal = revealWith;
     paint = paintWith || (() => {});
-    note.textContent = `${texts.default} Reddedilen değişiklik indirilen dosyada orijinal haliyle kalır.`;
+    note.textContent = `${texts.default} Reddedilen değişiklik dosyada eski haliyle kalır.`;
     setEnabled(true);
+    bar.hidden = false;
     details.hidden = false;
     renderList(before.split("\n"), after.split("\n"));
     update();
@@ -100,7 +102,7 @@ function hunkPicker(file, original, modified, tested) {
 
   function update() {
     const taken = accepted.filter(Boolean).length;
-    count.textContent = `Kabul: ${taken} / ${changes.length} değişiklik`;
+    count.textContent = `${taken} / ${changes.length} değişiklik kabul`;
     warning.hidden = taken === changes.length;
     list.querySelectorAll("input[type=checkbox]").forEach((box, i) => {
       box.checked = accepted[i];

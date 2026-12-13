@@ -15,26 +15,26 @@ function isCompareJob(job) {
 
 // ---------------------------------------------------------------- the choice (input and evaluation screens)
 
+/** The input screen's switch "Tek yöntem / Üç yöntemi karşılaştır" (radio #compare) and the evaluation screen's box
+    (.compare-toggle) show one setting. */
 function compareChosen() {
   return $("compare").checked;
 }
 
-/** "Single · Standart (Sonnet)" or "Karşılaştırma: Single, Iterative, Multi-Agent (hafif) · …" on the evaluation screen. */
+/** "Tek seferde (Single) · Dengeli (Sonnet)" or "Üç yöntem · Dengeli (Sonnet)" on the evaluation screen. */
 function showChoice() {
   const model = MODEL_TEXT[selected("model")];
   const compared = compareChosen();
-  $("eval-choice").textContent = compared
-    ? `Karşılaştırma: ${["single", "iterative", "multiagent"].map((a) => APPROACH_TEXT[a]).join(", ")} · ${model}`
-    : `${APPROACH_TEXT[selected("approach")]} · ${model}`;
+  $("eval-choice").textContent = compared ? `Üç yöntem · ${model}` : `${approachLabel(selected("approach"))} · ${model}`;
   $("refactor").textContent = compared ? "Karşılaştırmayı başlat" : "Refactor et";
   $("approach-note").hidden = !compared;
-  for (const input of document.querySelectorAll('input[name="approach"]')) {
-    input.closest("label").classList.toggle("is-muted", compared); // the approach is not used in a comparison
-  }
+  $("approach-group").disabled = compared; // the approach is not used in a comparison; its value is kept
 }
 
 function setCompare(checked) {
   for (const toggle of document.querySelectorAll(".compare-toggle")) toggle.checked = checked;
+  $("compare").checked = checked;
+  $("mode-quick").checked = !checked;
   showChoice();
 }
 
@@ -59,7 +59,7 @@ function compareSummaryStep(finished) {
   const approaches = approachesOf(state.job);
   const done = approaches.filter((a) => state.progress.lanes[a] && state.progress.lanes[a].finished).length;
   const started = approaches.some((a) => state.progress.lanes[a] && state.progress.lanes[a].step);
-  return {label: "Üç yaklaşım", state: finished || done === approaches.length ? "done" : started ? "active" : "pending",
+  return {label: "Üç yöntem", state: finished || done === approaches.length ? "done" : started ? "active" : "pending",
           detail: `${done} / ${approaches.length} bitti · aynı testler`};
 }
 
@@ -71,14 +71,14 @@ function renderLanes(finished) {
     const steps = approachSteps(lane, ended, approach);
     steps.push({label: "Bitti", state: lane.finished === "done" ? "done" : lane.finished ? "error" : finished ? "error" : "pending",
                 detail: lane.finished ? (lane.finished === "done" ? "" : STATUS_TEXT[lane.finished] || lane.finished)
-                  : finished ? "yaklaşım bitmeden iş durdu" : ""});
+                  : finished ? "iş durdu" : ""});
     if (ended) {
       for (const item of steps) if (item.state === "active") item.state = "done";
     }
-    const list = el("ol", {class: "steps", "aria-label": `${APPROACH_TEXT[approach] || approach} adımları`});
+    const list = el("ol", {class: "steps", "aria-label": `${APPROACH_TEXT[approach] || approach}: adımlar`});
     renderStepList(list, steps);
-    return el("section", {class: "panel lane", "aria-label": APPROACH_TEXT[approach] || approach},
-      el("div", {class: "lane-head"}, el("h3", {text: APPROACH_TEXT[approach] || approach}), laneBadge(lane, finished)),
+    return el("section", {class: "panel lane", "aria-label": approachLabel(approach)},
+      el("div", {class: "lane-head"}, approachHeading("h3", approach), laneBadge(lane, finished)),
       list, lanePreview(approach)); // preview.js
   }));
 }
@@ -140,7 +140,7 @@ function renderCompare(job, container, original) {
   });
   const best = bestValues(entries);
   const detail = el("div", {class: "compare-detail", "aria-live": "polite"},
-    el("p", {class: "empty", text: "Bir kartı seçince o yaklaşımın farkı ve ayrıntıları burada açılır."}));
+    el("p", {class: "empty", text: "Farkı ve ayrıntıları görmek için bir kart seçin."}));
   const cards = el("div", {class: "compare-cards"});
   const open = (entry) => {
     for (const card of cards.querySelectorAll(".compare-card")) {
@@ -149,8 +149,9 @@ function renderCompare(job, container, original) {
       card.querySelector(".card-open").setAttribute("aria-pressed", String(chosen));
     }
     disposeEditors(); // one diff editor at a time
-    detail.replaceChildren(el("h3", {class: "run-title", text: `${APPROACH_TEXT[entry.approach] || entry.approach}: ayrıntı`}));
-    if (!entry.modules.length) detail.append(el("p", {class: "empty", text: "Bu yaklaşımın sonucu yok."}));
+    detail.replaceChildren(approachHeading("h3", entry.approach));
+    detail.firstChild.classList.add("run-title");
+    if (!entry.modules.length) detail.append(el("p", {class: "empty", text: "Sonuç yok."}));
     for (const module of entry.modules) {
       detail.append(renderModule(job, entry.run, module, entry.modules.length === 1 ? original : null));
     }
@@ -160,25 +161,24 @@ function renderCompare(job, container, original) {
   };
   for (const entry of entries) cards.append(compareCard(job, entry, best, () => open(entry)));
   container.append(
-    el("p", {class: "muted", text: "Üç yaklaşım aynı kod, aynı model ve aynı üretilen testlerle koştu. Her değerin en iyisi işaretli" +
+    el("p", {class: "muted", text: "Aynı kod, aynı model, aynı testler. Her satırın en iyi değeri işaretli" +
       (entries.some((e) => e.module && e.module.outcome === "accepted" && !testsRan(e.module))
-        ? "; testleri koşulmayan sonuç \"en iyi\" sayılmaz." : ".")}),
+        ? "; testi koşulmayan sonuç sayılmaz." : ".")}),
     cards, detail);
 }
 
 function compareCard(job, entry, best, open) {
   const {approach, run, module} = entry;
-  const name = APPROACH_TEXT[approach] || approach;
-  const card = el("article", {class: "panel compare-card", "data-approach": approach, "aria-label": name});
+  const card = el("article", {class: "panel compare-card", "data-approach": approach, "aria-label": approachLabel(approach)});
   const outcome = module ? module.outcome : null;
   const badge = module
     ? el("span", {class: `badge ${outcome === "accepted" ? "good" : outcome ? "bad" : ""}`, text: OUTCOME_TEXT[outcome] || outcome || "—"})
     : el("span", {class: `badge ${run && run.status === "done" ? "" : "bad"}`,
                   text: run ? STATUS_TEXT[run.status] || run.status || "—" : "Sonuç yok"});
-  card.append(el("div", {class: "card-head"}, el("h3", {text: name}), badge));
+  card.append(el("div", {class: "card-head"}, approachHeading("h3", approach), badge));
 
   if (!run) {
-    card.append(el("p", {class: "empty", text: job.status === "done" ? "Bu yaklaşımın sonucu gelmedi." : "İş bu yaklaşım bitmeden durdu."}));
+    card.append(el("p", {class: "empty", text: job.status === "done" ? "Sonuç gelmedi." : "İş bu yöntem bitmeden durdu."}));
   } else if (!module) {
     // several modules (a project): their outcomes; the values are compared per file, not here
     card.append(el("ul", {class: "plain"}, entry.modules.map((m) =>
@@ -186,7 +186,7 @@ function compareCard(job, entry, best, open) {
   } else {
     if (isNumber(module.attempts)) card.append(el("p", {class: "muted small", text: `Deneme ${module.attempts} / 3`}));
     if (outcome === "accepted" && !testsRan(module)) { // app.js: 0 of 0 and the warning no_tests are no test run
-      card.append(el("p", {class: "banner warn small", text: "Testler koşulmadı: davranış testlerle kontrol edilmedi."}));
+      card.append(el("p", {class: "banner warn small", text: "Test koşulmadı: davranış testlerle kontrol edilmedi."}));
     }
     if (outcome === "accepted") card.append(cardMetrics(module, approach, best));
     else {
@@ -199,7 +199,7 @@ function compareCard(job, entry, best, open) {
   if (reviewer) card.append(reviewer);
 
   const button = el("button", {type: "button", class: "card-open", "aria-pressed": "false",
-                               disabled: !entry.modules.length, text: "Farkı ve ayrıntıları göster"});
+                               disabled: !entry.modules.length, text: "Ayrıntıyı göster"});
   button.addEventListener("click", open);
   card.append(button);
   // the whole card answers a mouse click; the button is the keyboard's way
@@ -236,7 +236,7 @@ function cardFacts(entry, best) {
   const {approach, module} = entry;
   const items = [];
   if (module && module.outcome !== "accepted" && !stopperRan(module)) {
-    items.push(["Stopper", el("span", {class: "muted", text: "hiçbir deneme ulaşmadı"})]);
+    items.push(["Kontrol", el("span", {class: "muted", text: "hiçbir deneme ulaşmadı"})]);
   } else if (module) {
     // as the Stage 1 card: a module that was not accepted shows its last attempt, never in green
     const last = module.outcome !== "accepted";
@@ -244,7 +244,7 @@ function cardFacts(entry, best) {
     const counts = `${INTEGER.format(run.passed || 0)} geçti · ${INTEGER.format(run.failed || 0)} kaldı`;
     items.push([last ? "Testler (son deneme)" : "Testler", testsRan(module)
       ? el("span", {class: run.failed ? "bad-text" : last ? null : "good-text", text: counts})
-      : el("span", {class: "warn-text", text: "Hiç test koşulmadı"})]);
+      : el("span", {class: "warn-text", text: "koşulmadı"})]);
     const check = module.signature_check;
     const changed = check && Array.isArray(check.changed) ? check.changed : [];
     items.push([last ? "İmza (son deneme)" : "İmza", !check ? el("span", {class: "muted", text: "bilgi yok"})
@@ -253,7 +253,7 @@ function cardFacts(entry, best) {
   }
   const seconds = secondsOf(entry), cost = costOf(entry);
   items.push(["Süre", el("span", null, duration(seconds), bestMark(best, "seconds", approach))]);
-  items.push(["Maliyet", el("span", null, isNumber(cost.usd) ? USD.format(cost.usd) : "—", bestMark(best, "usd", approach))]);
+  items.push(["Maliyet (tahmini)", el("span", null, isNumber(cost.usd) ? USD.format(cost.usd) : "—", bestMark(best, "usd", approach))]);
   return el("dl", {class: "card-facts"}, items.flatMap(([term, value]) => [el("dt", {text: term}), el("dd", null, value)]));
 }
 
@@ -266,7 +266,7 @@ function cardReviewer(info) {
   if (info.stopped_at_cap) parts.push("ikinci geri göndermede durduruldu");
   if (isNumber(info.kept_round)) parts.push(`tutulan tur ${info.kept_round}`);
   if (typeof info.findings === "string") parts.push(FINDINGS_TEXT[info.findings] || info.findings);
-  return parts.length ? el("p", {class: "muted small reviewer", text: `Reviewer: ${parts.join(" · ")}`}) : null;
+  return parts.length ? el("p", {class: "muted small reviewer", text: `İnceleme: ${parts.join(" · ")}`}) : null;
 }
 
 // ---------------------------------------------------------------- wiring
@@ -274,6 +274,9 @@ function cardReviewer(info) {
 document.addEventListener("DOMContentLoaded", () => {
   for (const toggle of document.querySelectorAll(".compare-toggle")) {
     toggle.addEventListener("change", () => setCompare(toggle.checked));
+  }
+  for (const input of document.querySelectorAll('input[name="mode"]')) {
+    input.addEventListener("change", () => setCompare(compareChosen()));
   }
   for (const input of document.querySelectorAll('input[name="approach"], input[name="model"]')) {
     input.addEventListener("change", showChoice);

@@ -22,15 +22,15 @@
    is only the one of the result screen. When the stopper has decided, the preview gives way to a neutral line. */
 
 const PREVIEW_TEXT = {
-  pending: "Ön sonuç — testler henüz bitmedi, doğrulanmadı",
-  signature: "Ön sonuç — arayüz değişti, bu hal kabul edilmeyecek",
-  rejected: "Bu deneme testlerden geçmedi, geri alındı",
-  rejectedSignature: "Arayüz değiştiği için bu deneme geri alındı",
-  decided: "Stopper bu tur için karar verdi; hangi turun tutulduğu sonuçta görünür",
-  accepted: "Sonuç geldi: kabul edildi; kabul edilen kod sonuç ekranında",
-  unchanged: "Sonuç geldi: kod değiştirilmeden bırakıldı",
-  failed: "Sonuç geldi: modül refactor edilemedi",
-  stopped: "İş bitmeden durdu: ön sonuç doğrulanmadı",
+  pending: "Ön sonuç · doğrulanmadı, testler sürüyor",
+  signature: "Ön sonuç · imzalar değişti, kabul edilmeyecek",
+  rejected: "Testlerden geçmedi, geri alındı",
+  rejectedSignature: "İmzalar değiştiği için geri alındı",
+  decided: "Bu tur kontrol edildi; tutulan tur sonuçta görünür",
+  accepted: "Modül kabul edildi; kabul edilen kod sonuç ekranında",
+  unchanged: "Kod değiştirilmedi",
+  failed: "Modül refactor edilemedi",
+  stopped: "İş durdu; ön sonuç doğrulanmadı",
 };
 // never "good": a preview is not a result (neutral = the plain banner)
 const PREVIEW_KIND = {pending: "warn", signature: "bad", rejected: "bad", rejectedSignature: "bad", decided: "",
@@ -98,7 +98,7 @@ function takePreview(name, data) {
     // a new candidate replaces the last one; stopperSeen: a stopper step of this candidate came
     previews[key] = {...event, verdict, metrics: metricsOf(event), node: null, stopperSeen: false};
     const who = isCompareJob(state.job) ? `${APPROACH_TEXT[key] || key}: ` : "";
-    log(data.at, `${who}Ön sonuç geldi (${placeOf(event)}); testler henüz bitmedi`, verdict === "signature" ? "bad" : null);
+    log(data.at, `${who}Ön sonuç (${placeOf(event)}), doğrulanmadı`, verdict === "signature" ? "bad" : null);
     renderPreviews();
     return true;
   }
@@ -157,7 +157,7 @@ function previewNode(preview, open) {
     ? {add: preview.lines.added, del: preview.lines.removed}
     : {add: counted.filter((l) => l.type === "+").length, del: counted.filter((l) => l.type === "-").length};
   const diff = el("details", {class: "preview-diff", open: open || null},
-    el("summary", null, "Ön sonucun farkı ", files || preview.lines ? el("span", {class: "diff-stats"}, `+${lines.add} −${lines.del}`) : null),
+    el("summary", null, "Fark ", files || preview.lines ? el("span", {class: "diff-stats"}, `+${lines.add} −${lines.del}`) : null),
     renderUnifiedDiff(preview.diff, files));
   preview.node = el("section", {class: "preview", "aria-live": "polite"},
     el("p", {class: "preview-label"}), el("div", {class: "preview-signature"}), el("div", {class: "preview-metrics"}), diff);

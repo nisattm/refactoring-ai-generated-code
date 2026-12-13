@@ -26,53 +26,55 @@ const METRICS = [
 const METRIC_NAME = Object.fromEntries(METRICS.map((m) => [m.key, m.name]));
 
 const PROBLEM_TEXT = {
-  not_python: "Yalnızca Python dosyaları desteklenir; dosya adı .py ile bitmeli.",
-  syntax_error: "Kodda sözdizimi hatası var; Python bu kodu ayrıştıramadı.",
-  unsupported_import: "Standart kütüphane dışında bir modül içe aktarılıyor. Test ve refactor konteynerlerinde ağ olmadığı için yalnızca standart kütüphane desteklenir.",
-  too_many_lines: "Kod 1.000 satır sınırını aşıyor.",
+  not_python: "Yalnızca .py dosyaları desteklenir.",
+  syntax_error: "Sözdizimi hatası: Python kodu ayrıştıramadı.",
+  unsupported_import: "Standart kütüphane dışında bir modül kullanılıyor. Konteynerlerde ağ olmadığı için yalnızca standart kütüphane desteklenir.",
+  too_many_lines: "1.000 satır sınırı aşıldı.",
   empty: "Kod boş.",
 };
 
 const REASON_TEXT = {
-  tests_failed: "Testler geçmedi. Hiçbir deneme kabul edilmedi; son deneme üretilen testlerden geçemedi. Kod değiştirilmeden bırakıldı.",
-  signature_changed: "Genel arayüz değişti. Hiçbir deneme kabul edilmedi; son deneme public fonksiyon ya da sınıf imzalarını değiştirdi. Kod değiştirilmeden bırakıldı.",
-  no_change: "Claude kodda değişiklik yapmadı; kod olduğu gibi kaldı.",
-  timeout: "Zaman aşımı. Hiçbir denemenin Claude çağrısı süresi içinde bitmedi.",
-  call_error: "Claude çağrısı çalışmadı. Hiçbir denemenin çağrısı başarılı olmadı.",
-  limit: "Kullanım sınırı doldu. İş bu modül bitmeden durdu; aynı iş daha sonra yeniden başlatılabilir.",
-  cancelled: "İş iptal edildi. Bu modül bitmeden durdu.",
+  tests_failed: "Hiçbir deneme kabul edilmedi; son deneme testlerden geçmedi. Kod değiştirilmedi.",
+  signature_changed: "Hiçbir deneme kabul edilmedi; son deneme public imzaları değiştirdi. Kod değiştirilmedi.",
+  no_change: "Claude kodu değiştirmedi.",
+  timeout: "Zaman aşımı: hiçbir denemenin Claude çağrısı süresinde bitmedi.",
+  call_error: "Claude çağrısı hiçbir denemede başarılı olmadı.",
+  limit: "Kullanım sınırı doldu; iş bu modül bitmeden durdu. Daha sonra yeniden başlatılabilir.",
+  cancelled: "İptal edildi; bu modül bitmeden durdu.",
 };
 
 const ERROR_TEXT = {
-  submission_not_found: "Bu değerlendirme bulunamadı (servis verisi silinmiş olabilir).",
+  submission_not_found: "Değerlendirme bulunamadı (servis verisi silinmiş olabilir).",
   job_not_found: "Bu iş bulunamadı.",
-  unsupported_submission: "Kodda sorun var; refactor başlatılamaz.",
+  unsupported_submission: "Bu kod desteklenmiyor; refactor başlatılamaz.",
   unknown_module: "Seçilen modül bu kodda yok.",
-  invalid_request: "Servis isteği geçersiz buldu.",
+  invalid_request: "Geçersiz istek.",
   too_large: "Kod çok büyük.",
-  docker_unavailable: "Docker çalışmıyor; Docker Desktop'ı açıp yeniden deneyin.",
+  docker_unavailable: "Docker çalışmıyor. Docker Desktop'ı açıp yeniden deneyin.",
   token_missing: "Claude token dosyası (.env) bulunamadı.",
   job_finished: "İş zaten bitmişti.",
-  interrupted: "Servis, iş çalışırken durdu; iş yarıda kaldı.",
+  interrupted: "Servis iş sırasında durdu; iş yarıda kaldı.",
   internal: "Beklenmeyen bir hata oluştu.",
-  network: "Servise ulaşılamadı. Servis çalışıyor mu?",
+  network: "Servise ulaşılamadı.",
 };
 
 const STATUS_TEXT = {
-  queued: "Sırada bekliyor",
+  queued: "Sırada",
   running: "Çalışıyor",
-  waiting_quota: "Kota doldu, pencere açılınca devam edecek",
+  waiting_quota: "Kota bekleniyor",
   done: "Bitti",
-  failed: "Hata ile bitti",
+  failed: "Hatayla bitti",
   cancelled: "İptal edildi",
 };
 
-const OUTCOME_TEXT = {accepted: "Kabul edildi", unchanged: "Değişmeden bırakıldı", failed: "Çalışmadı"};
+const OUTCOME_TEXT = {accepted: "Kabul edildi", unchanged: "Değiştirilmedi", failed: "Başarısız"};
 // RunResult.modules[].warnings other than metrics_worse and no_tests, which get their own banners
 const WARNING_TEXT = {};
-const APPROACH_TEXT = {single: "Single", iterative: "Iterative", multiagent: "Multi-Agent (hafif)"};
-const MODEL_TEXT = {sonnet: "Standart (Sonnet)", haiku: "Hızlı (Haiku)", opus: "Opus"};
-const PLAN_TEXT = {"pynguin+claude": "Pynguin + Claude testleri", "claude-only": "yalnızca Claude testleri (B planı)"};
+// Plain names first; the technical name (as in the paper and the engine) is secondary
+const APPROACH_TEXT = {single: "Tek seferde", iterative: "Adım adım", multiagent: "İnceleme ile"};
+const APPROACH_TECH = {single: "Single", iterative: "Iterative", multiagent: "Multi-Agent"};
+const MODEL_TEXT = {sonnet: "Dengeli (Sonnet)", haiku: "Hızlı (Haiku)", opus: "En güçlü (Opus)"};
+const PLAN_TEXT = {"pynguin+claude": "Pynguin + Claude testleri", "claude-only": "yalnızca Claude testleri"};
 // Function parts of the problem score (docs/tool-api.md, section 7)
 const SCORE_PART_TEXT = {
   cc: "Döngüsel karmaşıklık (CC)",
@@ -84,11 +86,17 @@ const SCORE_PART_TEXT = {
 // ---------------------------------------------------------------- small helpers
 
 const $ = (id) => document.getElementById(id);
+/** "Tek seferde (Single)"; an approach the screen does not know is shown as it comes. */
+const approachLabel = (approach) => APPROACH_TEXT[approach] ? `${APPROACH_TEXT[approach]} (${APPROACH_TECH[approach]})` : approach;
+/** A heading with the plain name and the technical name beside it, quieter. */
+const approachHeading = (tag, approach) => el(tag, null, APPROACH_TEXT[approach] || approach,
+  APPROACH_TECH[approach] ? el("span", {class: "tech", text: APPROACH_TECH[approach]}) : null);
 const DECIMAL = new Intl.NumberFormat("tr-TR", {maximumFractionDigits: 2});
 const INTEGER = new Intl.NumberFormat("tr-TR", {maximumFractionDigits: 0});
 const USD = new Intl.NumberFormat("tr-TR", {style: "currency", currency: "USD", minimumFractionDigits: 2,
                                             maximumFractionDigits: 2});
 const isNumber = (value) => typeof value === "number" && Number.isFinite(value);
+const lower = (text) => String(text).toLocaleLowerCase("tr-TR");
 
 /** A DOM element; children are nodes or text (never parsed as HTML). */
 function el(tag, props, ...children) {
@@ -401,19 +409,20 @@ function showEvaluation(submission, code) {
     el("div", {class: "metric-value", text: number(metrics ? metrics[metric.key] : null, metric)}),
     el("div", {class: "metric-note", text: `${metric.note}, ${metric.higherIsBetter ? "yüksek" : "düşük"} daha iyi`}))));
   const unsupported = submission.supported === false;
+  $("eval-metrics").hidden = unsupported; // unsupported code is not measured
   $("eval-empty").hidden = Boolean(metrics) || unsupported;
 
   const marked = problems.filter((p) => isNumber(p.line)).map((p) => p.line);
   renderCode($("eval-code"), code, marked);
   const hotspots = Array.isArray(submission.hotspots) ? submission.hotspots : [];
-  $("eval-code-note").textContent = code != null && hotspots.length ? "Bir fonksiyona tıklayınca kodda işaretlenir" : "";
-  const notMeasured = unsupported ? "Desteklenmeyen kod ölçülmez." : "Analizör sonucu yok.";
+  $("eval-code-note").textContent = code != null && hotspots.length ? "Seçilen fonksiyon kodda işaretlenir" : "";
+  const notMeasured = unsupported ? "Desteklenmeyen kod ölçülmez." : "Ölçüm yok.";
   renderHotspots(hotspots, metrics ? "Fonksiyon bulunmadı." : notMeasured);
   renderSmells(submission, metrics ? "Kod kokusu bulunmadı." : notMeasured);
 
   const refactor = $("refactor");
   refactor.disabled = submission.supported === false;
-  refactor.title = refactor.disabled ? "Kodda sorun olduğu için refactor başlatılamaz" : "";
+  refactor.title = refactor.disabled ? "Bu kod desteklenmiyor" : "";
   showChoice(); // compare.js: one approach, or the three of a comparison
 }
 
@@ -427,7 +436,7 @@ function problemLine(problem) {
 function renderCode(container, code, marked = []) {
   container.replaceChildren();
   if (code == null) {
-    container.append(el("p", {class: "empty pad", text: "Kod bu sekmede yok: servis kodu geri vermiyor. Kodu yeniden yapıştırıp değerlendirin."}));
+    container.append(el("p", {class: "empty pad", text: "Kod bu sekmede yok. Görmek için kodu yeniden yapıştırıp değerlendirin."}));
     return;
   }
   const lines = el("div", {class: "code-lines"});
@@ -483,10 +492,10 @@ function showReason(spot) {
     el("tr", null, el("th", {scope: "row", text: SCORE_PART_TEXT[key] || key}), el("td", {text: number(value)})));
   const reason = $("hotspot-reason");
   reason.replaceChildren(...[ // replaceChildren would show a null as the text "null"
-    el("h4", {text: `Neden ${spot.unit || "bu fonksiyon"}?`}),
+    el("h4", {text: spot.unit || "?"}),
     rows.length ? el("table", {class: "parts"}, el("tbody", null, rows,
       el("tr", {class: "total"}, el("th", {scope: "row", text: "Sorun puanı"}), el("td", {text: number(spot.problem_score)}))))
-                : el("p", {class: "empty", text: "Puanın parçaları yok."}),
+                : el("p", {class: "empty", text: "Puanın ayrıntısı yok."}),
     Array.isArray(spot.smells) && spot.smells.length ? el("p", {class: "muted", text: `Kod kokuları: ${spot.smells.join(", ")}`}) : null,
   ].filter(Boolean));
   reason.hidden = false;
@@ -567,7 +576,7 @@ function showProgress(job) {
                     lanes: {}}; // lanes: compare.js
   setHash("job", job.job_id);
   show("progress");
-  $("progress-meta").textContent = [job.filename, approachesOf(job).map((a) => APPROACH_TEXT[a] || a).join(", "),
+  $("progress-meta").textContent = [job.filename, approachesOf(job).map(approachLabel).join(", "),
                                     MODEL_TEXT[job.model] || job.model].filter(Boolean).join(" · ");
   $("event-log").replaceChildren();
   $("preview").replaceChildren(); // preview.js
@@ -582,7 +591,7 @@ function startClock(job) {
   // from the job's own times, so a reload shows the same value
   const since = Date.parse(job.started_at || job.created_at);
   const tick = () => {
-    $("elapsed").textContent = `Geçen süre ${Number.isNaN(since) ? "—" : clock((Date.now() - since) / 1000)}`;
+    $("elapsed").textContent = Number.isNaN(since) ? "—" : clock((Date.now() - since) / 1000);
   };
   tick();
   state.clock = setInterval(tick, 1000);
@@ -621,7 +630,7 @@ function openStream(jobId) {
   on("tests", onTests);
   on("step", onStep);
   on("module_done", onModuleDone);
-  on("run_done", (data) => log(data.at, `${APPROACH_TEXT[data.approach] || data.approach} bitti (${STATUS_TEXT[data.status] || data.status})`));
+  on("run_done", (data) => log(data.at, `${APPROACH_TEXT[data.approach] || data.approach}: ${lower(STATUS_TEXT[data.status] || data.status)}`));
   on("error", (data) => log(data.at, `Hata: ${data.message || data.code}`, "bad")); // the service's own `error` event
   on("job_done", onJobDone);
   on("candidate", () => {}); // preview.js takes these two in takePreview
@@ -656,7 +665,7 @@ function onStatus(data) {
   const progress = state.progress;
   progress.status = data.status;
   progress.resetsAt = data.status === "waiting_quota" ? data.resets_at || null : null;
-  log(data.at, data.cached ? "Önbellekteki sonuç kullanıldı" : `Durum: ${STATUS_TEXT[data.status] || data.status}`);
+  log(data.at, data.cached ? "Önbellekteki sonuç kullanıldı" : `Durum: ${lower(STATUS_TEXT[data.status] || data.status)}`);
   if (data.status === "running" && state.job && !state.job.started_at) {
     // started_at is set when the job leaves the queue; the elapsed time counts from it
     api("GET", `/jobs/${encodeURIComponent(state.job.job_id)}`).then(({data: job}) => {
@@ -706,11 +715,11 @@ function onStep(data) {
   const attempt = `deneme ${progress.attempt}`;
   const who = compared ? `${APPROACH_TEXT[data.approach] || data.approach}: ` : "";
   const text = {
-    refactor: progress.returned ? `Refactor (Reviewer'ın geri göndermesiyle, ${attempt})` : `Refactor başladı (${attempt})`,
-    review: `Reviewer inceliyor (${attempt})`,
-    waiting_tests: "Stopper üretilen testleri bekliyor",
-    stopper: `Stopper çalışıyor: testler ve imza kontrolü (${attempt})`,
-    retry: `Deneme ${progress.attempt}/3 başladı; önceki deneme geri alındı`,
+    refactor: progress.returned ? `İnceleme geri gönderdi, yeniden düzenleniyor (${attempt})` : `Claude düzenliyor (${attempt})`,
+    review: `İnceleniyor (${attempt})`,
+    waiting_tests: "Kontrol, üretilen testleri bekliyor",
+    stopper: `Kontrol: testler ve imza (${attempt})`,
+    retry: `Deneme ${progress.attempt}/3; önceki deneme geri alındı`,
   };
   log(data.at, who + (text[data.step] || `Adım: ${data.step}`));
   renderProgress();
@@ -728,7 +737,7 @@ function onJobDone(data) {
   closeStream();
   stopClock();
   state.progress.finished = data.status;
-  log(data.at, `İş bitti: ${STATUS_TEXT[data.status] || data.status}`);
+  log(data.at, `İş: ${lower(STATUS_TEXT[data.status] || data.status)}`);
   renderProgress();
   jobFinished(state.job, data.status); // history.js: the browser notification
   refreshAndShowResult(state.job.job_id);
@@ -744,17 +753,18 @@ async function refreshAndShowResult(jobId) {
   }
 }
 
-/** The steps "Testler üretiliyor → Refactor → Stopper → (Deneme 2/3) → Bitti", rebuilt from the events so far. */
+/** The steps "Testler üretiliyor → Düzenleme → Kontrol (the stopper) → (Deneme 2/3) → Bitti", rebuilt from the events so far. */
 function renderProgress() {
   const progress = state.progress;
   const finished = progress.finished;
-  $("progress-title").textContent = finished ? STATUS_TEXT[finished] || "Bitti" : "Refactor sürüyor";
+  // the title says the status (Sırada, Çalışıyor, Kota bekleniyor, Bitti …); the hidden line announces it
+  $("progress-title").textContent = finished ? STATUS_TEXT[finished] || "Bitti" : STATUS_TEXT[progress.status] || "Çalışıyor";
   const quota = $("quota");
   quota.hidden = progress.status !== "waiting_quota" || Boolean(finished);
   if (!quota.hidden) {
     const at = new Date(progress.resetsAt || "");
     const when = Number.isNaN(at.getTime()) ? "" : at.toLocaleTimeString("tr-TR", {hour: "2-digit", minute: "2-digit"});
-    quota.textContent = `Kota doldu, pencere açılınca devam edecek${when ? ` (yaklaşık ${when})` : ""}.`;
+    quota.textContent = `Kota doldu; açılınca kaldığı yerden devam eder${when ? ` (tahmini saat ${when})` : ""}.`;
   }
   $("progress-status").textContent = finished || !quota.hidden ? "" : STATUS_TEXT[progress.status] || progress.status || "";
 
@@ -767,7 +777,7 @@ function renderProgress() {
     {label: testState === "done" ? "Testler hazır" : "Testler üretiliyor", state: testState,
      detail: coverage.length ? `Satır kapsamı ${coverage.map((c) => number(c, {percent: true})).join(", ")}`
        : testState === "error" ? "Test üretimi başarısız"
-       : testState === "pending" && finished ? "test bilgisi gelmedi" : ""},
+       : testState === "pending" && finished ? "bilgi gelmedi" : ""},
   ];
   const compared = isCompareJob(state.job);
   if (compared) steps.push(compareSummaryStep(finished)); // compare.js: every approach has its own lane
@@ -783,29 +793,29 @@ function renderProgress() {
   $("cancel").hidden = Boolean(finished);
 }
 
-/** Refactor → (Reviewer) → Stopper → (Deneme n/3) of one approach. A step name the screen does not know is shown
-    as it comes, so a new engine step never breaks the list. */
+/** Düzenleme (refactor) → (İnceleme: the Reviewer) → Kontrol (the stopper) → (Deneme n/3) of one approach. A step name
+    the screen does not know is shown as it comes, so a new engine step never breaks the list. */
 function approachSteps(progress, finished, approach) {
   const step = progress.step;
   const known = ["refactor", "review", "waiting_tests", "stopper", "retry", "module_done"];
   const unknown = Boolean(step) && !known.includes(step); // shown as it comes, after the refactor
   const afterRefactor = unknown || ["review", "waiting_tests", "stopper", "module_done"].includes(step);
   const steps = [
-    {label: step === "refactor" && progress.returned ? "Refactor (Reviewer'ın geri göndermesiyle)" : "Refactor",
+    {label: step === "refactor" && progress.returned ? "Düzenleme (inceleme geri gönderdi)" : "Düzenleme",
      state: step === "refactor" ? "active" : afterRefactor ? "done" : "pending",
      detail: [progress.module, step === "refactor" && progress.attempt > 1 && `deneme ${progress.attempt}`].filter(Boolean).join(" · ")},
   ];
   if (approach === "multiagent" || progress.reviewed) {
     const sentBack = step === "refactor" && progress.returned;
-    steps.push({label: "Reviewer",
+    steps.push({label: "İnceleme",
                 state: step === "review" ? "active"
                   : sentBack || (unknown && progress.reviewed) || ["waiting_tests", "stopper", "module_done"].includes(step) ? "done" : "pending",
-                detail: step === "review" ? "Reviewer inceliyor" : sentBack ? "geri gönderdi" : ""});
+                detail: step === "review" ? "ikinci ajan inceliyor" : sentBack ? "geri gönderdi" : ""});
   }
   if (unknown) steps.push({label: `Adım: ${step}`, state: "active", detail: progress.module || ""});
-  steps.push({label: "Stopper", state: step === "waiting_tests" || step === "stopper" ? "active" : step === "module_done" ? "done" : "pending",
+  steps.push({label: "Kontrol", state: step === "waiting_tests" || step === "stopper" ? "active" : step === "module_done" ? "done" : "pending",
               detail: step === "waiting_tests" ? "üretilen testler bekleniyor"
-                : step === "stopper" ? "testler ve imza kontrolü"
+                : step === "stopper" ? "testler ve imza"
                 : step === "module_done" ? OUTCOME_TEXT[progress.outcome] || "" : ""});
   if (progress.attempt > 1) {
     steps.push({label: `Deneme ${progress.attempt}/3`, state: finished ? "done" : "active", detail: "önceki deneme geri alındı"});
@@ -836,7 +846,7 @@ function resetCancel() {
 async function onCancel() {
   const button = $("cancel");
   if (!cancelArmed) { // a second click within 4 s confirms, so a stray click does not lose a long job
-    button.textContent = "Emin misiniz? İşi durdur";
+    button.textContent = "Durdurmak için tekrar tıklayın";
     button.classList.add("is-armed");
     cancelArmed = setTimeout(resetCancel, 4000);
     return;
@@ -854,7 +864,7 @@ async function onCancel() {
     if (error.code === "job_finished") { // it finished in the meantime: show its result
       untrack(jobId);
       await refreshAndShowResult(jobId);
-      showNotice("İş zaten bitmişti; sonucu gösteriliyor.", "info");
+      showNotice("İş zaten bitmişti; sonucu açıldı.", "info");
     } else {
       showNotice(errorText(error));
       resetCancel();
@@ -873,7 +883,7 @@ async function showResult(job) {
   show("result");
 
   const started = Date.parse(job.started_at || job.created_at), finished = Date.parse(job.finished_at);
-  const meta = [job.filename, approachesOf(job).map((a) => APPROACH_TEXT[a] || a).join(", "), MODEL_TEXT[job.model] || job.model,
+  const meta = [job.filename, approachesOf(job).map(approachLabel).join(", "), MODEL_TEXT[job.model] || job.model,
                 !Number.isNaN(started) && !Number.isNaN(finished) && !job.cached && `süre ${clock((finished - started) / 1000)}`];
   $("result-meta").textContent = meta.filter(Boolean).join(" · ");
   $("result-engine").textContent = job.engine_version ? `Motor sürümü: ${job.engine_version}` : "";
@@ -881,15 +891,15 @@ async function showResult(job) {
   const message = $("result-job");
   message.replaceChildren();
   if (job.cached) {
-    message.append(el("div", {class: "banner info", text: "Önbellekten: aynı kod, yaklaşım ve model daha önce koşulmuştu; sonuç yeniden üretilmedi."}));
+    message.append(el("div", {class: "banner info", text: "Önbellekten: aynı kod, yöntem ve model daha önce çalıştırılmıştı."}));
   }
   if (job.status === "failed") {
     const error = job.error || {};
-    message.append(el("div", {class: "banner bad"}, el("strong", {text: "İş bir sistem hatasıyla bitti. "}),
+    message.append(el("div", {class: "banner bad"}, el("strong", {text: "Sistem hatası. "}),
       el("span", {text: ERROR_TEXT[error.code] || ""}), error.message ? el("code", {class: "detail", text: error.message}) : null));
   } else if (job.status === "cancelled") {
-    message.append(el("div", {class: "banner warn", text: "İş iptal edildi." +
-      (hasModules(job) ? " Bitmeden önceki sonuçlar aşağıda." : " Sonuç yok.")}));
+    message.append(el("div", {class: "banner warn", text: "İptal edildi." +
+      (hasModules(job) ? " İptalden önce biten sonuçlar aşağıda." : " Sonuç yok.")}));
   }
 
   const container = $("result-modules");
@@ -913,7 +923,7 @@ async function showResult(job) {
   }
   const oneModule = runs.length === 1 && (runs[0].modules || []).length === 1;
   for (const run of runs) {
-    if (runs.length > 1) container.append(el("h3", {class: "run-title", text: APPROACH_TEXT[run.approach] || run.approach}));
+    if (runs.length > 1) container.append(el("h3", {class: "run-title", text: approachLabel(run.approach)}));
     for (const module of run.modules || []) {
       container.append(renderModule(job, run, module, oneModule ? original : null));
     }
@@ -925,7 +935,7 @@ async function showResult(job) {
 function renderRunNotes(run) {
   const notes = [...(run.errors || []), ...(run.notes || [])];
   if (!notes.length) return null;
-  return el("div", {class: "panel notes"}, el("h4", {text: "Motorun notları"}),
+  return el("div", {class: "panel notes"}, el("h4", {text: "Motor notları"}),
     el("ul", null, notes.map((n) => el("li", null, el("code", {text: typeof n === "string" ? n : `${n.code || ""}: ${n.message || ""}`})))));
 }
 
@@ -950,7 +960,7 @@ function renderModule(job, run, module, original) {
   if (warnings.includes("metrics_worse")) {
     const names = worse.map((key) => METRIC_NAME[key] || key).join(", ");
     card.append(el("div", {class: "banner warn",
-      text: `Bazı metrikler kötüleşti${names ? `: ${names}` : ""}. Bu bir ret sebebi değil; değişiklik ${ran ? "testlerden ve imza kontrolünden" : "imza kontrolünden"} geçti.`}));
+      text: `Bazı metrikler kötüleşti${names ? `: ${names}` : ""}. Ret sebebi değil; değişiklik ${ran ? "testlerden ve imza kontrolünden" : "imza kontrolünden"} geçti.`}));
   }
   const reviewer = module.multiagent && typeof module.multiagent === "object" ? cardReviewer(module.multiagent) : null; // compare.js
   if (reviewer) card.append(reviewer);
@@ -970,7 +980,7 @@ function renderModule(job, run, module, original) {
   // a module that was not accepted: the stopper facts are those of its last attempt, if any attempt reached the stopper
   const checks = outcome === "accepted" ? [renderTests(module, tests, false), renderSignature(module.signature_check, false)]
     : stopperRan(module) ? [renderTests(module, tests, true), renderSignature(module.signature_check, true)]
-    : [fact("Stopper", el("p", {class: "muted", text: "Stopper sonucu yok: hiçbir deneme stopper'a ulaşmadı."}))];
+    : [fact("Kontrol", el("p", {class: "muted", text: "Hiçbir deneme kontrole ulaşmadı."}))];
   card.append(el("div", {class: "facts"}, checks, renderTimes(module.seconds), renderCost(module.cost)));
   const smells = renderSmellCounts(module.smells_before, module.smells_after);
   if (smells) card.append(smells);
@@ -1044,8 +1054,8 @@ function noTestsWarning(module, tests) {
   const waited = module.seconds && module.seconds.waiting_tests;
   return el("div", {class: "banner warn"},
     el("strong", {text: generated ? "Testler koşulamadı: " : "Testler üretilemedi: "}),
-    el("span", {text: `davranış testlerle kontrol edilmedi${module.signature_check ? ", yalnızca imza kontrolü yapıldı" : ""}.`}),
-    isNumber(waited) && waited > 0 ? el("span", {text: ` Stopper üretilen testleri ${duration(waited)} bekledi.`}) : null,
+    el("span", {text: `davranış testlerle kontrol edilmedi${module.signature_check ? ", yalnızca imzalar karşılaştırıldı" : ""}.`}),
+    isNumber(waited) && waited > 0 ? el("span", {text: ` Testler için ${duration(waited)} beklendi.`}) : null,
     run.error ? el("code", {class: "detail", text: run.error}) : null);
 }
 
@@ -1057,17 +1067,17 @@ function renderTests(module, tests, lastAttempt) {
     items.push(el("p", {class: run.failed ? "bad-text" : lastAttempt ? null : "good-text",
                         text: lastAttempt ? `Son deneme: ${counts}` : counts}));
   } else if (hasWarning(module, "no_tests")) {
-    items.push(el("p", {class: "warn-text", text: "Bu modül için üretilen test koşulmadı."}));
+    items.push(el("p", {class: "warn-text", text: "Üretilen test koşulmadı."}));
   } else {
-    items.push(el("p", {class: "warn-text", text: run.files === 0 ? "Hiç test koşulmadı (0 test dosyası)." : "Hiç test koşulmadı."}));
+    items.push(el("p", {class: "warn-text", text: run.files === 0 ? "Test koşulmadı (0 test dosyası)." : "Test koşulmadı."}));
   }
-  if (run.error) items.push(el("p", {class: "bad-text", text: `Test koşusu hatası: ${run.error}`}));
+  if (run.error) items.push(el("p", {class: "bad-text", text: `Test hatası: ${run.error}`}));
   if (tests && tests.status === "failed") { // its plan, coverage and counts would describe tests that do not exist
-    items.push(el("p", {class: "warn-text", text: "Test üretimi: başarısız."}));
+    items.push(el("p", {class: "warn-text", text: "Test üretilemedi."}));
   } else if (tests) {
     if (tests.plan) items.push(el("p", {text: `Plan: ${PLAN_TEXT[tests.plan] || tests.plan}`}));
     if (isNumber(tests.line_coverage)) items.push(el("p", {text: `Satır kapsamı: ${number(tests.line_coverage, {percent: true})}`}));
-    if (tests.coverage_warning) items.push(el("p", {class: "warn-text", text: "Kapsam düşük: davranış kısmen kontrol edildi."}));
+    if (tests.coverage_warning) items.push(el("p", {class: "warn-text", text: "Kapsam düşük: davranışın bir kısmı kontrol edildi."}));
     const kept = tests.kept && typeof tests.kept === "object" ? tests.kept : null;
     if (kept) {
       const parts = [isNumber(kept.pynguin) && `Pynguin ${kept.pynguin}`, isNumber(kept.claude) && `Claude ${kept.claude}`,
@@ -1077,7 +1087,7 @@ function renderTests(module, tests, lastAttempt) {
     const generation = {pending: "bekliyor", running: "sürüyor"}[tests.status] || tests.status;
     if (tests.status && tests.status !== "done") items.push(el("p", {class: "warn-text", text: `Test üretimi: ${generation}.`}));
   } else {
-    items.push(el("p", {class: "muted", text: "Üretilen testlerin bilgisi yok."}));
+    items.push(el("p", {class: "muted", text: "Test bilgisi yok."}));
   }
   return fact(lastAttempt ? "Testler (son deneme)" : "Testler", items);
 }
@@ -1087,8 +1097,8 @@ function renderSignature(check, lastAttempt) {
   if (!check || typeof check !== "object") return fact(title, el("p", {class: "muted", text: "Bilgi yok."}));
   const changed = Array.isArray(check.changed) ? check.changed : [];
   if (check.ok && !changed.length) {
-    return fact(title, lastAttempt ? el("p", {class: "muted", text: "Son denemede imzalar korunmuştu."})
-                                   : el("p", {class: "good-text", text: "Genel arayüz korundu: public fonksiyon ve sınıf imzaları aynı."}));
+    return fact(title, lastAttempt ? el("p", {class: "muted", text: "Son denemede imzalar aynıydı."})
+                                   : el("p", {class: "good-text", text: "Public fonksiyon ve sınıf imzaları aynı."}));
   }
   return fact(title, el("p", {class: "bad-text", text: lastAttempt ? "Son denemede imzalar değişti:" : "İmzalar değişti:"}),
               el("ul", {class: "plain"}, changed.map((c) => el("li", null, el("code", {text: c})))));
@@ -1096,8 +1106,8 @@ function renderSignature(check, lastAttempt) {
 
 function renderTimes(seconds) {
   const s = seconds && typeof seconds === "object" ? seconds : {};
-  const steps = [["Refactor (Claude çağrıları)", s.refactor], ["Üretilen testleri bekleme", s.waiting_tests],
-                 ["Stopper (test koşusu)", s.stopper]].filter(([, value]) => isNumber(value));
+  const steps = [["Claude çağrıları", s.refactor], ["Test bekleme", s.waiting_tests],
+                 ["Test koşusu", s.stopper]].filter(([, value]) => isNumber(value));
   const slowest = Math.max(0, ...steps.map(([, value]) => value));
   const rows = steps.map(([name, value]) => el("tr", {class: value > 0 && value === slowest ? "is-slowest" : null},
     el("th", {scope: "row", text: name}), el("td", {text: duration(value)})));
@@ -1116,7 +1126,7 @@ function renderCost(cost) {
   return fact("Tahmini maliyet",
     el("p", {class: "big", text: isNumber(c.usd) ? USD.format(c.usd) : "—"}),
     tokens.length ? el("p", {class: "muted", text: `${tokens.join(" · ")} token`}) : null,
-    el("p", {class: "muted small", text: "Max hesabında gerçek ödeme değil; API liste fiyatıyla tahmin."}));
+    el("p", {class: "muted small", text: "API liste fiyatıyla tahmin; Max hesabında gerçek ödeme değil."}));
 }
 
 function renderSmellCounts(before, after) {
@@ -1146,7 +1156,7 @@ function renderDiff(module, file, original) {
   if (original == null) why = "Orijinal kod bu sekmede yok";
   else if (modified == null && files) {
     modified = applyPatch(original, files);
-    if (modified == null) why = "Fark, orijinal koda uygulanamadı (satırlar eşleşmiyor)";
+    if (modified == null) why = "Fark orijinal koda uygulanamadı (satırlar eşleşmiyor)";
   } else if (modified == null) why = "Fark okunamadı";
 
   const head = el("div", {class: "diff-head"},
@@ -1162,13 +1172,14 @@ function renderDiff(module, file, original) {
     return box;
   }
   if (original == null || modified == null) {
-    picker.disable(why);
-    body.append(el("p", {class: "diff-note", text: `${why}; birleşik fark gösteriliyor.`}), renderUnifiedDiff(diff, files));
+    picker.disable(null); // one note says why: the changes cannot be chosen one by one without both texts
+    body.append(el("p", {class: "diff-note", text: `${why}: birleşik fark gösteriliyor, değişiklikler tek tek seçilemez.`}),
+                renderUnifiedDiff(diff, files));
     return box;
   }
 
-  const labels = el("div", {class: "diff-labels"}, el("span", {text: `Orijinal · ${file}`}), el("span", {text: "Refactor sonrası"}));
-  const host = el("div", {class: "diff-host"}, el("p", {class: "empty pad", text: "Fark görünümü yükleniyor…"}));
+  const labels = el("div", {class: "diff-labels"}, el("span", {text: `${file} · önce`}), el("span", {text: `${file} · sonra`}));
+  const host = el("div", {class: "diff-host"}, el("p", {class: "empty pad", text: "Yükleniyor…"}));
   body.append(labels, host);
   const shownFor = state.shownResult;
   const stillShown = () => host.isConnected && state.screen === "result" && state.shownResult === shownFor;
@@ -1178,7 +1189,7 @@ function renderDiff(module, file, original) {
     const editor = monaco.editor.createDiffEditor(host, {
       readOnly: true, originalEditable: false, renderSideBySide: true, automaticLayout: true,
       minimap: {enabled: false}, scrollBeyondLastLine: false, fontSize: 13, ignoreTrimWhitespace: false,
-      renderOverviewRuler: true, theme: matchMedia("(prefers-color-scheme: dark)").matches ? "vs-dark" : "vs",
+      renderOverviewRuler: true, theme: monacoTheme(monaco),
     });
     const models = {original: monaco.editor.createModel(original, "python"),
                     modified: monaco.editor.createModel(modified, "python")};
@@ -1208,11 +1219,30 @@ function renderDiff(module, file, original) {
     if (!stillShown()) return;
     labels.remove();
     const view = renderUnifiedDiff(diff, files);
-    host.replaceWith(el("p", {class: "diff-note", text: "Fark görünümü (Monaco) yüklenemedi, internet bağlantısı olmayabilir; birleşik fark gösteriliyor."}),
+    host.replaceWith(el("p", {class: "diff-note", text: "Fark görünümü yüklenemedi (internet bağlantısı yok olabilir); birleşik fark gösteriliyor."}),
                      view);
     picker.useUnified(view, files);
   });
   return box;
+}
+
+/** The page's dark palette for Monaco (style.css :root), defined once. */
+function monacoTheme(monaco) {
+  if (!monacoTheme.defined) {
+    monaco.editor.defineTheme("refactorit", {base: "vs-dark", inherit: true, rules: [], colors: {
+      "editor.background": "#141414", "editorGutter.background": "#141414", "editorLineNumber.foreground": "#5c5c5c",
+      "editorLineNumber.activeForeground": "#a0a0a0", "editor.lineHighlightBackground": "#1c1c1c",
+      "editorWidget.background": "#1f1f1f", "editorWidget.border": "#3c3c3c", "scrollbarSlider.background": "#35353599",
+      "diffEditor.border": "#2a2a2a", "editorOverviewRuler.border": "#2a2a2a",
+      // the page's green and red, quieter than vs-dark's olive
+      "diffEditor.insertedLineBackground": "#4bc26b17", "diffEditor.insertedTextBackground": "#4bc26b2b",
+      "diffEditor.removedLineBackground": "#f2645e17", "diffEditor.removedTextBackground": "#f2645e2b",
+      "diffEditorGutter.insertedLineBackground": "#4bc26b26", "diffEditorGutter.removedLineBackground": "#f2645e26",
+      "diffEditor.diagonalFill": "#2a2a2a99",
+    }});
+    monacoTheme.defined = true;
+  }
+  return "refactorit";
 }
 
 let monacoLoading = null;
@@ -1397,7 +1427,7 @@ async function showHealth() {
   try {
     const {data: health} = await api("GET", "/health");
     const parts = [
-      health.docker === true ? "Docker bulundu" : health.docker === false ? "Docker bulunamadı" : null,
+      health.docker === true ? "Docker var" : health.docker === false ? "Docker yok" : null,
       health.token_file === true ? "token dosyası var" : health.token_file === false ? "token dosyası yok" : null,
     ];
     // the contract's Health has `quota` and containers; the service does not send them yet
@@ -1409,9 +1439,9 @@ async function showHealth() {
     if (isNumber(health.schema_version) && health.schema_version !== 1) {
       parts.push(`şema sürümü ${health.schema_version} (arayüz 1 bekliyor)`);
     }
-    $("health").textContent = `Servis: ${parts.filter(Boolean).join(" · ")}`;
+    $("health").textContent = `Servis · ${parts.filter(Boolean).join(" · ")}`;
   } catch {
-    $("health").textContent = "Servis: ulaşılamadı";
+    $("health").textContent = "Servis · ulaşılamadı";
   }
 }
 
