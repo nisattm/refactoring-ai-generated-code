@@ -180,6 +180,8 @@ def module_reason(entry: dict) -> tuple[str, str | None]:
         return "unchanged", "no_change"
     if result in ("waiting", "running"):
         return "failed", entry.get("stop_reason") or "limit"
+    if result == "error":                 # the module where an error of the engine happened (the run ends, #259)
+        return "failed", "internal"
     reasons = [a.get("reason") for a in entry.get("attempts") or [] if a.get("reason")]
     last = reasons[-1] if reasons else "tests_failed"
     if all(r in ("timeout", "call_error") for r in reasons):
@@ -231,6 +233,8 @@ def build(record: dict, diffs: dict[str, str], approach: str, versions_: dict, c
                         "stopper": seconds.get("stopper", 0.0), "waiting_tests": seconds.get("waiting_tests", 0.0),
                         "total": seconds.get("total", 0.0)},
         })
+        if approach == "multiagent":
+            run["modules"][-1]["multiagent"] = multiagent_of(entry)
     run["cost"] = cost_of(calls)
     run["seconds"] = (record.get("time") or {}).get("total_s")
     if status == "done":
@@ -239,6 +243,17 @@ def build(record: dict, diffs: dict[str, str], approach: str, versions_: dict, c
         code = {"waiting_quota": "limit", "failed": "internal"}.get(status, status)
         run["errors"] = [{"code": code, "message": r} for r in record.get("reasons") or []]
     return run
+
+
+def multiagent_of(entry: dict) -> dict:
+    """The added field ``multiagent`` of a module (Multi-Agent light mode only): where its list of places came from
+    (``evaluation`` or ``measurement``) and, for its last attempt, the returns of the Reviewer, the Reviewer's
+    verdicts in order (``APPROVE``, ``REJECT``, ``?`` for neither, null when its answer is missing), whether the call
+    was stopped at the cap, and which round was kept (null: none)."""
+    last = (entry.get("attempts") or [{}])[-1]
+    return {"findings": (entry.get("findings") or {}).get("source"), "returns": last.get("returns", 0),
+            "verdicts": last.get("verdicts") or [], "stopped_at_cap": bool(last.get("stopped_at_cap")),
+            "kept_round": last.get("kept_round")}
 
 
 def cost_of(calls: list[dict]) -> dict:

@@ -1,7 +1,8 @@
 """Command line of the refactoring tool's engine (Week 8 plan, Fatima's part).
 
-    python tool/refactor/refactor.py <file.py or folder> [--approach single|iterative] [--model sonnet|haiku|opus]
-        [--modules a,b.c] [--tests <folder> | --no-tests] [--out <folder>] [--env-file .env] [--parallel 3]
+    python tool/refactor/refactor.py <file.py or folder> [--approach single|iterative|multiagent]
+        [--model sonnet|haiku|opus] [--modules a,b.c] [--tests <folder> | --no-tests] [--findings <submission.json>]
+        [--out <folder>] [--env-file .env] [--parallel 3]
 
 Writes ``<out>/run_result.json`` (``RunResult`` of docs/tool-api.md, 3.4), ``<out>/events.jsonl`` (progress events,
 section 4), ``<out>/result.json`` (the engine's full record), ``<out>/diff.patch``, the refactored code in
@@ -33,6 +34,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--tests", help="folder of tests generated before (tool/testgen layout: <module>/stable/...)")
     p.add_argument("--no-tests", action="store_true", help="no test generation: the stopper checks only the "
                                                           "public interface")
+    p.add_argument("--findings", help="Multi-Agent only: the evaluation of the code (Submission of docs/tool-api.md, "
+                                      "3.1); without it the tool's own measurement gives the list of places")
     p.add_argument("--out", help="output folder (default: .work/tool/<job id>)")
     p.add_argument("--job-id", help="id of the job (the service passes its own); default: time and a random part. "
                                     "Labels the job's containers, so it must be unique")
@@ -55,7 +58,8 @@ def main(argv: list[str] | None = None, toolkit: engine.Toolkit | None = None) -
                      selected=args.modules.split(",") if args.modules else None,
                      tests=Path(args.tests) if args.tests else None, generate=not args.no_tests,
                      effort=args.effort, parallel=args.parallel, job_id=job_id,
-                     toolkit=toolkit or engine.DockerToolkit(args.image, args.env_file, args.pynguin_seconds))
+                     toolkit=toolkit or engine.DockerToolkit(args.image, args.env_file, args.pynguin_seconds),
+                     findings_file=Path(args.findings) if args.findings and args.approach == "multiagent" else None)
     record = job.run()
     if record["status"] == "error":
         print("error: " + "; ".join(record["reasons"]), file=sys.stderr)
