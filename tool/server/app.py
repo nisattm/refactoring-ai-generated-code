@@ -32,6 +32,8 @@ PROMPT_VERSION = "0"  # the engine's prompt version; part of the cache key
 if ENGINE == "real":
     ENGINE_VERSION, PROMPT_VERSION = (engine_runner.versions()[k] for k in ("engine_version", "prompt_version"))
 APPROACHES = ("single", "iterative", "multiagent")
+QUOTA_RETRY_S = 15 * 60  # a job stopped by a usage limit without resets_at tries again after this
+QUOTA_MARGIN_S = 60  # and with resets_at, this long after it
 
 JOBS: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
 LOCK = threading.Lock()  # one writer at a time for job files
@@ -207,6 +209,11 @@ def emit(job_id: str, event: str, **data: object) -> None:
             out.write(json.dumps({"id": number, "event": event, "at": now(), **data}) + "\n")
 
 
+def available_approaches() -> tuple[str, ...]:
+    """The approaches the engine can run now (the fake runner has all three)."""
+    return engine_runner.AVAILABLE if ENGINE == "real" else APPROACHES
+
+
 def cache_key(code_hash: str, modules: list[str], approaches: list[str], model: str) -> str:
     """Same code, modules, approaches and model on the same engine and prompts give the same result."""
     parts = [code_hash, ",".join(sorted(modules)), ",".join(approaches), model, ENGINE_VERSION, PROMPT_VERSION]
@@ -219,7 +226,10 @@ def cache_index() -> dict:
 
 
 def remember(job: dict) -> None:
-    """Called when a job is done: its result answers the same request later."""
+    """Called when a job is done: its result answers the same request later. Only a complete result is kept: a job
+    with an approach that failed or did not run (e.g. Multi-Agent before its light mode) is not cached."""
+    if not job["runs"] or any(run.get("status") != "done" for run in job["runs"]):
+        return
     with LOCK:
         index = cache_index()
         index[job["cache_key"]] = job["job_id"]
@@ -238,6 +248,9 @@ def create_job(body: JobIn, response: Response) -> dict:
     unknown = [m for m in modules if m not in available]
     if unknown:
         raise ApiError(400, "unknown_module", "No such module in the submission", modules=unknown)
+    if body.mode == "quick" and body.approach not in available_approaches():
+        raise ApiError(400, "approach_not_available", "The engine cannot run this approach yet",
+                       approach=body.approach, available=list(available_approaches()))
     approaches = list(APPROACHES) if body.mode == "compare" else [body.approach]
     key = cache_key(submission["code_hash"], modules, approaches, body.model)
     job = {
@@ -274,7 +287,7 @@ def create_job(body: JobIn, response: Response) -> dict:
     with LOCK:
         save_job(job)
     emit(job["job_id"], "status", status="queued")
-    JOBS.put((0 if body.mode == "quick" else 1, time.time(), job["job_id"]))  # quick jobs first
+    enqueue(job)
     return job
 
 
@@ -341,12 +354,43 @@ def cancel_job(job_id: str) -> dict:
     return job
 
 
+def enqueue(job: dict) -> None:
+    JOBS.put((0 if job["mode"] == "quick" else 1, time.time(), job["job_id"]))  # quick jobs first
+
+
+def resume_later(job: dict) -> None:
+    """A job stopped by a usage limit goes back to the queue when the window opens again (resets_at + a minute)."""
+    delay = QUOTA_RETRY_S
+    if job.get("resets_at"):
+        try:
+            delay = max(0.0, dt.datetime.fromisoformat(job["resets_at"]).timestamp() - time.time()) + QUOTA_MARGIN_S
+        except ValueError:
+            pass
+
+    def resume() -> None:
+        try:
+            if STOP.is_set() or load_job(job["job_id"])["status"] != "waiting_quota":
+                return  # cancelled meanwhile; after a restart recover_jobs takes it
+            update_job(job["job_id"], status="queued", runs=[])
+            emit(job["job_id"], "status", status="queued")
+            enqueue(job)
+        except Exception as error:  # noqa: BLE001 - a timer thread has no one to report to but the log
+            print(f"resume of {job['job_id']} failed: {type(error).__name__}: {error}", file=sys.stderr)
+
+    timer = threading.Timer(delay, resume)
+    timer.daemon = True
+    timer.start()
+
+
 def recover_jobs() -> None:
-    """After a restart: queued jobs go back to the queue; running ones were cut and are marked failed."""
+    """After a restart: queued jobs go back to the queue, jobs waiting for the quota wait again, and running ones
+    were cut and are marked failed."""
     for file in (DATA / "jobs").glob("job_*/job.json"):
         job = json.loads(file.read_text(encoding="utf-8"))
-        if job["status"] in ("queued", "waiting_quota"):
-            JOBS.put((0 if job["mode"] == "quick" else 1, time.time(), job["job_id"]))
+        if job["status"] == "queued":
+            enqueue(job)
+        elif job["status"] == "waiting_quota":
+            resume_later(job)
         elif job["status"] == "running":
             error = {"code": "interrupted", "message": "The service stopped while the job was running"}
             update_job(job["job_id"], status="failed", finished_at=now(), error=error)
@@ -365,9 +409,16 @@ def worker() -> None:
             update_job(job_id, status="running", started_at=now())
             emit(job_id, "status", status="running")
             RUNNER(job_id)
-            if load_job(job_id)["status"] == "running":
+            status = load_job(job_id)["status"]
+            if STOP.is_set() and status == "running":
+                # the service is shutting down and the runner stopped early: not done; run again at the next start
+                update_job(job_id, status="queued", started_at=None, runs=[], tests=None)
+                emit(job_id, "status", status="queued")
+            elif status == "running":
                 remember(update_job(job_id, status="done", finished_at=now()))
                 emit(job_id, "job_done", status="done")
+            elif status == "waiting_quota":
+                resume_later(load_job(job_id))
         except Exception as error:  # noqa: BLE001 - a broken job must not stop the worker
             update_job(job_id, status="failed", finished_at=now(),
                        error={"code": "internal", "message": f"{type(error).__name__}: {error}"})

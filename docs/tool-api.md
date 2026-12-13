@@ -56,7 +56,7 @@ Değerlendirme bu istekte, senkron olarak yapılır (tek dosyada saniyeler, zip'
 | Alan | Değerler | Not |
 |---|---|---|
 | `mode` | `quick`, `compare` | `compare` üç yaklaşımı birden koşar; `approach` yok sayılır |
-| `approach` | `single`, `iterative`, `multiagent` | `quick` için zorunlu; varsayılan `single` |
+| `approach` | `single`, `iterative`, `multiagent` | `quick` için zorunlu; varsayılan `single`. Motorun henüz çalıştıramadığı yaklaşım hızlı modda `400 approach_not_available` ile reddedilir; karşılaştırmada ise iş başlar ve o yaklaşım `failed` (`not_available`) olarak döner, iş önbelleğe girmez. |
 | `model` | `sonnet`, `haiku`, `opus` | Varsayılan `sonnet` (Sonnet 5.5); `haiku` arayüzde "hızlı" |
 | `modules` | modül adları | Tek dosyada tek modül; zip'te boşsa `suggested_modules` kullanılır |
 
@@ -148,7 +148,7 @@ Doldurulan yer: analizör (İlay). Servis yalnızca saklar ve döner.
 |---|---|
 | `queued` | Kuyrukta, konteyner bekliyor |
 | `running` | Çalışıyor |
-| `waiting_quota` | Kota doldu; pencere açılınca kendiliğinden devam eder |
+| `waiting_quota` | Kota doldu; `resets_at`'ten 1 dk sonra (yoksa 15 dk sonra) kendiliğinden kuyruğa döner ve baştan çalışır |
 | `done` | Bitti (sonuç `runs` içinde; bazı modüller değişmeden kalmış olabilir) |
 | `failed` | Sistem hatası (Docker, token, beklenmeyen hata); `error` dolu |
 | `cancelled` | Kullanıcı durdurdu |
@@ -214,6 +214,7 @@ Doldurulan yer: motorun genel giriş noktası (Fatima) ve hafif ölçüm.
 - `diff`: orijinal ile kabul edilen kod arasındaki birleşik fark (unified diff); arayüz Monaco'nun fark görünümünde gösterir. `unchanged` ise boş.
 - `signature_check.changed`: değişen public fonksiyon/sınıf imzaları, ör. `["restock(item, qty) → restock(item, qty, *, force)"]`.
 - `cost.usd`: Max hesabında gerçek ödeme değil, API fiyatıyla tahmin (deneylerdeki gibi).
+- `multiagent` (yalnızca Multi-Agent'ta, modülün son denemesi için): `{"findings": "evaluation" | "measurement", "returns": 0 | 1, "verdicts": ["REJECT", "APPROVE"], "stopped_at_cap": false, "kept_round": 2}`. `findings`: yer listesinin kaynağı (değerlendirme ekranı ya da motorun kendi ölçümü); `returns`: Reviewer'dan sonra yapılan Refactoring çağrıları (en fazla 1); `verdicts`: Reviewer'ın cevapları sırayla (`?`: ikisiyle de başlamayan cevap); `kept_round`: `final`'e yazılan tur, yoksa `null`. Multi-Agent'ta `seconds.refactor` bütün orkestratör çağrısıdır (Reviewer dahil).
 
 ### 3.5 `JobSummary` (geçmiş listesi)
 
@@ -233,7 +234,9 @@ Doldurulan yer: motorun genel giriş noktası (Fatima) ve hafif ölçüm.
 
 ## 4. İlerleme olayları (SSE)
 
-`GET /api/jobs/{job_id}/events` bir `text/event-stream` akışıdır. Her olayın `id`'si artan bir sayıdır; bağlantı koparsa tarayıcı `Last-Event-ID` ile kaldığı yerden devam eder. İş zaten bittiyse akış bütün olayları verip `job_done` ile kapanır.
+`GET /api/jobs/{job_id}/events` bir `text/event-stream` akışıdır. Her olayın `id`'si artan bir sayıdır; bağlantı koparsa tarayıcı `Last-Event-ID` ile kaldığı yerden devam eder. İş zaten bittiyse akış bütün olayları verip `job_done` ile kapanır. Servis motorun yazdığı olayları adı ne olursa olsun olduğu gibi iletir. **Ön sonuç kuralı:** aynı yaklaşım ve modülün sonraki `candidate`'i ya da `module_done`'ı öncekinin yerine geçer (Nisa ve Fatima, 13 Aralık).
+
+Multi-Agent'ta bir deneme şöyle okunur: `refactor`, `review`, (Reviewer geri gönderirse `refactor`, `review`), (`waiting_tests`), `stopper`. İkinci `refactor` aynı çağrının içindedir; deneme numarası artmaz.
 
 Motor (Fatima) olayları işin klasöründeki `events.jsonl` dosyasına satır satır yazar (`step`, `module_done`, `run_done`); servis bu dosyayı izleyip SSE olarak yayınlar ve kendi olaylarını (`status`, `tests`, `job_done`, `error`) ekler.
 
@@ -247,7 +250,8 @@ data: {"approach": "single", "module": "inventory", "step": "stopper", "attempt"
 |---|---|---|
 | `status` | `{"status": "waiting_quota", "resets_at": "…"}` | İşin durumu değişti |
 | `tests` | `{"module": "inventory", "status": "done", "line_coverage": 91.0}` | "Testler üretiliyor / hazır" |
-| `step` | `{"approach", "module", "step", "attempt"}`; `step`: `refactor`, `waiting_tests`, `stopper`, `retry` | "refactor / stopper / deneme 2" |
+| `step` | `{"approach", "module", "step", "attempt"}`; `step`: `refactor`, `review` (yalnızca Multi-Agent), `waiting_tests`, `stopper`, `retry` | "refactor / inceleme / stopper / deneme 2" |
+| `candidate` | `{"approach", "module", "attempt", "diff", "after"}`; isteğe bağlı: `round`, `signature_check`, `lines_changed` | Doğrulanmamış ön sonuç: refactor bitti, stopper henüz çalışmadı. İlk olayda `after` `null` olabilir; metrikler ölçülünce `after` dolu ikinci bir `candidate` gelir. |
 | `module_done` | `{"approach", "module", "outcome"}` | Zip'te modül sonucu tek tek gelir |
 | `candidate` | `{"approach", "module", "attempt", "round", "diff", "lines_changed", "signature_check"}`; `diff` orijinal modüle göre | Doğrulanmamış ön sonuç (stopper'dan önce) |
 | `candidate_metrics` | `{"approach", "module", "attempt", "round", "before", "after", "smells_before", "smells_after", "warnings"}` | Ön sonucun metrikleri (~10 sn sonra) |
@@ -265,7 +269,7 @@ Uçlar hata durumunda şu biçimi döner:
 
 | HTTP | `code` örnekleri |
 |---|---|
-| `400` | `invalid_request`, `unknown_module`, `unsupported_submission` |
+| `400` | `invalid_request`, `unknown_module`, `unsupported_submission`, `approach_not_available` (hızlı modda motorun henüz çalıştıramadığı yaklaşım) |
 | `404` | `submission_not_found`, `job_not_found` |
 | `409` | `job_finished` (bitmiş işi durdurmak) |
 | `413` | `too_large` |
@@ -274,6 +278,7 @@ Uçlar hata durumunda şu biçimi döner:
 ## 6. Önbellek ve geçmiş
 
 - Önbellek anahtarı: `sha256(kod içeriği) + approach + model + engine_version + prompt_version` (değerlendirme için ayrıca `problem_score_version`). Zip'te kod içeriği seçilen modüllerin içeriğidir.
+- Yalnızca bütün yaklaşımları `done` olan iş önbelleğe girer; bir yaklaşımı başarısız olan ya da çalışmayan iş (ör. hafif modu gelmeden Multi-Agent) girmez. Servis kapanırken yarım kalan iş de girmez; bir sonraki açılışta baştan çalışır.
 - `engine_version` ya da `prompt_version` değişince eski kayıtlar silinmez, `outdated: true` işaretlenir.
 - İşler ve sonuçlar uygulamanın veri klasöründe JSON olarak saklanır (ör. `.work/tool/jobs/<job_id>.json`); repoya commit edilmez ve deney sonuçlarına (`runs.csv`) yazılmaz.
 
