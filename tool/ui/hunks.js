@@ -9,10 +9,19 @@
    the choice stays off. */
 
 let hunkWidgetCount = 0; // Monaco content widget ids must be unique per page
-const MERGE_WARNING ="Bu birleşim testlerden geçmedi: yalnızca tümü kabul edilmiş hali stopper'dan geçti.";
+// What the version with every change accepted passed: the stopper with tests, or (no test ran: 0 of 0 or the
+// engine's no_tests) only the signature check. Any other choice passed nothing.
+const PICK_TEXT = {
+  tested: {default: "Varsayılan: hepsi kabul (testlerden ve imza kontrolünden geçen hal).",
+           warning: "Bu birleşim testlerden geçmedi: yalnızca tümü kabul edilmiş hali stopper'dan geçti."},
+  untested: {default: "Varsayılan: hepsi kabul (kabul edilen hal; testler koşulmadı, yalnızca imza kontrolünden geçti).",
+             warning: "Bu birleşim hiçbir kontrolden geçmedi: yalnızca tümü kabul edilmiş hali imza kontrolünden geçti (testler koşulmadı)."},
+};
 
-/** The controls of one diff. renderDiff (app.js) calls exactly one of useMonaco, useUnified or disable. */
-function hunkPicker(file, original, modified) {
+/** The controls of one diff. renderDiff (app.js) calls exactly one of useMonaco, useUnified or disable. tested:
+    whether a generated test ran on the accepted code (app.js, testsRan). */
+function hunkPicker(file, original, modified, tested) {
+  const texts = tested ? PICK_TEXT.tested : PICK_TEXT.untested;
   const name = String(file || "main.py").split("/").pop();
   const plain = (text) => text.replace(/\r\n?/g, "\n");
   const crlf = typeof original === "string" && original.includes("\r\n"); // the download keeps the original's line ends
@@ -22,7 +31,7 @@ function hunkPicker(file, original, modified) {
   const acceptAll = el("button", {type: "button", class: "ghost small", text: "Tümünü kabul et"});
   const rejectAll = el("button", {type: "button", class: "ghost small", text: "Tümünü reddet"});
   const download = el("button", {type: "button", class: "primary small", text: "Seçilenlerle dosyayı indir"});
-  const warning = el("p", {class: "banner warn hunk-warning", role: "status", hidden: true, text: MERGE_WARNING});
+  const warning = el("p", {class: "banner warn hunk-warning", role: "status", hidden: true, text: texts.warning});
   const note = el("p", {class: "muted small hunk-note", text: "Değişiklikler hazırlanıyor…"});
   const list = el("ol", {class: "hunk-list"});
   const details = el("details", {class: "hunk-details", hidden: true},
@@ -59,7 +68,7 @@ function hunkPicker(file, original, modified) {
     merge = mergeWith;
     reveal = revealWith;
     paint = paintWith || (() => {});
-    note.textContent = "Varsayılan: hepsi kabul (testlerden geçen hal). Reddedilen değişiklik indirilen dosyada orijinal haliyle kalır.";
+    note.textContent = `${texts.default} Reddedilen değişiklik indirilen dosyada orijinal haliyle kalır.`;
     setEnabled(true);
     details.hidden = false;
     renderList(before.split("\n"), after.split("\n"));
@@ -150,8 +159,9 @@ function hunkPicker(file, original, modified) {
           zoneButtons.push({take, drop});
           const domNode = el("div", {class: "hunk-zone"}, el("span", {class: "zone-label", text: `Değişiklik ${i + 1}`}), take, drop);
           const below = change.mFrom + 1 > lastLine; // room after the last line: the widget goes below it
+          const id = `hunk-widget-${++hunkWidgetCount}`;
           const widget = {
-            getId: () => `hunk-widget-${hunkWidgetCount}-${i}`,
+            getId: () => id,
             getDomNode: () => domNode,
             getPosition: () => ({position: {lineNumber: below ? Math.max(1, change.mFrom) : change.mFrom + 1, column: 1},
                                  preference: [below ? BELOW : ABOVE]}),
@@ -159,7 +169,6 @@ function hunkPicker(file, original, modified) {
           right.addContentWidget(widget);
           return widget;
         });
-        hunkWidgetCount++;
         offer(found, (choice) => mergeLines(oldLines, newLines, found, choice),
           (i) => {
             const change = found[i];

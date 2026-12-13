@@ -1148,7 +1148,7 @@ function renderDiff(module, file, original) {
     stats ? el("span", {class: "diff-stats"}, el("span", {class: "good-text", text: `+${stats.add}`}), " ",
                                                 el("span", {class: "bad-text", text: `−${stats.del}`})) : null);
   const body = el("div", {class: "diff-body"});
-  const picker = hunkPicker(file, original, modified); // hunks.js: accept or reject each change, download the file
+  const picker = hunkPicker(file, original, modified, testsRan(module)); // hunks.js: accept or reject each change
   const box = el("div", {class: "diff"}, head, picker.node, body);
   if (!diff && modified == null) {
     picker.disable(null);
