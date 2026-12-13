@@ -1,0 +1,49 @@
+"""Stands in for tool/refactor/refactor.py in the tests of the engine runner: same arguments, same output files
+(events.jsonl, run_result.json, tests/<module>/summary.json). FAKE_ENGINE: done (default), limit, failed, wait
+(runs until the file <out>/cancel appears, then ends cancelled)."""
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+p = argparse.ArgumentParser()
+p.add_argument("source")
+for name in ("--approach", "--model", "--out", "--env-file", "--modules", "--tests"):
+    p.add_argument(name)
+args = p.parse_args()
+out, mode = Path(args.out), os.environ.get("FAKE_ENGINE", "done")
+modules = args.modules.split(",") if args.modules else [Path(args.source).stem]
+(out / "args.json").write_text(json.dumps(sys.argv[1:]))
+number = 0
+
+
+def emit(event, **data):
+    global number
+    number += 1
+    with (out / "events.jsonl").open("a") as f:
+        f.write(json.dumps({"id": number, "event": event, "at": "2026-12-13T22:00:00+03:00", **data}) + "\n")
+
+
+if args.tests is None:
+    for m in modules:
+        (out / "tests" / m).mkdir(parents=True, exist_ok=True)
+        (out / "tests" / m / "summary.json").write_text(json.dumps({
+            "plan": "pynguin+claude", "pynguin": {"tests_kept": 24}, "claude": {"tests_kept": 9, "tests_dropped": ["a", "b"]},
+            "line_coverage": 91.0, "total_seconds": 98}))
+status = {"done": "done", "limit": "waiting_quota", "failed": "failed", "wait": "cancelled"}[mode]
+for m in modules:
+    emit("step", approach=args.approach, module=m, step="refactor", attempt=1)
+    if mode == "wait":
+        while not (out / "cancel").exists():
+            time.sleep(0.05)
+        break
+    emit("module_done", approach=args.approach, module=m, outcome="accepted")
+result = {"schema_version": 1, "approach": args.approach, "status": status,
+          "modules": [] if mode != "done" else [{"module": m, "outcome": "accepted"} for m in modules],
+          "cost": {"usd": 0.1}, "seconds": 1.0, "errors": [{"code": "invalid_input", "message": "bad"}] if mode == "failed" else [],
+          "notes": [], **({"resets_at": "2026-12-14T03:00:00+00:00"} if mode == "limit" else {})}
+(out / "run_result.json").write_text(json.dumps(result))
+emit("run_done", approach=args.approach, status=status)
+sys.exit({"done": 0, "limit": 5, "failed": 2, "wait": 6}[mode])
