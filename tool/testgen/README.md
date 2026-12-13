@@ -56,6 +56,13 @@ Tests of the scripts:
 docker run --rm --network none -v "$PWD/tool/testgen:/tool:ro" -w /tmp refactoring-pynguin python -m pytest /tool/tests -q -p no:cacheprovider
 ```
 
+### Speed, Claude calls and `summary.json` (13 December)
+
+- Pynguin writes its assertions with `--assertion-generation SIMPLE` (`ASSERTIONS=...` to change): the default mutation analysis cost about 40 s more on İlay's 300 and 500 line files.
+- The functions left for Claude are split into batches of at most `BATCH` (default 5); one Claude call per batch, in parallel, each with `CLAUDE_TIMEOUT` seconds (default 150). Claude is asked for at most `MAX_TESTS` tests per function (default 4): without a limit it wrote about 9 per function on `gradebook.py`, and the output tokens set the time and the cost of a call. The batch files are joined into `test_<module>_claude.py` (the name the engine reads); the prompt asks each batch for its own name prefix, so names do not clash.
+- At most `CLAUDE_MAX` Claude calls run at once over the **whole job** (default 3, Işıl): `generate_many.sh` gives all modules one set of slots.
+- `summary.json` starts with the fields of `docs/tool-api.md` 3.3 (`status`, `plan`, `kept`, `dropped`, `line_coverage`, `coverage_warning`, `seconds`); `coverage_warning` is true below `COVERAGE_WARNING` % line coverage (default 60). `claude.calls` gives every call's seconds, exit code, tokens and USD, `claude.usd` their sum. The file is written at once at the end (the engine waits for it to parse). If `generate.sh` stops early (or is stopped), it still writes a `summary.json` with `"status": "failed"` and an `error` text, so the engine does not wait for it.
+
 ## Several modules at once (`generate_many.sh`)
 
 For a zip or a folder with several modules (task 5): `generate.sh` runs for each module in its own process, at most `PARALLEL` at once (default 3).

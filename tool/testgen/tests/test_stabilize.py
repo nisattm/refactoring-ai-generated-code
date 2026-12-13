@@ -116,3 +116,25 @@ def test_claude_targets_uncovered_functions_and_plan_b(tmp_path):
 
     text = claude_tests.prompt("box", "/work/code/box.py", "/work/out/test_box_claude.py", gaps)
     assert "`add` (uncovered lines 4)" in text and "import box" in text
+
+
+def test_claude_batches_and_merge(tmp_path):
+    items = [{"function": f"f{i}"} for i in range(12)]
+    groups = claude_tests.batches(items, 5)
+    assert [len(g) for g in groups] == [4, 4, 4]
+    assert sorted(t["function"] for g in groups for t in g) == sorted(t["function"] for t in items)
+    assert claude_tests.batches([], 5) == []
+
+    text = claude_tests.prompt("box", "/work/code/box.py", "/work/out/test_box_claude_2.py", groups[1], "b2")
+    assert "`test_b2_`" in text and "`_b2_`" in text
+    assert "test_b2_" not in claude_tests.prompt("box", "/p", "/t", groups[1])
+
+    (tmp_path / "test_box_claude_1.py").write_text(
+        "import pytest\nimport box\n\ndef _b1_make():\n    return box.Box(1)\n\ndef test_b1_n():\n    assert _b1_make().n == 1\n")
+    (tmp_path / "test_box_claude_2.py").write_text(
+        "import box\nfrom box import Box\n\ndef test_b2_n():\n    assert Box(2).n == 2\n\ndef test_b1_n():\n    assert False\n")
+    info = claude_tests.merge(sorted(tmp_path.glob("test_box_claude_*.py")), tmp_path / "test_box_claude.py")
+    merged = (tmp_path / "test_box_claude.py").read_text()
+    assert info == {"parts": 2, "duplicate_names_skipped": ["test_b1_n"]}
+    assert merged.count("import box") == 1 and "from box import Box" in merged
+    assert "def test_b2_n" in merged and "assert False" not in merged

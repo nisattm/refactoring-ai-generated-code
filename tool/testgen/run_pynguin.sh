@@ -24,6 +24,10 @@ IMAGE=${PYNGUIN_IMAGE:-refactoring-pynguin}
 # The tests run in the tool's image (Python 3.14), where the refactored code runs too
 TEST_IMAGE=${TEST_IMAGE:-refactoring-env}
 TOOL=$(cd "$(dirname "$0")" && { pwd -W 2>/dev/null || pwd; })
+# SIMPLE: assertions on the values seen while the tests run. The default (MUTATION_ANALYSIS) also runs every
+# test on mutants of the module, which took about 40 s more on 300-500 line files; stabilize.py removes the
+# assertions on internal details either way.
+ASSERTIONS=${ASSERTIONS:-SIMPLE}
 TESTS=test_$(echo "$MODULE" | tr . _).py
 
 start=$(date +%s)
@@ -32,7 +36,7 @@ docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /home/gen:rw,mod
   -v "$CODE:/code:ro" -v "$OUT:/out" "$IMAGE" \
   timeout $((SECONDS_MAX + 60)) pynguin \
     --project-path /code --output-path /out --module-name "$MODULE" \
-    --maximum-search-time "$SECONDS_MAX" --report-dir /out/report -v --log-file /out/pynguin.log \
+    --maximum-search-time "$SECONDS_MAX" --assertion-generation "$ASSERTIONS" --report-dir /out/report -v --log-file /out/pynguin.log \
   > "$OUT/pynguin.out" 2>&1
 gen_status=$?
 mid=$(date +%s)
