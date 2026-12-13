@@ -192,7 +192,10 @@ Nisa's part of the plan. It follows ADR 005 (Week 6) and the Week 7 module mode 
 4. The stopper checks the module at the end; if that fails, the earlier rounds, latest first. The last round that
    passes is written to `final` (`kept_round`), as Iterative keeps its last accepted round (W1). The Reviewer's
    verdict only decides the return; it never accepts or refuses a module. No round passes: a failed attempt, and the
-   next one gets the failing tests of the last round (`retry.md`).
+   next one gets the failing tests of the last round (`retry.md`). The stopper is the shared one: it does not wait
+   for a test generation that has ended, and a module accepted without any test file gets `warnings: ["no_tests"]`.
+   Then the Reviewer's verdicts (`multiagent.verdicts`) are the only behaviour check there was, so the screen should
+   show them next to the warning.
 5. A usage limit during the call (in the result event, or a subagent call it cut: "Agent terminated early due to an
    API error", `run_multiagent.interrupted_by_limit`) stops the job as for Single (exit 5). The cancel file kills
    the call's container by the job's label, as before. A network error repeats the whole call in a new session.

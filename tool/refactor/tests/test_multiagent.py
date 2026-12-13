@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -277,6 +278,34 @@ def test_a_changed_interface_is_refused_whatever_the_reviewer_says(tmp_path):
     assert entry["result"] == "skipped" and len(entry["attempts"]) == 3
     assert result_of(tmp_path)["modules"][0]["reason"] == "signature_changed"
     assert (tmp_path / "out" / "final" / "shop" / "prices.py").read_text() == PRICES
+
+
+class EndedGenerationToolkit(AgentToolkit):
+    """The test generation ends at once without writing anything (the Windows run of 13 December)."""
+
+    def generate_tests(self, job, code, names, out):
+        out.mkdir(parents=True, exist_ok=True)
+        return type("Handle", (), {"poll": lambda self: 1})()
+
+
+def test_an_ended_test_generation_is_not_waited_for(tmp_path):
+    src = make_project(tmp_path)
+    kit = EndedGenerationToolkit([{"steps": [refactoring(PRICES_BETTER), reviewer("REJECT\n- ranking")]}])
+    started = time.monotonic()
+    code = refactor.main([str(src), "--approach", "multiagent", "--modules", "shop.prices", "--out",
+                          str(tmp_path / "out")], toolkit=kit)
+    assert code == 0 and time.monotonic() - started < 60                  # not TESTS_WAIT_S
+    result = result_of(tmp_path)
+    (module,) = result["modules"]
+    assert module["outcome"] == "accepted" and module["warnings"] == ["no_tests"]
+    assert module["tests_run"]["files"] == 0 and module["multiagent"]["verdicts"] == ["REJECT"]
+    assert any("ended without tests for shop.prices" in n for n in result["notes"])
+
+
+def test_without_tests_an_accepted_module_is_flagged(tmp_path):
+    code, record, kit = ma_run(tmp_path, [{"steps": [refactoring(PRICES_BETTER), reviewer()]}], tests=False)
+    (module,) = result_of(tmp_path)["modules"]
+    assert module["outcome"] == "accepted" and module["warnings"] == ["no_tests"]
 
 
 # --- roles and the K1 compensations ------------------------------------------------------------------------------------
