@@ -148,7 +148,7 @@ Doldurulan yer: analizör (İlay). Servis yalnızca saklar ve döner.
 |---|---|
 | `queued` | Kuyrukta, konteyner bekliyor |
 | `running` | Çalışıyor |
-| `waiting_quota` | Kota doldu; pencere açılınca kendiliğinden devam eder |
+| `waiting_quota` | Kota doldu; `resets_at`'ten 1 dk sonra (yoksa 15 dk sonra) kendiliğinden kuyruğa döner ve baştan çalışır |
 | `done` | Bitti (sonuç `runs` içinde; bazı modüller değişmeden kalmış olabilir) |
 | `failed` | Sistem hatası (Docker, token, beklenmeyen hata); `error` dolu |
 | `cancelled` | Kullanıcı durdurdu |
@@ -233,7 +233,7 @@ Doldurulan yer: motorun genel giriş noktası (Fatima) ve hafif ölçüm.
 
 ## 4. İlerleme olayları (SSE)
 
-`GET /api/jobs/{job_id}/events` bir `text/event-stream` akışıdır. Her olayın `id`'si artan bir sayıdır; bağlantı koparsa tarayıcı `Last-Event-ID` ile kaldığı yerden devam eder. İş zaten bittiyse akış bütün olayları verip `job_done` ile kapanır.
+`GET /api/jobs/{job_id}/events` bir `text/event-stream` akışıdır. Her olayın `id`'si artan bir sayıdır; bağlantı koparsa tarayıcı `Last-Event-ID` ile kaldığı yerden devam eder. İş zaten bittiyse akış bütün olayları verip `job_done` ile kapanır. Servis motorun yazdığı olayları adı ne olursa olsun olduğu gibi iletir; aynı modülün sonraki `candidate`'i ya da `module_done`'ı önceki ön sonucun yerine geçer.
 
 Motor (Fatima) olayları işin klasöründeki `events.jsonl` dosyasına satır satır yazar (`step`, `module_done`, `run_done`); servis bu dosyayı izleyip SSE olarak yayınlar ve kendi olaylarını (`status`, `tests`, `job_done`, `error`) ekler.
 
@@ -248,6 +248,8 @@ data: {"approach": "single", "module": "inventory", "step": "stopper", "attempt"
 | `status` | `{"status": "waiting_quota", "resets_at": "…"}` | İşin durumu değişti |
 | `tests` | `{"module": "inventory", "status": "done", "line_coverage": 91.0}` | "Testler üretiliyor / hazır" |
 | `step` | `{"approach", "module", "step", "attempt"}`; `step`: `refactor`, `waiting_tests`, `stopper`, `retry` | "refactor / stopper / deneme 2" |
+| `candidate` | `{"approach", "module", "attempt", "diff"}` | Doğrulanmamış ön sonuç: refactor bitti, stopper henüz çalışmadı (Nisa ve Fatima, 13 Aralık) |
+| `candidate_metrics` | `{"approach", "module", "attempt", "after"}`; `after`: 5 ana metrik | Ön sonucun metrikleri, ölçülünce gelir |
 | `module_done` | `{"approach", "module", "outcome"}` | Zip'te modül sonucu tek tek gelir |
 | `run_done` | `{"approach", "status"}` | Karşılaştırmada bir yaklaşım bitti |
 | `job_done` | `{"status"}` | Bitti; arayüz `GET /api/jobs/{id}` ile sonucu alır |
@@ -263,7 +265,7 @@ Uçlar hata durumunda şu biçimi döner:
 
 | HTTP | `code` örnekleri |
 |---|---|
-| `400` | `invalid_request`, `unknown_module`, `unsupported_submission` |
+| `400` | `invalid_request`, `unknown_module`, `unsupported_submission`, `approach_not_available` (hızlı modda motorun henüz çalıştıramadığı yaklaşım) |
 | `404` | `submission_not_found`, `job_not_found` |
 | `409` | `job_finished` (bitmiş işi durdurmak) |
 | `413` | `too_large` |
@@ -272,6 +274,7 @@ Uçlar hata durumunda şu biçimi döner:
 ## 6. Önbellek ve geçmiş
 
 - Önbellek anahtarı: `sha256(kod içeriği) + approach + model + engine_version + prompt_version` (değerlendirme için ayrıca `problem_score_version`). Zip'te kod içeriği seçilen modüllerin içeriğidir.
+- Yalnızca bütün yaklaşımları `done` olan iş önbelleğe girer; bir yaklaşımı başarısız olan ya da çalışmayan iş (ör. hafif modu gelmeden Multi-Agent) girmez. Servis kapanırken yarım kalan iş de girmez; bir sonraki açılışta baştan çalışır.
 - `engine_version` ya da `prompt_version` değişince eski kayıtlar silinmez, `outdated: true` işaretlenir.
 - İşler ve sonuçlar uygulamanın veri klasöründe JSON olarak saklanır (ör. `.work/tool/jobs/<job_id>.json`); repoya commit edilmez ve deney sonuçlarına (`runs.csv`) yazılmaz.
 
