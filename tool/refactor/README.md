@@ -21,7 +21,7 @@ python tool/refactor/refactor.py <file.py or folder> [--approach single|iterativ
 | `--no-tests` | no tests: the stopper checks only the public interface |
 | `--out` | output folder, default `.work/tool/<job id>` (gitignored) |
 
-Exit codes: 0 done, 2 input error, 5 stopped by a usage limit (start the same job again later).
+Exit codes: 0 done, 2 input error, 5 stopped by a usage limit (start the same job again later), 6 cancelled.
 
 ## What a job does
 
@@ -43,21 +43,67 @@ Exit codes: 0 done, 2 input error, 5 stopped by a usage limit (start the same jo
    - A passing module is written to `final`; after 3 failed attempts it stays unchanged (`skipped`).
 5. The analyzer measures `final`.
 
-Output: `result.json`, `diff.patch`, `final/`, and per module and attempt the prompts, streams, test reports.
+Output: `run_result.json`, `events.jsonl`, `result.json`, `diff.patch`, `final/`, and per module and attempt the
+prompts, streams, test reports.
 
-## Result (`result.json`, provisional)
+## For the service (`docs/tool-api.md`)
 
-Schema `refactor-tool-result/0.1`, until Işıl and İlay fix the result schema of the service (plan, stage 0):
+The service starts `refactor.py` as a child process with `--out <job folder>` and reads three files there:
+
+| File | Content |
+| --- | --- |
+| `run_result.json` | `RunResult` (3.4), written at the end (also after an input error, a usage limit or a cancel) |
+| `events.jsonl` | progress events (section 4), one JSON object per line, appended as they happen: `{"id", "event", "at", ...}` |
+| `cancel` | written **by the service**: an empty file stops the job |
+
+**`run_result.json`** (`schema_version` 1):
+
+- `status`: `done`, `waiting_quota` (usage limit; `resets_at`, ISO time), `failed` (input error; `errors[]` with
+  `code` `invalid_input`), `cancelled`.
+- `engine_version`, `prompt_version`: hashes of the engine's `.py` files and of `prompts/*.md`; they change by
+  themselves with the code, for the cache key and `outdated` (section 6).
+- `modules[]` in the order of the module names, each with the fields of 3.4:
+  - `outcome` / `reason`: `accepted` / null; `unchanged` / `no_change` (Claude changed nothing), `tests_failed` or
+    `signature_changed` (the reason of the last failed attempt, after 3); `failed` / `call_error` or `timeout` (no
+    call of any attempt worked), `limit` or `cancelled` (the job stopped before the module finished).
+  - `warnings`: `["metrics_worse"]` when an accepted module got worse on a primary metric past the D20 threshold
+    (ADR 003); `worse_metrics` names them. **Never a reason to reject** (Fatima, 13 December; #177).
+  - `tests_run` (`passed`, `failed`, plus `error` and `files`) and `signature_check`: the stopper run that decided the
+    module (for Iterative: the last accepted round).
+  - `before`, `after`, `smells_before`, `smells_after`: **per module**, see "Measurement".
+  - `cost` (list price, tokens of the module's calls) and `seconds` (`refactor`: its Claude calls; `stopper`: its
+    test runs; `waiting_tests`: waiting for the generated tests; `total`: the module from start to end).
+  - `path` and `worse_metrics` are added fields (adding does not change `schema_version`).
+- `cost`, `seconds`: the whole run. `notes[]`: remarks of a finished run (e.g. the test generation was still running).
+
+**`events.jsonl`:** `step` (`approach`, `module`, `step`: `refactor` before every Claude call, `waiting_tests` when the
+stopper has to wait for the generated tests, `stopper`, `retry` at the start of attempt 2 and 3; `attempt`),
+`module_done` (`approach`, `module`, `outcome`), `run_done` (`approach`, `status`, the last line). `id` counts from 1
+within this file; the service numbers its own SSE stream.
+
+**Cancel:** the engine looks for `cancel` every 2 s and before every call, attempt and stopper run. It then kills the
+job's containers (every `docker run` of the engine has the label `refactor-tool-job=<job id>`) and stops the test
+generation process, writes `run_result.json` with `cancelled` and exits with 6. The containers that the test
+generation itself starts (`tool/testgen`) have no such label and end on their own. Killing the engine process instead
+leaves its running container behind: `docker ps -q --filter label=refactor-tool-job=<job id>` finds it.
+
+The engine runs `docker run` itself with paths of the computer, so the service runs on the computer, not in a
+container.
+
+## Full record (`result.json`)
+
+Schema `refactor-tool-result/0.1`, the engine's own record (every attempt, round and call); the service reads
+`run_result.json` instead:
 
 | Field | Content |
 | --- | --- |
-| `status` | `done`, `limit` (stopped by a usage limit), `error` (input error, `reasons`) |
+| `status` | `done`, `limit` (stopped by a usage limit), `error` (input error, `reasons`), `cancelled` |
 | `approach`, `model`, `effort` | as run |
 | `input` | `kind` (file or folder), `modules_found`, `modules_selected`, `lines_selected` |
 | `order` | `waves`, `imports` (module → modules it imports) |
-| `modules.<name>` | `result` (`passed`, `no_change`, `skipped`), `attempts[]` (`status`, `calls`, Iterative `rounds`, `tests` (`files`, `ran`, `failures`), `interface` (`changed`, `added`), `outside_undone`, `feedback`), `lines_changed` |
+| `modules.<name>` | `result` (`passed`, `no_change`, `skipped`), `attempts[]` (`status`, `reason`, `calls`, Iterative `rounds`, `tests` (`files`, `ran`, `failures`), `interface` (`changed`, `added`), `outside_undone`, `feedback`), `lines_changed`, `seconds` |
 | `tests` | `source` (generated or given), per module the test files and the generation summary (plan, coverage) |
-| `metrics` | `before`, `after` (5 primary metrics, smell counts), `delta` |
+| `metrics` | `before`, `after` (5 primary metrics, smell counts, `files`: the same per file), `delta` |
 | `time` | `total_s`, `claude_s`, `tests_s`, `tests_wait_s`, `measure_s` |
 | `cost` | `usd` (list price), tokens |
 | `calls[]` | per call: module, status, seconds, cost share, session |
@@ -68,6 +114,13 @@ The analyzer (`scripts/analyze.py`) runs once on the original code and once on t
 the smell counts, no tests of the LMS and no D18 repetitions. It still expects a package `lms/`, so the code is
 copied into one for the measurement (`DockerToolkit.measure`); the module statistics of the analyzer are meaningless
 there, the project metrics are not. To be replaced by İlay's general analyzer.
+
+**Per module** (`run_result.json` `before`/`after`): from the analyzer's unit-level files of the same measurement
+(`functions.csv`, `files.csv`, `smells.csv`, `duplication.csv`, the jscpd report), with the analyzer's own module
+formulas (`scripts/analyzer/aggregate.py`, `stats`): mean CC and mean cognitive complexity over the units of the
+file, MI of the file (weighted by SLOC, so for one file its MI), counted smells, and duplication as the union of the
+clone line ranges over the lines jscpd read (ADR 003, addendum 1). That duplication value is the per-file
+definition and is not comparable with the project's `duplication_pct`. No extra analyzer run is needed.
 
 ## Stage 0: time of Single and Iterative on a 500-line file
 

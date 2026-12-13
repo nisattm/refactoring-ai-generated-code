@@ -20,11 +20,17 @@ Flow of one job (``Job.run``):
      (``signatures.compare``). A failed attempt is undone; the next attempt is told why (``prompts/retry.md``).
    - A passing module is written to ``final``; after 3 failed attempts it stays unchanged (``skipped``).
 5. The analyzer measures ``final``; ``result.json``, ``diff.patch`` and the code in ``final`` are the output.
+
+For the service (``docs/tool-api.md``): ``run_result.json`` is the result in the contract's shape (3.4 ``RunResult``,
+built by ``runresult.py``), ``events.jsonl`` the progress events (section 4: ``step``, ``module_done``, ``run_done``),
+one JSON object per line, written as they happen. A file ``<out>/cancel`` stops the job: the running containers of
+the job (label ``refactor-tool-job=<job id>``) are killed and the job ends with status ``cancelled``.
 """
 
 from __future__ import annotations
 
 import concurrent.futures
+import datetime
 import difflib
 import filecmp
 import json
@@ -47,6 +53,7 @@ sys.path.insert(0, str(HERE))              # first: the tool's own modules win o
 import common  # noqa: E402  (experiment engine, imported read-only)
 import cost  # noqa: E402
 import codemap  # noqa: E402
+import runresult  # noqa: E402
 import signatures  # noqa: E402
 
 SCHEMA = "refactor-tool-result/0.1"     # provisional until the team fixes the result schema (plan, stage 0)
@@ -69,6 +76,18 @@ class ToolError(Exception):
 
 class LimitReached(Exception):
     """A usage limit cut a call; the job stops with status ``limit`` (the service queues and resumes it)."""
+
+    def __init__(self, message: str, resets_at=None):
+        super().__init__(message)
+        self.resets_at = resets_at
+
+
+class Cancelled(Exception):
+    """The file ``<out>/cancel`` appeared; the job stops with status ``cancelled``."""
+
+
+LABEL = "refactor-tool-job"
+CANCEL_POLL_S = 2
 
 
 def now() -> str:
@@ -96,6 +115,9 @@ class Toolkit:
         """Start the test generation in the background; returns an object with ``poll()`` (or None)."""
         raise NotImplementedError
 
+    def stop(self, job: "Job") -> None:
+        """Stop everything the job still runs (on cancel)."""
+
 
 class DockerToolkit(Toolkit):
     def __init__(self, image: str = common.DEFAULT_IMAGE, env_file: str = ".env", pynguin_seconds: int = 60):
@@ -103,7 +125,7 @@ class DockerToolkit(Toolkit):
 
     def claude(self, job, work, session, args, folder):
         name = f"tool-{job.job_id}-{uuid.uuid4().hex[:6]}"
-        cmd = ["docker", "run", "--rm", "--name", name, "--env-file", str(Path(self.env_file).resolve()),
+        cmd = ["docker", "run", "--rm", "--name", name, "--label", f"{LABEL}={job.job_id}", "--env-file", str(Path(self.env_file).resolve()),
                "-e", "CLAUDE_CONFIG_DIR=/session",
                *[x for k, v in {**common.CLAUDE_ENV, common.COMPACT_ENV: str(common.DEFAULT_COMPACT_WINDOW)}.items()
                  for x in ("-e", f"{k}={v}")],
@@ -126,7 +148,8 @@ class DockerToolkit(Toolkit):
         mounts = [x for i, r in enumerate(roots) for x in ("-v", f"{r}:/tests/{i}:ro")]
         inside = [f"/tests/{roots.index(t.parent)}/{t.name}" for t in tests]
         folder.mkdir(parents=True, exist_ok=True)
-        cmd = ["docker", "run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp",
+        cmd = ["docker", "run", "--rm", "--label", f"{LABEL}={job.job_id}", "--network", "none", "--read-only",
+               "--tmpfs", "/tmp",
                "-v", f"{code}:/code:ro", *mounts, "-v", f"{folder}:/out", "-w", "/tmp",
                "-e", "PYTHONPATH=/code", "-e", "PYTHONDONTWRITEBYTECODE=1", self.image,
                "python", "-m", "pytest", *inside, "-q", "-p", "no:cacheprovider", "--junitxml=/out/junit.xml"]
@@ -142,19 +165,32 @@ class DockerToolkit(Toolkit):
         shutil.rmtree(pkg, ignore_errors=True)
         shutil.copytree(code, pkg / "lms", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         (pkg / "lms" / "__init__.py").touch()
-        cmd = ["docker", "run", "--rm", "--network", "none", "-v", f"{REPO}:/repo:ro", "-v", f"{pkg}:/m:ro",
+        cmd = ["docker", "run", "--rm", "--label", f"{LABEL}={job.job_id}", "--network", "none",
+               "-v", f"{REPO}:/repo:ro", "-v", f"{pkg}:/m:ro",
                "-v", f"{folder}:/out", "-w", "/tmp", self.image, "python", "/repo/scripts/analyze.py",
                "--code", "/m", "--out", "/out/analysis", "--label", folder.name, "--code-sha", "tool"]
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         (folder / "analyze.out").write_text(proc.stdout + proc.stderr, encoding="utf-8")
-        return read_analysis(folder / "analysis" / "summary.json")
+        return {**read_analysis(folder / "analysis" / "summary.json"),
+                "files": runresult.file_metrics(folder / "analysis")}
 
     def generate_tests(self, job, code, names, out):
         out.mkdir(parents=True, exist_ok=True)
         log = (out / "generate_many.out").open("w", encoding="utf-8")
         env = {**os.environ, "ENV_FILE": str(Path(self.env_file).resolve())}
-        return subprocess.Popen(["sh", str(REPO / "tool" / "testgen" / "generate_many.sh"), str(code), ",".join(names),
-                                 str(out), str(self.pynguin_seconds)], stdout=log, stderr=subprocess.STDOUT, env=env)
+        self.generation = subprocess.Popen(["sh", str(REPO / "tool" / "testgen" / "generate_many.sh"), str(code),
+                                            ",".join(names), str(out), str(self.pynguin_seconds)],
+                                           stdout=log, stderr=subprocess.STDOUT, env=env)
+        return self.generation
+
+    def stop(self, job):
+        generation = getattr(self, "generation", None)
+        if generation is not None and generation.poll() is None:
+            generation.terminate()
+        ids = subprocess.run(["docker", "ps", "-q", "--filter", f"label={LABEL}={job.job_id}"],
+                             capture_output=True, text=True, check=False).stdout.split()
+        if ids:
+            subprocess.run(["docker", "kill", *ids], capture_output=True, check=False)
 
 
 def read_junit(path: Path, output: str = "") -> dict:
@@ -269,12 +305,39 @@ class Job:
         self.log, self.lock = log, threading.Lock()
         self.record: dict = {}
         self.calls: list[dict] = []
+        self.event_count = 0
+        self.attempt_of: dict[str, int] = {}
+        self.cancelled = threading.Event()
 
     # -- recording
     def event(self, text: str) -> None:
         with self.lock:
             self.record.setdefault("events", []).append(f"{now()} {text}")
         self.log(f"[{time.strftime('%H:%M:%S')}] {text}")
+
+    def emit(self, event: str, **data) -> None:
+        """One progress event for the service (docs/tool-api.md, section 4) in ``events.jsonl``."""
+        with self.lock:
+            self.event_count += 1
+            line = json.dumps({"id": self.event_count, "event": event, "at": now(), **data}, ensure_ascii=False)
+            with (self.out / "events.jsonl").open("a", encoding="utf-8") as f:
+                f.write(line + "\n")
+
+    def step(self, name: str, step: str) -> None:
+        self.emit("step", approach=self.approach, module=name, step=step, attempt=self.attempt_of.get(name, 1))
+
+    def check_cancel(self) -> None:
+        if self.cancelled.is_set() or (self.out / "cancel").exists():
+            self.cancelled.set()
+            raise Cancelled("cancelled by the user")
+
+    def watch_cancel(self, finished: threading.Event) -> None:
+        while not finished.wait(CANCEL_POLL_S):
+            if (self.out / "cancel").exists():
+                self.cancelled.set()
+                self.event("cancel requested: stopping the running containers")
+                self.toolkit.stop(self)
+                return
 
     def save(self) -> None:
         with self.lock:
@@ -326,8 +389,11 @@ class Job:
             selected, found = self.prepare()
         except ToolError as error:
             self.out.mkdir(parents=True, exist_ok=True)
-            self.record = {"schema": SCHEMA, "job_id": self.job_id, "status": "error", "reasons": [str(error)]}
+            self.record = {"schema": SCHEMA, "job_id": self.job_id, "status": "error", "reasons": [str(error)],
+                           "model": self.model}
             self.save()
+            self.write_run_result({})
+            self.emit("run_done", approach=self.approach, status="failed")
             return self.record
         edges = codemap.import_edges(self.out / "original", found)
         by_importer = codemap.importers(edges)
@@ -347,6 +413,8 @@ class Job:
             "output": {"code": str(self.out / "final"), "diff": str(self.out / "diff.patch")},
         }
         self.save()
+        finished = threading.Event()
+        threading.Thread(target=self.watch_cancel, args=(finished,), daemon=True).start()
         generation = None
         if self.generate:
             self.event(f"test generation started for {', '.join(m['name'] for m in selected)}")
@@ -358,6 +426,7 @@ class Job:
         self.event(f"measured the original code: {self.record['metrics']['before']['primary']}")
         try:
             for i, wave in enumerate(order, 1):
+                self.check_cancel()
                 self.event(f"wave {i} of {len(order)}: {', '.join(wave)}")
                 snapshot = self.out / "waves" / f"w{i}"
                 copy_code(self.out / "final", snapshot)
@@ -371,11 +440,24 @@ class Job:
             self.record["status"] = "done"
         except LimitReached as error:
             self.record["status"] = "limit"
+            self.record["resets_at"] = error.resets_at
             self.record["reasons"].append(str(error))
             self.event(f"stopped by a usage limit: {error}")
-        t0 = time.monotonic()
-        self.record["metrics"]["after"] = self.toolkit.measure(self, self.out / "final", self.out / "measure-after")
-        measure_s += time.monotonic() - t0
+        except Cancelled as error:
+            self.record["status"] = "cancelled"
+            self.record["reasons"].append(str(error))
+            self.event("cancelled")
+        for entry in self.record["modules"].values():
+            if entry["result"] in ("waiting", "running"):
+                entry["stop_reason"] = "cancelled" if self.record["status"] == "cancelled" else "limit"
+        if self.record["status"] == "cancelled":
+            self.record["metrics"]["after"] = {"primary": dict.fromkeys(PRIMARY), "smell_counts": {}, "files": {},
+                                               "failures": ["not measured: the job was cancelled"]}
+        else:
+            t0 = time.monotonic()
+            self.record["metrics"]["after"] = self.toolkit.measure(self, self.out / "final", self.out / "measure-after")
+            measure_s += time.monotonic() - t0
+        finished.set()
         before, after = self.record["metrics"]["before"]["primary"], self.record["metrics"]["after"]["primary"]
         self.record["metrics"]["delta"] = {k: (round(after[k] - before[k], 4) if isinstance(after.get(k), (int, float))
                                               and isinstance(before.get(k), (int, float)) else None) for k in PRIMARY}
@@ -387,8 +469,9 @@ class Job:
                                                      "summary": summary}
         patch = "".join(self.record["modules"][n].get("diff", "") for n in sorted(self.record["modules"]))
         (self.out / "diff.patch").write_text(patch, encoding="utf-8")
+        diffs = {}
         for name, entry in self.record["modules"].items():
-            entry.pop("diff", None)
+            diffs[name] = entry.pop("diff", "")
         self.record["time"] = {
             "total_s": round(time.monotonic() - started, 1),
             "claude_s": round(sum(c["wall_s"] for c in self.calls), 1),
@@ -401,9 +484,16 @@ class Job:
                ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")}}
         self.record["finished_at"] = now()
         self.save()
+        run = self.write_run_result(diffs)
         self.event(f"job {self.record['status']}: " + ", ".join(f"{n} {e['result']}"
                                                                  for n, e in self.record["modules"].items()))
+        self.emit("run_done", approach=self.approach, status=run["status"])
         return self.record
+
+    def write_run_result(self, diffs: dict) -> dict:
+        run = runresult.build(self.record, diffs, self.approach, runresult.versions(HERE))
+        common.write_json(self.out / "run_result.json", run)
+        return run
 
     # -- tests of a module
     def tests_of(self, name: str) -> tuple[list[Path], dict | None]:
@@ -420,11 +510,15 @@ class Job:
 
     def wait_for_tests(self, names: list[str]) -> float:
         """Wait until the generation has finished for ``names`` (its summary.json parses); at most TESTS_WAIT_S."""
-        started = time.monotonic()
+        started, told = time.monotonic(), False
         while True:
             pending = [n for n in names if n in self.record["modules"] and self.tests_of(n)[1] is None]
             if not pending or not self.generate:
                 return time.monotonic() - started
+            if not told:
+                self.step(names[0], "waiting_tests")
+                told = True
+            self.check_cancel()
             if time.monotonic() - started > TESTS_WAIT_S:
                 self.event(f"no generated tests after {TESTS_WAIT_S} s for {', '.join(pending)}; going on without")
                 return time.monotonic() - started
@@ -433,6 +527,8 @@ class Job:
     def check(self, name: str, entry: dict, snapshot: Path, candidate: str, importers: list[str], folder: Path) -> dict:
         """The stopper on ``candidate`` (the new text of the module): the module's tests and its importers' tests on
         the snapshot with the module replaced, and the public interface against the original."""
+        self.check_cancel()
+        self.step(name, "stopper")
         tree = folder / "check"
         copy_code(snapshot, tree)
         (tree / entry["path"]).write_text(candidate, encoding="utf-8")
@@ -451,9 +547,25 @@ class Job:
     def module(self, name: str, info: dict, snapshot: Path, importers: list[str]) -> None:
         entry = self.record["modules"][name]
         entry["result"] = "running"
+        started = time.monotonic()
+        try:
+            self.module_attempts(name, entry, info, snapshot, importers)
+        finally:
+            entry["seconds"] = {
+                "stopper": round(sum(a.get("tests_s", 0) for a in entry["attempts"]), 1),
+                "waiting_tests": round(entry.get("tests_wait_s", 0), 1),
+                "total": round(time.monotonic() - started, 1)}
+        outcome, _ = runresult.module_reason(entry)
+        self.emit("module_done", approach=self.approach, module=name, outcome=outcome)
+
+    def module_attempts(self, name: str, entry: dict, info: dict, snapshot: Path, importers: list[str]) -> None:
         start_text = (snapshot / info["path"]).read_text(encoding="utf-8")
         retry = ""
         for attempt in range(1, MAX_ATTEMPTS + 1):
+            self.check_cancel()
+            self.attempt_of[name] = attempt
+            if attempt > 1:
+                self.step(name, "retry")
             folder = self.out / "modules" / name / f"a{attempt}"
             work, session = folder / "code", folder / "session"
             copy_code(snapshot, work)
@@ -490,7 +602,8 @@ class Job:
     def single(self, name, entry, info, snapshot, work, folder, importers, attempt, retry) -> dict:
         call = self.call(name, work, folder, self.first_prompt("single.md", info, attempt, retry), None)
         if call["status"] != "ok":
-            return {"status": "failed", "calls": [call["number"]], "reasons": call["invalid"] or [call["status"]]}
+            return {"status": "failed", "calls": [call["number"]], "reasons": call["invalid"] or [call["status"]],
+                    "reason": call_reason(call)}
         undone = reset_outside(work, snapshot, info["path"])
         text = (work / info["path"]).read_text(encoding="utf-8")
         if text == (snapshot / info["path"]).read_text(encoding="utf-8"):
@@ -500,7 +613,8 @@ class Job:
         return {"status": "passed" if result["ok"] else "failed", "calls": [call["number"]], "text": text,
                 "outside_undone": undone, "tests": result["tests"], "interface": result["interface"],
                 "tests_s": result["tests_s"], "feedback": result["feedback"],
-                "reasons": [] if result["ok"] else ["the stopper failed"]}
+                "reasons": [] if result["ok"] else ["the stopper failed"],
+                "reason": None if result["ok"] else stopper_reason(result)}
 
     def iterative(self, name, entry, info, snapshot, work, folder, importers, attempt, retry) -> dict:
         start = (snapshot / info["path"]).read_text(encoding="utf-8")
@@ -516,7 +630,8 @@ class Job:
             call = self.call(name, work, folder, prompt, session_id)
             calls.append(call["number"])
             if call["status"] != "ok":
-                return {"status": "failed", "calls": calls, "rounds": rounds, "reasons": call["invalid"] or [call["status"]]}
+                return {"status": "failed", "calls": calls, "rounds": rounds, "reasons": call["invalid"] or [call["status"]],
+                        "reason": call_reason(call)}
             session_id = call["session_id"] or session_id
             undone_all += reset_outside(work, snapshot, info["path"])
             text = (work / info["path"]).read_text(encoding="utf-8")
@@ -540,7 +655,7 @@ class Job:
             if failed:       # every round that changed code failed: a failed attempt, told why
                 last = failed[-1]
                 return {**out, "status": "failed", "reasons": ["no round passed the stopper"],
-                        "feedback": test_feedback(last["tests"], last["interface"])}
+                        "feedback": test_feedback(last["tests"], last["interface"]), "reason": stopper_reason(last)}
             return {**out, "status": "no_change"}
         return {**out, "status": "passed", "text": accepted}
 
@@ -548,6 +663,8 @@ class Job:
     def call(self, name: str, work: Path, folder: Path, prompt: str, session_id: str | None) -> dict:
         tries = 0
         while True:
+            self.check_cancel()
+            self.step(name, "refactor")
             with self.lock:
                 number = len(self.calls) + 1
                 self.calls.append({"number": number, "module": name, "wall_s": 0.0, "usd": None, "tokens": {},
@@ -559,6 +676,7 @@ class Job:
             args[args.index("--model") + 1] = self.model
             self.event(f"{name}: call {number} started")
             ran = self.toolkit.claude(self, work, folder / "session", args, call_folder)
+            self.check_cancel()
             parsed = common.parse_stream((call_folder / "stream.jsonl").read_text(encoding="utf-8", errors="replace"))
             stderr = (call_folder / "stderr.txt").read_text(encoding="utf-8", errors="replace") \
                 if (call_folder / "stderr.txt").is_file() else ""
@@ -572,7 +690,7 @@ class Job:
                             and c.get("summary_raw")]
             share = common.per_call(summary, previous[-1]["summary_raw"] if previous else None) if summary else {}
             record = {"number": number, "module": name, "started_at": now(), "wall_s": ran.get("wall_s", 0.0),
-                      "status": status, "invalid": invalid,
+                      "status": status, "invalid": invalid, "timed_out": bool(ran.get("timed_out")),
                       "session_id": result.get("session_id") or (parsed["init"] or {}).get("session_id"),
                       "done": common.said_done(parsed["final_text"]), "num_turns": result.get("num_turns"),
                       "usd": share.get("usd") if isinstance(share.get("usd"), (int, float)) else None,
@@ -582,8 +700,10 @@ class Job:
                 self.calls[number - 1] = record
             self.event(f"{name}: call {number} {status}, {record['wall_s']} s")
             if status == "limit":
-                raise LimitReached(f"usage limit in module {name}, call {number}: "
-                                   + str(common.limit_info(parsed["rate_limit"]).get("resets_at")))
+                resets_at = common.limit_info(parsed["rate_limit"]).get("resets_at")
+                if isinstance(resets_at, (int, float)):
+                    resets_at = datetime.datetime.fromtimestamp(resets_at, datetime.timezone.utc).isoformat()
+                raise LimitReached(f"usage limit in module {name}, call {number}: {resets_at}", resets_at)
             if status == "network" and tries < NETWORK_RETRIES:
                 tries += 1
                 self.event(f"{name}: the API server could not be reached; again in {NETWORK_WAIT_S} s "
@@ -591,6 +711,14 @@ class Job:
                 common.SLEEP(NETWORK_WAIT_S)
                 continue
             return record
+
+
+def call_reason(call: dict) -> str:
+    return "timeout" if call.get("timed_out") else "call_error"
+
+
+def stopper_reason(check: dict) -> str:
+    return "signature_changed" if (check.get("interface") or {}).get("changed") else "tests_failed"
 
 
 def classify(parsed: dict, stderr: str, model: str) -> tuple[str, list[str]]:

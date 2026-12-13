@@ -3,9 +3,10 @@
     python tool/refactor/refactor.py <file.py or folder> [--approach single|iterative] [--model sonnet|haiku|opus]
         [--modules a,b.c] [--tests <folder> | --no-tests] [--out <folder>] [--env-file .env] [--parallel 3]
 
-Writes ``<out>/result.json`` (provisional schema ``refactor-tool-result/0.1``), ``<out>/diff.patch``, the refactored
-code in ``<out>/final`` and the logs of every call, test run and measurement. Exit codes: 0 done, 2 input error,
-5 stopped by a usage limit (start the same job again later).
+Writes ``<out>/run_result.json`` (``RunResult`` of docs/tool-api.md, 3.4), ``<out>/events.jsonl`` (progress events,
+section 4), ``<out>/result.json`` (the engine's full record), ``<out>/diff.patch``, the refactored code in
+``<out>/final`` and the logs of every call, test run and measurement. An empty file ``<out>/cancel`` stops the job.
+Exit codes: 0 done, 2 input error, 5 stopped by a usage limit (start the same job again later), 6 cancelled.
 """
 
 from __future__ import annotations
@@ -55,7 +56,10 @@ def main(argv: list[str] | None = None, toolkit: engine.Toolkit | None = None) -
     if record["status"] == "error":
         print("error: " + "; ".join(record["reasons"]), file=sys.stderr)
         return 2
-    print(f"result: {out / 'result.json'}")
+    if record["status"] == "cancelled":
+        print("cancelled", file=sys.stderr)
+        return 6
+    print(f"result: {out / 'run_result.json'} (full record: {out / 'result.json'})")
     print(f"time: {record['time']}")
     print(f"cost (list price): {record['cost'].get('usd')} USD")
     print(f"metrics before: {record['metrics']['before']['primary']}")
