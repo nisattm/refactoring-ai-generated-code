@@ -34,7 +34,8 @@ Exit codes: 0 done, 2 input error, 5 stopped by a usage limit (start the same jo
    - **Single:** one call. **Iterative:** at most 4 calls and 3 rounds that change the module; a round that fails the
      stopper is reverted and the next prompt gets the fixed sentence and the failing tests.
    - Changes to other files are undone.
-   - **Stopper:** waits for the module's generated tests; runs them and the tests of the modules that import it on the
+   - **Stopper:** waits for the module's generated tests (at most 10 min; not at all once the generation process has
+     ended without them, which is then a note in `run_result.json`); runs them and the tests of the modules that import it on the
      new code, without network; compares the public interface with the original (`signatures.py`, AST, the code is
      not run): public functions, classes and methods, their parameters (names, order, kinds, defaults), base
      classes, class decorators and dataclass fields, `__all__`. A new public name is reported, not refused.
@@ -68,6 +69,8 @@ The service starts `refactor.py` as a child process with `--out <job folder>` an
     call of any attempt worked), `limit` or `cancelled` (the job stopped before the module finished).
   - `warnings`: `["metrics_worse"]` when an accepted module got worse on a primary metric past the D20 threshold
     (ADR 003); `worse_metrics` names them. **Never a reason to reject** (Fatima, 13 December; #177).
+    `["no_tests"]` when a module was accepted without any test file (the generation gave none, or `--no-tests`):
+    only the public interface was checked, so the screen must not show it as verified.
   - `tests_run` (`passed`, `failed`, plus `error` and `files`) and `signature_check`: the stopper run that decided the
     module (for Iterative: the last accepted round).
   - `before`, `after`, `smells_before`, `smells_after`: **per module**, see "Measurement".
@@ -132,7 +135,9 @@ python tool/refactor/refactor.py tool/samples/single/gradebook.py --approach sin
 python tool/refactor/refactor.py tool/samples/single/gradebook.py --approach iterative --out .work/tool/stage0-iterative
 ```
 
-The background test generation calls `sh` (Git Bash on Windows). Without `sh`, generate the tests first with
+The background test generation calls `sh` (Git Bash on Windows: `C:\Program Files\Git\usr\bin` must be on
+`PATH`, for `sh` and `xargs`). The engine starts it with `MSYS_NO_PATHCONV=1`, without which Git's `sh` rewrites the
+Docker arguments into Windows paths (checked on Windows on 13 December: with it, the generation ran). Without `sh`, generate the tests first with
 `tool/testgen` and pass them with `--tests`. `time` in `result.json` gives the times for the plan's table.
 
 ## Tests

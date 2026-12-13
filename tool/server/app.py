@@ -21,12 +21,17 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from tool.server import engine_runner
+
 SCHEMA_VERSION = 1
 MAX_LINES = 1000  # one file (docs/tool-api.md, section 8)
 DATA = Path(os.environ.get("TOOL_DATA", ".work/tool"))  # jobs, submissions and the cache; not committed
 MAX_CONTAINERS = int(os.environ.get("TOOL_MAX_CONTAINERS", "3"))  # jobs running at once (section 8)
-ENGINE_VERSION = "fake-0"  # replaced by the engine's version once it is connected
-PROMPT_VERSION = "0"  # the engine's prompt version; part of the cache key (docs/tool-api.md, section 6)
+ENGINE = os.environ.get("TOOL_ENGINE", "fake")  # "real": the refactoring engine (tool/refactor); "fake": made-up results
+ENGINE_VERSION = "fake-0"  # the engine's version; part of the cache key (docs/tool-api.md, section 6)
+PROMPT_VERSION = "0"  # the engine's prompt version; part of the cache key
+if ENGINE == "real":
+    ENGINE_VERSION, PROMPT_VERSION = (engine_runner.versions()[k] for k in ("engine_version", "prompt_version"))
 APPROACHES = ("single", "iterative", "multiagent")
 
 JOBS: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
@@ -418,7 +423,7 @@ def fake_runner(job_id: str) -> None:
         emit(job_id, "run_done", approach=approach, status="done")
 
 
-RUNNER = fake_runner  # the engine's entry point replaces this (Fatima, #245)
+RUNNER = engine_runner.run if ENGINE == "real" else fake_runner
 
 # The screens (tool/ui, Nisa) at /; mounted last, so every /api route above comes first
 app.mount("/", StaticFiles(directory=Path(__file__).resolve().parent.parent / "ui", html=True), name="ui")

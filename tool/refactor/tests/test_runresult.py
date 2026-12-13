@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -249,3 +250,30 @@ def test_a_jscpd_report_without_per_file_sources(tmp_path):
     (a / "raw" / "jscpd" / "jscpd-report.json").write_text(json.dumps(
         {"statistics": {"formats": {"python": {"sources": 1, "total": {"lines": 50}}}, "total": {"sources": 1}}}))
     assert runresult.file_metrics(a)["gradebook.py"]["primary"]["duplication_pct"] == 20.0     # 10 of 50 lines
+
+
+class NoTestsToolkit(FileToolkit):
+    """The test generation ends at once without writing anything (as with a broken Docker call)."""
+
+    def generate_tests(self, job, code, names, out):
+        out.mkdir(parents=True, exist_ok=True)
+        return type("Handle", (), {"poll": lambda self: 1})()
+
+
+def test_an_ended_test_generation_is_not_waited_for(tmp_path):
+    src = make_project(tmp_path)
+    kit = NoTestsToolkit([{"write": {"shop/prices.py": PRICES_BETTER}}])
+    started = time.monotonic()
+    refactor.main([str(src), "--modules", "shop.prices", "--out", str(tmp_path / "out")], toolkit=kit)
+    assert time.monotonic() - started < 60                        # not TESTS_WAIT_S
+    result = result_of(tmp_path)
+    (module,) = result["modules"]
+    assert module["outcome"] == "accepted" and module["warnings"] == ["no_tests"]
+    assert module["tests_run"]["files"] == 0
+    assert any("ended without tests for shop.prices" in n for n in result["notes"])
+
+
+def test_without_tests_an_accepted_module_is_flagged(tmp_path):
+    code, record, kit = run(tmp_path, [], tests=False, toolkit=FileToolkit([{"write": {"shop/prices.py": PRICES_BETTER}}]))
+    (module,) = result_of(tmp_path)["modules"]
+    assert module["outcome"] == "accepted" and module["warnings"] == ["no_tests"]
