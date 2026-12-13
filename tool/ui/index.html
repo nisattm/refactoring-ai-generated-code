@@ -6,9 +6,13 @@
   <title>Refactor aracı</title>
   <link rel="stylesheet" href="style.css">
   <script src="app.js" defer></script>
+  <script src="compare.js" defer></script>
+  <script src="history.js" defer></script>
+  <script src="hunks.js" defer></script>
+  <script src="preview.js" defer></script>
 </head>
 <body>
-  <!-- Screens of the refactoring tool, Stage 1 (Week 8). Contract: docs/tool-api.md. One screen is shown at a time. -->
+  <!-- Screens of the refactoring tool, Stages 1 and 2 (Week 8). Contract: docs/tool-api.md. One screen is shown at a time. -->
   <header class="topbar">
     <div class="brand">
       <h1>Refactor aracı</h1>
@@ -20,8 +24,8 @@
       <li data-screen="progress">İlerleme</li>
       <li data-screen="result">Sonuç</li>
     </ol>
-    <button type="button" class="ghost" disabled title="Geçmiş listesi Aşama 2'de gelecek">
-      Geçmiş <span class="soon">yakında</span>
+    <button type="button" id="history-open" class="ghost history-open">
+      Geçmiş <span id="history-count" class="count" hidden></span>
     </button>
   </header>
 
@@ -74,10 +78,12 @@
               <input type="radio" name="approach" value="iterative">
               <span><b>Iterative</b><small>Turlarla; geçmeyen tur geri alınır</small></span>
             </label>
-            <label class="choice is-disabled">
-              <input type="radio" name="approach" value="multiagent" disabled>
-              <span><b>Multi-Agent</b><small>yakında</small></span>
+            <label class="choice" title="Analyzer yok, değerlendirme bulguları kullanılır, Reviewer en fazla bir kez geri gönderir.">
+              <input type="radio" name="approach" value="multiagent" aria-describedby="multiagent-note">
+              <span><b>Multi-Agent (hafif)</b>
+                <small id="multiagent-note">Analyzer yok, değerlendirme bulguları kullanılır; Reviewer en fazla bir kez geri gönderir</small></span>
             </label>
+            <p id="approach-note" class="muted small" hidden>Karşılaştırmada üç yaklaşım birden koşar.</p>
           </fieldset>
           <fieldset>
             <legend>Model</legend>
@@ -96,13 +102,13 @@
           </fieldset>
           <fieldset>
             <legend>Diğer</legend>
-            <label class="toggle is-disabled">
-              <input type="checkbox" disabled>
-              <span>Karşılaştır: üç kart yan yana <span class="soon">yakında</span></span>
+            <label class="toggle">
+              <input type="checkbox" id="compare" class="compare-toggle">
+              <span>Karşılaştır: üç yaklaşım, sonuçlar yan yana</span>
             </label>
-            <label class="toggle is-disabled">
-              <input type="checkbox" disabled>
-              <span>Bitince tarayıcı bildirimi <span class="soon">yakında</span></span>
+            <label class="toggle">
+              <input type="checkbox" class="notify-toggle">
+              <span>Bitince bildir <small class="notify-note muted"></small></span>
             </label>
           </fieldset>
           <button type="button" id="evaluate" class="primary wide">Değerlendir</button>
@@ -119,6 +125,10 @@
         </div>
         <div class="actions">
           <button type="button" id="eval-back" class="ghost">← Kodu düzenle</button>
+          <label class="toggle inline">
+            <input type="checkbox" class="compare-toggle">
+            <span>Karşılaştır</span>
+          </label>
           <span id="eval-choice" class="choice-summary"></span>
           <button type="button" id="refactor" class="primary">Refactor et</button>
         </div>
@@ -159,6 +169,10 @@
         </div>
         <div class="actions">
           <span id="elapsed" class="elapsed">Geçen süre —</span>
+          <label class="toggle inline">
+            <input type="checkbox" class="notify-toggle">
+            <span>Bitince bildir <small class="notify-note muted"></small></span>
+          </label>
           <button type="button" id="cancel" class="danger">İptal</button>
         </div>
       </div>
@@ -171,6 +185,9 @@
       <div class="panel">
         <ol id="steps" class="steps" aria-label="Adımlar"></ol>
       </div>
+      <div id="preview"></div>
+      <p id="leave-note" class="muted small">Sayfadan çıkabilirsiniz: iş arka planda sürer, “Geçmiş” listesinde görünür.</p>
+      <div id="lanes" class="lanes" hidden></div>
       <details class="panel log">
         <summary>Olay günlüğü</summary>
         <ol id="event-log" class="event-log"></ol>
@@ -192,6 +209,26 @@
       <div id="result-job"></div>
       <div id="result-modules"></div>
       <p id="result-engine" class="muted small"></p>
+    </section>
+
+    <!-- 5. History (Stage 2) -->
+    <section id="screen-history" class="screen" aria-labelledby="history-title" hidden>
+      <div class="screen-head">
+        <div>
+          <h2 id="history-title">Geçmiş</h2>
+          <p class="meta">Son işler, yeniden eskiye. Çalışan işler kendiliğinden yenilenir.</p>
+        </div>
+        <div class="actions">
+          <label class="toggle inline">
+            <input type="checkbox" class="notify-toggle">
+            <span>Bitince bildir <small class="notify-note muted"></small></span>
+          </label>
+          <button type="button" id="history-refresh" class="ghost">Yenile</button>
+          <button type="button" id="history-new" class="ghost">Yeni kod</button>
+        </div>
+      </div>
+      <p id="history-status" class="muted small" aria-live="polite"></p>
+      <div id="history-list"></div>
     </section>
   </main>
 

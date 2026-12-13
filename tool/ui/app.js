@@ -1,5 +1,7 @@
 "use strict";
-/* Screens of the refactoring tool, Stage 1 (Week 8): input, evaluation, progress and result of one file.
+/* Screens of the refactoring tool, Stage 1 (Week 8): input, evaluation, progress and result of one file. Stage 2 is in
+   compare.js (three approaches side by side), history.js (history list, browser notification), hunks.js (accept or
+   reject each change) and preview.js (an attempt's diff before the stopper decides); those files are loaded after this one and use its helpers.
    Contract: docs/tool-api.md (schema_version 1). Every value comes from the service; fields it does not fill yet
    (metrics, hotspots, smells until the analyzer is connected) are shown as empty, never guessed. Plain JavaScript,
    no build step. Monaco's diff editor is loaded from a CDN on the result screen only; offline, a plain diff is shown. */
@@ -68,7 +70,7 @@ const STATUS_TEXT = {
 const OUTCOME_TEXT = {accepted: "Kabul edildi", unchanged: "Değişmeden bırakıldı", failed: "Çalışmadı"};
 // RunResult.modules[].warnings other than metrics_worse and no_tests, which get their own banners
 const WARNING_TEXT = {};
-const APPROACH_TEXT = {single: "Single", iterative: "Iterative", multiagent: "Multi-Agent"};
+const APPROACH_TEXT = {single: "Single", iterative: "Iterative", multiagent: "Multi-Agent (hafif)"};
 const MODEL_TEXT = {sonnet: "Standart (Sonnet)", haiku: "Hızlı (Haiku)", opus: "Opus"};
 const PLAN_TEXT = {"pynguin+claude": "Pynguin + Claude testleri", "claude-only": "yalnızca Claude testleri (B planı)"};
 // Function parts of the problem score (docs/tool-api.md, section 7)
@@ -253,6 +255,7 @@ function show(screen) {
     if (position === 0) item.setAttribute("aria-current", "step");
     else item.removeAttribute("aria-current");
   }
+  $("history-open").classList.toggle("is-current", screen === "history");
   if (screen !== "result") disposeEditors();
   if (screen !== "progress") {
     closeStream();
@@ -292,6 +295,7 @@ async function route() {
   const hash = new URLSearchParams(location.hash.slice(1));
   if (hash.get("job")) return resumeJob(hash.get("job"), navigation);
   if (hash.get("sub")) return openSubmission(hash.get("sub"), navigation);
+  if (hash.has("history")) return showHistory(); // history.js
   show("input");
 }
 
@@ -410,7 +414,7 @@ function showEvaluation(submission, code) {
   const refactor = $("refactor");
   refactor.disabled = submission.supported === false;
   refactor.title = refactor.disabled ? "Kodda sorun olduğu için refactor başlatılamaz" : "";
-  $("eval-choice").textContent = `${APPROACH_TEXT[selected("approach")]} · ${MODEL_TEXT[selected("model")]}`;
+  showChoice(); // compare.js: one approach, or the three of a comparison
 }
 
 /** The line of a problem: its `line`, or for a syntax error the number in its message ("line 3: ..."). */
@@ -525,9 +529,11 @@ async function startJob() {
   hideNotice();
   try {
     const {status, data: job} = await api("POST", "/jobs", {
-      submission_id: submission.submission_id, mode: "quick", approach: selected("approach"), model: selected("model"),
+      submission_id: submission.submission_id, mode: compareChosen() ? "compare" : "quick", approach: selected("approach"),
+      model: selected("model"),
     });
     state.job = job;
+    trackJob(job); // history.js: notify when it finishes
     // a cached result comes back finished with 200 (docs/tool-api.md, 2.2)
     if (status === 200 || FINISHED.includes(job.status)) showResult(job);
     else showProgress(job);
@@ -557,12 +563,14 @@ function showProgress(job) {
   state.job = job;
   state.shownResult = null;
   state.progress = {status: job.status, resetsAt: null, tests: {}, step: null, attempt: 1, module: null,
-                    outcome: null, finished: null, lost: false};
+                    outcome: null, finished: null, lost: false, reviewed: false, returned: false,
+                    lanes: {}}; // lanes: compare.js
   setHash("job", job.job_id);
   show("progress");
   $("progress-meta").textContent = [job.filename, approachesOf(job).map((a) => APPROACH_TEXT[a] || a).join(", "),
                                     MODEL_TEXT[job.model] || job.model].filter(Boolean).join(" · ");
   $("event-log").replaceChildren();
+  $("preview").replaceChildren(); // preview.js
   resetCancel();
   startClock(job);
   renderProgress();
@@ -605,6 +613,8 @@ function openStream(jobId) {
       state.progress.lost = false;
       $("connection").hidden = true;
     }
+    if (takePreview(name, data)) return; // preview.js: an attempt's diff before the stopper decides
+    trackLane(name, data); // compare.js: the lane of the event's approach
     handler(data);
   });
   on("status", onStatus);
@@ -614,6 +624,8 @@ function openStream(jobId) {
   on("run_done", (data) => log(data.at, `${APPROACH_TEXT[data.approach] || data.approach} bitti (${STATUS_TEXT[data.status] || data.status})`));
   on("error", (data) => log(data.at, `Hata: ${data.message || data.code}`, "bad")); // the service's own `error` event
   on("job_done", onJobDone);
+  on("candidate", () => {}); // preview.js takes these two in takePreview
+  on("candidate_metrics", () => {});
   source.addEventListener("open", () => { // connected again: the banner goes before the next event, which can take minutes
     if (state.source !== source || !state.progress.lost) return;
     state.progress.lost = false;
@@ -667,27 +679,47 @@ function onTests(data) {
   renderProgress();
 }
 
+/** The step, attempt and outcome of one approach, from its `step`, `module_done` and `run_done` events. `target` is
+    state.progress, or in a comparison the lane of the event's approach (compare.js). */
+function trackEvent(target, name, data) {
+  if (name === "step") {
+    // Multi-Agent (light): a refactor right after a review in the same attempt is the Reviewer's return, not a new attempt
+    const attempt = isNumber(data.attempt) ? data.attempt : target.attempt;
+    target.returned = data.step === "refactor" && target.step === "review" && attempt === target.attempt;
+    if (data.step === "review") target.reviewed = true;
+    target.step = data.step;
+    target.module = data.module || target.module;
+    target.outcome = null;
+    target.attempt = attempt;
+  } else if (name === "module_done") {
+    target.step = "module_done";
+    target.outcome = data.outcome;
+  } else if (name === "run_done") {
+    target.finished = data.status;
+  }
+}
+
 function onStep(data) {
-  const progress = state.progress;
-  progress.step = data.step;
-  progress.module = data.module || progress.module;
-  progress.outcome = null;
-  if (isNumber(data.attempt)) progress.attempt = data.attempt;
+  trackEvent(state.progress, "step", data);
+  const compared = isCompareJob(state.job) && typeof data.approach === "string";
+  const progress = compared ? laneOf(data.approach) : state.progress; // compare.js has tracked the lane already
   const attempt = `deneme ${progress.attempt}`;
+  const who = compared ? `${APPROACH_TEXT[data.approach] || data.approach}: ` : "";
   const text = {
-    refactor: `Refactor başladı (${attempt})`,
+    refactor: progress.returned ? `Refactor (Reviewer'ın geri göndermesiyle, ${attempt})` : `Refactor başladı (${attempt})`,
+    review: `Reviewer inceliyor (${attempt})`,
     waiting_tests: "Stopper üretilen testleri bekliyor",
     stopper: `Stopper çalışıyor: testler ve imza kontrolü (${attempt})`,
     retry: `Deneme ${progress.attempt}/3 başladı; önceki deneme geri alındı`,
   };
-  log(data.at, text[data.step] || `Adım: ${data.step}`);
+  log(data.at, who + (text[data.step] || `Adım: ${data.step}`));
   renderProgress();
 }
 
 function onModuleDone(data) {
-  state.progress.step = "module_done";
-  state.progress.outcome = data.outcome;
-  log(data.at, `${data.module || "Modül"}: ${OUTCOME_TEXT[data.outcome] || data.outcome}`,
+  trackEvent(state.progress, "module_done", data);
+  const who = isCompareJob(state.job) && data.approach ? `${APPROACH_TEXT[data.approach] || data.approach}, ` : "";
+  log(data.at, `${who}${data.module || "Modül"}: ${OUTCOME_TEXT[data.outcome] || data.outcome}`,
       data.outcome === "accepted" ? "good" : "bad");
   renderProgress();
 }
@@ -698,6 +730,7 @@ function onJobDone(data) {
   state.progress.finished = data.status;
   log(data.at, `İş bitti: ${STATUS_TEXT[data.status] || data.status}`);
   renderProgress();
+  jobFinished(state.job, data.status); // history.js: the browser notification
   refreshAndShowResult(state.job.job_id);
 }
 
@@ -730,36 +763,61 @@ function renderProgress() {
     : tests.some((t) => t.status === "failed") ? "error"
     : tests.every((t) => t.status === "done") ? "done" : "active";
   const coverage = tests.map((t) => t.coverage).filter(isNumber);
-  const step = progress.step;
-  const afterRefactor = ["waiting_tests", "stopper", "module_done"].includes(step);
   const steps = [
     {label: testState === "done" ? "Testler hazır" : "Testler üretiliyor", state: testState,
      detail: coverage.length ? `Satır kapsamı ${coverage.map((c) => number(c, {percent: true})).join(", ")}`
        : testState === "error" ? "Test üretimi başarısız"
        : testState === "pending" && finished ? "test bilgisi gelmedi" : ""},
-    {label: "Refactor", state: step === "refactor" ? "active" : afterRefactor ? "done" : "pending",
-     detail: [progress.module, step === "refactor" && progress.attempt > 1 && `deneme ${progress.attempt}`].filter(Boolean).join(" · ")},
-    {label: "Stopper", state: step === "waiting_tests" || step === "stopper" ? "active" : step === "module_done" ? "done" : "pending",
-     detail: step === "waiting_tests" ? "üretilen testler bekleniyor"
-       : step === "stopper" ? "testler ve imza kontrolü"
-       : step === "module_done" ? OUTCOME_TEXT[progress.outcome] || "" : ""},
   ];
-  if (progress.attempt > 1) {
-    steps.push({label: `Deneme ${progress.attempt}/3`, state: finished ? "done" : "active",
-                detail: "önceki deneme geri alındı"});
-  }
+  const compared = isCompareJob(state.job);
+  if (compared) steps.push(compareSummaryStep(finished)); // compare.js: every approach has its own lane
+  else steps.push(...approachSteps(progress, finished, approachesOf(state.job)[0]));
   steps.push({label: "Bitti", state: !finished ? "pending" : finished === "done" ? "done" : "error",
               detail: finished && finished !== "done" ? STATUS_TEXT[finished] : ""});
   if (finished) {
     for (const item of steps) if (item.state === "active") item.state = "done";
   }
+  renderStepList($("steps"), steps);
+  $("lanes").hidden = !compared;
+  if (compared) renderLanes(finished);
+  $("cancel").hidden = Boolean(finished);
+}
+
+/** Refactor → (Reviewer) → Stopper → (Deneme n/3) of one approach. A step name the screen does not know is shown
+    as it comes, so a new engine step never breaks the list. */
+function approachSteps(progress, finished, approach) {
+  const step = progress.step;
+  const known = ["refactor", "review", "waiting_tests", "stopper", "retry", "module_done"];
+  const afterRefactor = ["review", "waiting_tests", "stopper", "module_done"].includes(step);
+  const steps = [
+    {label: step === "refactor" && progress.returned ? "Refactor (Reviewer'ın geri göndermesiyle)" : "Refactor",
+     state: step === "refactor" ? "active" : afterRefactor ? "done" : "pending",
+     detail: [progress.module, step === "refactor" && progress.attempt > 1 && `deneme ${progress.attempt}`].filter(Boolean).join(" · ")},
+  ];
+  if (approach === "multiagent" || progress.reviewed) {
+    const sentBack = step === "refactor" && progress.returned;
+    steps.push({label: "Reviewer",
+                state: step === "review" ? "active" : sentBack || ["waiting_tests", "stopper", "module_done"].includes(step) ? "done" : "pending",
+                detail: step === "review" ? "Reviewer inceliyor" : sentBack ? "geri gönderdi" : ""});
+  }
+  if (step && !known.includes(step)) steps.push({label: `Adım: ${step}`, state: "active", detail: progress.module || ""});
+  steps.push({label: "Stopper", state: step === "waiting_tests" || step === "stopper" ? "active" : step === "module_done" ? "done" : "pending",
+              detail: step === "waiting_tests" ? "üretilen testler bekleniyor"
+                : step === "stopper" ? "testler ve imza kontrolü"
+                : step === "module_done" ? OUTCOME_TEXT[progress.outcome] || "" : ""});
+  if (progress.attempt > 1) {
+    steps.push({label: `Deneme ${progress.attempt}/3`, state: finished ? "done" : "active", detail: "önceki deneme geri alındı"});
+  }
+  return steps;
+}
+
+function renderStepList(list, steps) {
   const stateText = {pending: "bekliyor", active: "sürüyor", done: "tamam", error: "sorun"};
-  $("steps").replaceChildren(...steps.map((item) => el("li", {class: `step is-${item.state}`},
+  list.replaceChildren(...steps.map((item) => el("li", {class: `step is-${item.state}`},
     el("span", {class: "step-dot", "aria-hidden": "true"}),
     el("span", {class: "step-label", text: item.label}),
     el("span", {class: "visually-hidden", text: ` (${stateText[item.state]})`}),
     item.detail ? el("span", {class: "step-detail", text: item.detail}) : null)));
-  $("cancel").hidden = Boolean(finished);
 }
 
 let cancelArmed = null;
@@ -845,18 +903,26 @@ async function showResult(job) {
   }
   if (render !== state.renders || state.screen !== "result") return; // the screen changed while waiting
   const original = (submission && typeof submission.original_code === "string") ? submission.original_code : storedCode(job.submission_id);
+  if (isCompareJob(job)) {
+    renderCompare(job, container, original); // compare.js: three cards side by side
+    return;
+  }
   const oneModule = runs.length === 1 && (runs[0].modules || []).length === 1;
   for (const run of runs) {
     if (runs.length > 1) container.append(el("h3", {class: "run-title", text: APPROACH_TEXT[run.approach] || run.approach}));
     for (const module of run.modules || []) {
       container.append(renderModule(job, run, module, oneModule ? original : null));
     }
-    const notes = [...(run.errors || []), ...(run.notes || [])];
-    if (notes.length) {
-      container.append(el("div", {class: "panel notes"}, el("h4", {text: "Motorun notları"}),
-        el("ul", null, notes.map((n) => el("li", null, el("code", {text: typeof n === "string" ? n : `${n.code || ""}: ${n.message || ""}`}))))));
-    }
+    const notes = renderRunNotes(run);
+    if (notes) container.append(notes);
   }
+}
+
+function renderRunNotes(run) {
+  const notes = [...(run.errors || []), ...(run.notes || [])];
+  if (!notes.length) return null;
+  return el("div", {class: "panel notes"}, el("h4", {text: "Motorun notları"}),
+    el("ul", null, notes.map((n) => el("li", null, el("code", {text: typeof n === "string" ? n : `${n.code || ""}: ${n.message || ""}`})))));
 }
 
 function hasModules(job) {
@@ -1082,12 +1148,15 @@ function renderDiff(module, file, original) {
     stats ? el("span", {class: "diff-stats"}, el("span", {class: "good-text", text: `+${stats.add}`}), " ",
                                                 el("span", {class: "bad-text", text: `−${stats.del}`})) : null);
   const body = el("div", {class: "diff-body"});
-  const box = el("div", {class: "diff"}, head, body);
+  const picker = hunkPicker(file, original, modified); // hunks.js: accept or reject each change, download the file
+  const box = el("div", {class: "diff"}, head, picker.node, body);
   if (!diff && modified == null) {
+    picker.disable(null);
     body.append(el("p", {class: "empty pad", text: "Sonuçta fark yok."}));
     return box;
   }
   if (original == null || modified == null) {
+    picker.disable(why);
     body.append(el("p", {class: "diff-note", text: `${why}; birleşik fark gösteriliyor.`}), renderUnifiedDiff(diff, files));
     return box;
   }
@@ -1114,6 +1183,7 @@ function renderDiff(module, file, original) {
     });
     editor.setModel(models);
     state.editors.push({editor, models: [models.original, models.modified]});
+    picker.useMonaco(editor);
     const sideBySide = el("button", {type: "button", class: "ghost small side-toggle", text: "Satır içi göster"});
     sideBySide.addEventListener("click", () => {
       const inline = sideBySide.textContent === "Satır içi göster";
@@ -1131,8 +1201,10 @@ function renderDiff(module, file, original) {
   }).catch(() => {
     if (!stillShown()) return;
     labels.remove();
+    const view = renderUnifiedDiff(diff, files);
     host.replaceWith(el("p", {class: "diff-note", text: "Fark görünümü (Monaco) yüklenemedi, internet bağlantısı olmayabilir; birleşik fark gösteriliyor."}),
-                     renderUnifiedDiff(diff, files));
+                     view);
+    picker.useUnified(view, files);
   });
   return box;
 }
