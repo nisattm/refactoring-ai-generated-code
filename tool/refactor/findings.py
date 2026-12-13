@@ -5,7 +5,9 @@ per module, ``experiments/prompts/multiagent-module/analyzer-prep.md``). Its pla
 the code already found:
 
 1. **The evaluation** (``--findings <submission.json>``, the ``Submission`` of docs/tool-api.md 3.1): the module's
-   ``metrics`` and ``smells`` and the ``hotspots`` of the module (functions with their ``problem_score``).
+   ``metrics`` and ``smells`` and the ``hotspots`` of the module, in the evaluation's order (worst first). Their
+   ``problem_score`` is never shown to the model (İlay, 13 December): one number invites the model to lower that
+   number instead of improving the code (splitting a function, for example, raises S03).
 2. **The tool's own measurement** of the original code, when no evaluation is given or it lists nothing for the
    module (the analyzer is not yet connected to the service, so ``hotspots`` may be ``[]``): the module's 5 primary
    metrics (``runresult.file_metrics``), the counted smells of ``smells.csv`` with their place, and the functions of
@@ -133,11 +135,11 @@ def from_submission(submission: dict, module: dict) -> dict | None:
     smells = [s for s in smells if s["id"] not in LMS_ONLY]
     if not smells and not hotspots:
         return None
-    hotspots.sort(key=lambda h: -(_number(h.get("problem_score")) or 0))
+    hotspots.sort(key=lambda h: -(_number(h.get("problem_score")) or 0))     # the order only, never the number
     return {"source": "evaluation", "metrics": (entry or {}).get("metrics"), "smells": smells,
             "hotspots": [{"unit": h.get("unit"), "line": h.get("line"), "end_line": h.get("end_line"),
-                          "cc": h.get("cc"), "cognitive": h.get("cognitive"), "smells": h.get("smells") or [],
-                          "problem_score": h.get("problem_score")} for h in hotspots]}
+                          "cc": h.get("cc"), "cognitive": h.get("cognitive"), "smells": h.get("smells") or []}
+                         for h in hotspots]}
 
 
 def _rows(path: Path) -> list[dict]:
@@ -173,7 +175,7 @@ def from_measurement(analysis: Path, file_metrics: dict | None, module: dict) ->
                              "end_line": int(_number(f.get("end_lineno")) or 0) or None,
                              "cc": int(cc) if cc is not None else None,
                              "cognitive": int(cognitive) if cognitive is not None else None,
-                             "smells": sorted(set(by_unit.get(f.get("qualname"), []))), "problem_score": None})
+                             "smells": sorted(set(by_unit.get(f.get("qualname"), [])))})
     hotspots.sort(key=lambda h: (-(h["cc"] or 0), -(h["cognitive"] or 0), h["line"] or 0))
     return {"source": "measurement", "metrics": (file_metrics or {}).get("primary"), "smells": smells,
             "hotspots": hotspots}
@@ -204,8 +206,7 @@ def render(found: dict) -> str:
                 (f" (line {h['line']})" if h.get("line") else "")
             facts = [f"cyclomatic complexity {h['cc']}" if h.get("cc") is not None else "",
                      f"cognitive complexity {h['cognitive']}" if h.get("cognitive") is not None else "",
-                     f"smells {', '.join(h['smells'])}" if h.get("smells") else "",
-                     f"problem score {h['problem_score']}" if h.get("problem_score") is not None else ""]
+                     f"smells {', '.join(h['smells'])}" if h.get("smells") else ""]
             lines.append(f"- {h.get('unit') or '?'}{where}: " + ", ".join(f for f in facts if f))
         if len(hotspots) > MAX_HOTSPOTS:
             lines.append(f"- and {len(hotspots) - MAX_HOTSPOTS} more")

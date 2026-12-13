@@ -241,8 +241,14 @@ Nisa's part of the plan. It follows ADR 005 (Week 6) and the Week 7 module mode 
 
 **The list of places (`findings.md`, `findings.py`):**
 
-- From the evaluation: `Source: the evaluation of the submitted code.`, the module's metrics, its hotspots (unit,
-  lines, cyclomatic and cognitive complexity, smells, problem score) and its smells (id, name, unit, line, rule).
+- From the evaluation: `Source: the evaluation of the submitted code.`, the module's metrics, its hotspots in the
+  evaluation's order, worst first (unit, lines, cyclomatic and cognitive complexity, smells) and its smells (id, name,
+  unit, line, rule). A module is matched by its path (relative to the code root, with `/`; a pasted file is its file
+  name, e.g. `main.py`), then by its import name (`clinic.billing`); a hotspot by its path or its module's name
+  (İlay, 13 December).
+- **No `problem_score`** (İlay, 13 December), neither of a function nor the module's total: one number invites the
+  model to lower that number instead of improving the code (splitting a function, for example, raises S03). The
+  score only orders the hotspots.
 - Without the evaluation, or when it has neither a smell nor a hotspot for the module (the service's submissions have
   `modules: []` and `hotspots: []` until İlay's analyzer is connected): `Source: the tool's measurement of the
   original code (...)`, the module's 5 primary metrics from the measurement before the run, the counted smells of
@@ -255,6 +261,11 @@ Nisa's part of the plan. It follows ADR 005 (Week 6) and the Week 7 module mode 
   found: "No specific places were found.", and the refactoring subagent analyzes the module itself (Nisa,
   13 December; in the experiments an Analyzer's NONE meant "change nothing", but a static analysis that finds nothing
   does not mean that nothing can be improved).
+- **This differs from the experiments:** there the model never saw the analyzer's output (ADR 004 W3, "what the model
+  sees", and `docs/approaches.md`, decision of 16 November 2026: no static analysis output in any approach, never a
+  metric between rounds). In the tool's light mode the Refactoring subagent reads it, by the Week 8 plan (the
+  findings take the Analyzer's place). İlay records this in ADR 007. The tool's results are not part of the
+  experiments; `engine_version` and `prompt_version` change by themselves with this code and prompts.
 
 **Prompts and where they come from** (`experiments/prompts/multiagent-module/`):
 

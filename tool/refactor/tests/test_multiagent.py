@@ -535,7 +535,8 @@ def test_the_cancel_file_stops_the_job(tmp_path):
 
 SUBMISSION = {
     "schema_version": 1, "submission_id": "sub_1",
-    "modules": [{"name": "shop.prices", "path": "shop/prices.py",
+    "modules": [{"name": "shop.prices", "path": "shop/prices.py", "problem_score": 53.5,
+                 "problem_score_parts": {"functions": 45.5, "duplication": 2.0, "module_smells": 6},
                  "metrics": {"mean_cc": 3.5, "mean_cognitive": 4.0, "mi_weighted": 61.25, "duplication_pct": 0.0,
                              "smell_count": 2},
                  "smells": [{"id": "S11", "name": "Magic number", "rule": "PLR2004", "path": "shop/prices.py",
@@ -559,12 +560,41 @@ def test_the_evaluation_gives_the_list_of_places(tmp_path):
     assert text.startswith("Source: the evaluation of the submitted code.")
     assert "Metrics of the module: mean cyclomatic complexity 3.5, mean cognitive complexity 4.0, maintainability " \
            "index 61.25, duplicated lines 0.0 %, 2 code smells." in text
-    assert "- total (lines 4-9): cyclomatic complexity 3, cognitive complexity 4, smells S11, problem score 12.5" in text
+    assert "- total (lines 4-9): cyclomatic complexity 3, cognitive complexity 4, smells S11\n" in text
     assert "- S11 Magic number: total, line 6 (PLR2004)" in text
     assert "S22" not in text and "describe" not in text                  # LMS-only smell; another module's hotspot
+    # İlay, 13 December: no problem_score, neither of a function nor of the module
+    assert "score" not in text and "12.5" not in text and "53.5" not in text and "45.5" not in text
     assert record["modules"]["shop.prices"]["findings"] == {"source": "evaluation", "smells": 1, "hotspots": 1}
     assert record["multiagent"]["findings_file"] == str(file)
     assert result_of(tmp_path)["modules"][0]["multiagent"]["findings"] == "evaluation"
+
+
+def test_a_pasted_file_is_matched_by_its_file_name(tmp_path):
+    # İlay, 13 December: paths are relative to the code root with "/", a pasted file is its file name (main.py);
+    # modules[].name is the import name
+    src = tmp_path / "main.py"
+    src.write_text(PRICES)
+    file = tmp_path / "submission.json"
+    file.write_text(json.dumps({"modules": [{"name": "main", "path": "main.py",
+                                             "smells": [{"id": "S11", "unit": "total", "line": 6}]}],
+                                "hotspots": [{"module": "main", "path": "main.py", "unit": "cheapest", "line": 12,
+                                              "end_line": 17, "cc": 4, "cognitive": 5, "smells": []}]}))
+    kit = AgentToolkit([{"steps": [{"agent": "refactoring", "write": {"main.py": PRICES_BETTER}}, reviewer()]}])
+    code = refactor.main([str(src), "--approach", "multiagent", "--no-tests", "--findings", str(file), "--out",
+                          str(tmp_path / "out")], toolkit=kit)
+    text = kit.seen[0]["findings"]
+    assert code == 0 and text.startswith("Source: the evaluation") and "- cheapest (lines 12-17)" in text
+    assert "- S11 Magic Number: total, line 6" in text
+
+
+def test_a_module_of_a_folder_is_matched_by_its_import_name(tmp_path):
+    file = tmp_path / "submission.json"                 # another root in the paths: the import name still matches
+    file.write_text(json.dumps({"modules": [{"name": "shop.prices", "path": "src/shop/prices.py",
+                                             "smells": [{"id": "S11", "unit": "total", "line": 6}]}]}))
+    code, record, kit = ma_run(tmp_path, [{"steps": [refactoring(PRICES_BETTER), reviewer()]}],
+                               extra=("--findings", str(file)))
+    assert record["modules"]["shop.prices"]["findings"] == {"source": "evaluation", "smells": 1, "hotspots": 0}
 
 
 def test_without_the_evaluation_the_measurement_gives_the_list(tmp_path):
@@ -615,8 +645,8 @@ def test_a_findings_file_of_the_wrong_shape_is_an_input_error(tmp_path, capsys, 
 
 
 def test_more_than_five_functions_are_cut_with_a_count():
-    hotspots = [{"unit": f"f{i}", "line": i, "end_line": i + 1, "cc": 20 - i, "cognitive": 1, "smells": [],
-                 "problem_score": None} for i in range(7)]
+    hotspots = [{"unit": f"f{i}", "line": i, "end_line": i + 1, "cc": 20 - i, "cognitive": 1, "smells": []}
+                for i in range(7)]
     text = findings.render({"source": "measurement", "metrics": None, "smells": [], "hotspots": hotspots})
     assert "- f4 (lines 4-5)" in text and "f5" not in text and "- and 2 more" in text
 
