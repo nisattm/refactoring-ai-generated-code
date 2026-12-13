@@ -15,28 +15,35 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 SCHEMA_VERSION = 1
 MAX_LINES = 1000  # one file (docs/tool-api.md, section 8)
-DATA = Path(".work/tool")  # jobs and submissions; not committed
+DATA = Path(os.environ.get("TOOL_DATA", ".work/tool"))  # jobs, submissions and the cache; not committed
 MAX_CONTAINERS = int(os.environ.get("TOOL_MAX_CONTAINERS", "3"))  # jobs running at once (section 8)
 ENGINE_VERSION = "fake-0"  # replaced by the engine's version once it is connected
+PROMPT_VERSION = "0"  # the engine's prompt version; part of the cache key (docs/tool-api.md, section 6)
 APPROACHES = ("single", "iterative", "multiagent")
 
 JOBS: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
 LOCK = threading.Lock()  # one writer at a time for job files
+STOP = threading.Event()  # set when the service shuts down
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    STOP.clear()
     recover_jobs()
-    for number in range(MAX_CONTAINERS):
-        threading.Thread(target=worker, name=f"worker-{number}", daemon=True).start()
+    workers = [threading.Thread(target=worker, name=f"worker-{n}", daemon=True) for n in range(MAX_CONTAINERS)]
+    for thread in workers:
+        thread.start()
     yield
+    STOP.set()  # running jobs stop at their next step and are marked failed at the next start
+    for thread in workers:
+        thread.join(timeout=5)
 
 
 app = FastAPI(title="Refactor tool", lifespan=lifespan)
@@ -195,8 +202,28 @@ def emit(job_id: str, event: str, **data: object) -> None:
             out.write(json.dumps({"id": number, "event": event, "at": now(), **data}) + "\n")
 
 
+def cache_key(code_hash: str, modules: list[str], approaches: list[str], model: str) -> str:
+    """Same code, modules, approaches and model on the same engine and prompts give the same result."""
+    parts = [code_hash, ",".join(sorted(modules)), ",".join(approaches), model, ENGINE_VERSION, PROMPT_VERSION]
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
+
+
+def cache_index() -> dict:
+    file = DATA / "cache.json"
+    return json.loads(file.read_text(encoding="utf-8")) if file.is_file() else {}
+
+
+def remember(job: dict) -> None:
+    """Called when a job is done: its result answers the same request later."""
+    with LOCK:
+        index = cache_index()
+        index[job["cache_key"]] = job["job_id"]
+        DATA.mkdir(parents=True, exist_ok=True)
+        (DATA / "cache.json").write_text(json.dumps(index, indent=2), encoding="utf-8")
+
+
 @app.post("/api/jobs", status_code=202)
-def create_job(body: JobIn) -> dict:
+def create_job(body: JobIn, response: Response) -> dict:
     submission = load_submission(body.submission_id)
     if not submission["supported"]:
         raise ApiError(400, "unsupported_submission", "The code has problems; see the submission",
@@ -207,6 +234,7 @@ def create_job(body: JobIn) -> dict:
     if unknown:
         raise ApiError(400, "unknown_module", "No such module in the submission", modules=unknown)
     approaches = list(APPROACHES) if body.mode == "compare" else [body.approach]
+    key = cache_key(submission["code_hash"], modules, approaches, body.model)
     job = {
         "schema_version": SCHEMA_VERSION,
         "job_id": "job_" + uuid.uuid4().hex[:12],
@@ -225,7 +253,19 @@ def create_job(body: JobIn) -> dict:
         "tests": None,
         "runs": [],
         "error": None,
+        "cache_key": key,
     }
+    earlier = cache_index().get(key)
+    if earlier and (job_folder(earlier) / "job.json").is_file():
+        done = load_job(earlier)
+        job.update(status="done", cached=True, cached_from=earlier, started_at=job["created_at"],
+                   finished_at=job["created_at"], tests=done["tests"], runs=done["runs"])
+        with LOCK:
+            save_job(job)
+        emit(job["job_id"], "status", status="done", cached=True)
+        emit(job["job_id"], "job_done", status="done")
+        response.status_code = 200  # docs/tool-api.md, 2.2: a cached result is not queued
+        return job
     with LOCK:
         save_job(job)
     emit(job["job_id"], "status", status="queued")
@@ -240,7 +280,8 @@ def list_jobs(limit: int = 50) -> list[dict]:
     for file in (DATA / "jobs").glob("job_*/job.json"):
         job = json.loads(file.read_text(encoding="utf-8"))
         jobs.append({key: job.get(key) for key in ("job_id", "created_at", "filename", "mode", "approaches",
-                                                     "model", "status", "cached")} | {"outdated": False})
+                                                     "model", "status", "cached")}
+                    | {"outdated": job.get("engine_version") != ENGINE_VERSION})
     jobs.sort(key=lambda j: j["created_at"], reverse=True)
     return jobs[:limit]
 
@@ -308,8 +349,11 @@ def recover_jobs() -> None:
 
 
 def worker() -> None:
-    while True:
-        _, _, job_id = JOBS.get()
+    while not STOP.is_set():
+        try:
+            _, _, job_id = JOBS.get(timeout=0.2)
+        except queue.Empty:
+            continue
         try:
             if load_job(job_id)["status"] != "queued":
                 continue  # cancelled while waiting
@@ -317,7 +361,7 @@ def worker() -> None:
             emit(job_id, "status", status="running")
             RUNNER(job_id)
             if load_job(job_id)["status"] == "running":
-                update_job(job_id, status="done", finished_at=now())
+                remember(update_job(job_id, status="done", finished_at=now()))
                 emit(job_id, "job_done", status="done")
         except Exception as error:  # noqa: BLE001 - a broken job must not stop the worker
             update_job(job_id, status="failed", finished_at=now(),
@@ -335,6 +379,8 @@ def fake_runner(job_id: str) -> None:
     job = load_job(job_id)
     tests = {}
     for module in job["modules"]:
+        if STOP.is_set():
+            return
         emit(job_id, "tests", module=module, status="running")
         time.sleep(step)
         tests[module] = {"status": "done", "plan": "pynguin+claude", "kept": {"pynguin": 24, "claude": 9},
@@ -346,7 +392,7 @@ def fake_runner(job_id: str) -> None:
         results = []
         for module in job["modules"]:
             for name in ("refactor", "stopper"):
-                if load_job(job_id)["status"] == "cancelled":
+                if STOP.is_set() or load_job(job_id)["status"] == "cancelled":
                     return
                 emit(job_id, "step", approach=approach, module=module, step=name, attempt=1)
                 time.sleep(step)
