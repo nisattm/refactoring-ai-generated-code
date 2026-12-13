@@ -5,13 +5,17 @@
    and says it is not verified until the stopper decides; the result itself still comes from module_done and
    GET /api/jobs/{id}.
 
-   Events (Fatima's shape, 14 December; Işıl still has to approve it and the engine does not write them yet):
-     candidate          {approach, module, attempt, round, diff, lines_changed: {added, removed}, signature_check: {ok, changed}}
-                        when Claude's call ends and the code changed, before the tests; round is null for Single,
-                        Iterative sends one per code round
-     candidate_metrics  {approach, module, attempt, round, before, after, warnings?}, about 10 s later
+   Events: the final shape is not agreed yet (Işıl and Fatima); the engine does not write them yet. Accepted, as the
+   union of both proposals:
+     candidate          {approach, module, attempt, diff, after}: Işıl's (docs/tool-api.md on fix/tool-quota-resume),
+                        after = the 5 metrics or null; a later candidate of the same module replaces it
+                        + optional (Fatima's): round (null or missing: Single), lines_changed: {added, removed},
+                        signature_check: {ok, changed}, before, warnings
+     candidate_metrics  {approach, module, attempt, round, before, after, warnings?}: Fatima's, about 10 s later
+   A candidate of the same approach, module, attempt and round with the same diff, or with none, completes the
+   preview on the screen (metrics coming as a second candidate with `after` filled); a different diff replaces it.
    A `retry` step of the same module means the stopper rejected the candidate. Only previewEventOf() knows the
-   shape. Without these events nothing changes on the screen.
+   shapes. Without these events nothing changes on the screen.
 
    A candidate is never shown as accepted and never in green, not even after module_done: Iterative keeps the last
    round that passed (not always the last candidate) and Multi-Agent may keep an earlier round, so the accepted code
@@ -33,23 +37,35 @@ const PREVIEW_KIND = {pending: "warn", signature: "bad", rejected: "bad", reject
                       accepted: "", unchanged: "", failed: "", stopped: "bad"};
 const PREVIEW_FINAL = ["accepted", "unchanged", "failed"]; // the result has come: only the label stays
 
-/** {kind: "candidate" | "metrics", ...} for a preview event, else null. The one place that knows the shape. */
+/** {kind: "candidate" | "metrics", ...} for a preview event, else null. The one place that knows the shapes. A
+    field that is missing or of the wrong type is null; a candidate without a diff only completes an earlier one. */
 function previewEventOf(name, data) {
-  const where = {
+  if (name !== "candidate" && name !== "candidate_metrics") return null;
+  const object = (value) => (value && typeof value === "object" && !Array.isArray(value) ? value : null);
+  const event = {
+    kind: name === "candidate" ? "candidate" : "metrics",
     approach: typeof data.approach === "string" ? data.approach : null,
     module: typeof data.module === "string" ? data.module : null,
     attempt: isNumber(data.attempt) ? data.attempt : null,
-    round: isNumber(data.round) ? data.round : null,
+    round: isNumber(data.round) ? data.round : null, // missing: Single
+    before: object(data.before),
+    after: object(data.after),
+    warnings: Array.isArray(data.warnings) ? data.warnings : [],
   };
-  const object = (value) => (value && typeof value === "object" ? value : null);
-  if (name === "candidate" && typeof data.diff === "string" && data.diff.trim()) {
-    return {kind: "candidate", ...where, diff: data.diff, lines: object(data.lines_changed), signature: object(data.signature_check)};
+  if (name === "candidate") {
+    event.diff = typeof data.diff === "string" && data.diff.trim() ? data.diff : null;
+    event.lines = object(data.lines_changed);
+    event.signature = object(data.signature_check);
   }
-  if (name === "candidate_metrics") {
-    return {kind: "metrics", ...where, before: object(data.before), after: object(data.after),
-            warnings: Array.isArray(data.warnings) ? data.warnings : []};
-  }
-  return null;
+  return event;
+}
+
+/** The metrics of an event, or null; "before" falls back to the evaluation's metrics of the same code. */
+function metricsOf(event) {
+  if (!event.after) return null;
+  const submission = state.submission && state.job && state.submission.submission_id === state.job.submission_id ? state.submission : null;
+  const before = event.before || (submission && submission.metrics && typeof submission.metrics === "object" ? submission.metrics : null);
+  return {before, after: event.after, warnings: event.warnings};
 }
 
 /** Called by app.js for every event before anything else; true when the event was a preview event and needs
@@ -60,22 +76,30 @@ function takePreview(name, data) {
   const previews = progress.previews || (progress.previews = {});
   const keyOf = (approach) => approach || approachesOf(state.job)[0] || "";
   const event = previewEventOf(name, data);
-  if (event && event.kind === "candidate") {
+  if (event) {
     const key = keyOf(event.approach);
+    const shown = previews[key];
+    const same = shown && shown.module === event.module && shown.attempt === event.attempt && shown.round === event.round;
+    const sameCode = same && (event.kind === "metrics" || !event.diff || event.diff === shown.diff);
+    if (sameCode) { // completes the preview on the screen: metrics, line counts, signature check
+      if (event.kind === "candidate") {
+        shown.lines = event.lines || shown.lines;
+        if (event.signature) {
+          shown.signature = event.signature;
+          if (shown.verdict === "pending" && event.signature.ok === false) shown.verdict = "signature";
+        }
+      }
+      shown.metrics = metricsOf(event) || shown.metrics;
+      if (shown.node) paintPreview(shown);
+      return true;
+    }
+    if (event.kind === "metrics" || !event.diff) return true; // for a candidate no longer on the screen: dropped
     const verdict = event.signature && event.signature.ok === false ? "signature" : "pending";
-    // the next candidate replaces the last one; stopperSeen: a stopper step of this candidate came
-    previews[key] = {...event, verdict, metrics: null, node: null, stopperSeen: false};
+    // a new candidate replaces the last one; stopperSeen: a stopper step of this candidate came
+    previews[key] = {...event, verdict, metrics: metricsOf(event), node: null, stopperSeen: false};
     const who = isCompareJob(state.job) ? `${APPROACH_TEXT[key] || key}: ` : "";
     log(data.at, `${who}Ön sonuç geldi (${placeOf(event)}); testler henüz bitmedi`, verdict === "signature" ? "bad" : null);
     renderPreviews();
-    return true;
-  }
-  if (event) { // metrics of the candidate on the screen; late metrics of an older candidate are dropped
-    const preview = previews[keyOf(event.approach)];
-    if (preview && preview.attempt === event.attempt && preview.round === event.round && preview.module === event.module) {
-      preview.metrics = event;
-      if (preview.node) paintPreview(preview);
-    }
     return true;
   }
   if (name === "job_done") {
