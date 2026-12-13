@@ -1,40 +1,78 @@
 """Local web service of the refactoring tool (Week 8). Contract: docs/tool-api.md."""
 import ast
+import asyncio
 import datetime as dt
 import hashlib
 import json
+import os
+import queue
 import shutil
 import sys
+import threading
+import time
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
 SCHEMA_VERSION = 1
 MAX_LINES = 1000  # one file (docs/tool-api.md, section 8)
 DATA = Path(".work/tool")  # jobs and submissions; not committed
+MAX_CONTAINERS = int(os.environ.get("TOOL_MAX_CONTAINERS", "3"))  # jobs running at once (section 8)
+ENGINE_VERSION = "fake-0"  # replaced by the engine's version once it is connected
+APPROACHES = ("single", "iterative", "multiagent")
 
-app = FastAPI(title="Refactor tool")
+JOBS: "queue.PriorityQueue[tuple[int, float, str]]" = queue.PriorityQueue()
+LOCK = threading.Lock()  # one writer at a time for job files
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    recover_jobs()
+    for number in range(MAX_CONTAINERS):
+        threading.Thread(target=worker, name=f"worker-{number}", daemon=True).start()
+    yield
+
+
+app = FastAPI(title="Refactor tool", lifespan=lifespan)
 
 
 class ApiError(Exception):
     """An error in the format of docs/tool-api.md, section 5."""
 
-    def __init__(self, status: int, code: str, message: str, **details: object) -> None:
-        self.status, self.code, self.message, self.details = status, code, message, details
+    def __init__(self, http_status: int, code: str, message: str, **details: object) -> None:
+        self.http_status, self.code, self.message, self.details = http_status, code, message, details
 
 
 @app.exception_handler(ApiError)
 def api_error(_: Request, error: ApiError) -> JSONResponse:
     body = {"error": {"code": error.code, "message": error.message, "details": error.details}}
-    return JSONResponse(status_code=error.status, content=body)
+    return JSONResponse(status_code=error.http_status, content=body)
+
+
+@app.exception_handler(RequestValidationError)
+def invalid_request(_: Request, error: RequestValidationError) -> JSONResponse:
+    problems = [{"field": ".".join(str(part) for part in e["loc"][1:]), "message": e["msg"]} for e in error.errors()]
+    body = {"error": {"code": "invalid_request", "message": "The request body is not valid", "details": {"problems": problems}}}
+    return JSONResponse(status_code=400, content=body)
 
 
 class PasteIn(BaseModel):
     code: str
     filename: str = "main.py"
+
+
+class JobIn(BaseModel):
+    submission_id: str
+    mode: Literal["quick", "compare"] = "quick"
+    approach: Literal["single", "iterative", "multiagent"] = "single"
+    model: Literal["sonnet", "haiku", "opus"] = "sonnet"
+    modules: list[str] = []
 
 
 def now() -> str:
@@ -109,7 +147,228 @@ def create_submission(body: PasteIn) -> dict:
 
 @app.get("/api/submissions/{submission_id}")
 def get_submission(submission_id: str) -> dict:
+    return load_submission(submission_id)
+
+
+def load_submission(submission_id: str) -> dict:
     file = DATA / "submissions" / submission_id / "submission.json"
     if not submission_id.startswith("sub_") or not file.is_file():
         raise ApiError(404, "submission_not_found", "No submission with this id")
     return json.loads(file.read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------- jobs (docs/tool-api.md, 2.2 and 3.2)
+
+def job_folder(job_id: str) -> Path:
+    return DATA / "jobs" / job_id
+
+
+def load_job(job_id: str) -> dict:
+    file = job_folder(job_id) / "job.json"
+    if not job_id.startswith("job_") or not file.is_file():
+        raise ApiError(404, "job_not_found", "No job with this id")
+    return json.loads(file.read_text(encoding="utf-8"))
+
+
+def save_job(job: dict) -> None:
+    folder = job_folder(job["job_id"])
+    folder.mkdir(parents=True, exist_ok=True)
+    temporary = folder / "job.json.tmp"
+    temporary.write_text(json.dumps(job, indent=2), encoding="utf-8")
+    temporary.replace(folder / "job.json")  # readers never see a half-written file
+
+
+def update_job(job_id: str, **fields: object) -> dict:
+    with LOCK:
+        job = load_job(job_id)
+        job.update(fields)
+        save_job(job)
+        return job
+
+
+def emit(job_id: str, event: str, **data: object) -> None:
+    """Append a progress event to the job's events.jsonl (read by the SSE endpoint, step 4)."""
+    with LOCK:
+        file = job_folder(job_id) / "events.jsonl"
+        number = sum(1 for _ in file.open(encoding="utf-8")) + 1 if file.is_file() else 1
+        with file.open("a", encoding="utf-8") as out:
+            out.write(json.dumps({"id": number, "event": event, "at": now(), **data}) + "\n")
+
+
+@app.post("/api/jobs", status_code=202)
+def create_job(body: JobIn) -> dict:
+    submission = load_submission(body.submission_id)
+    if not submission["supported"]:
+        raise ApiError(400, "unsupported_submission", "The code has problems; see the submission",
+                       problems=submission["problems"])
+    available = [m["name"] for m in submission["modules"]] or submission["suggested_modules"]
+    modules = body.modules or submission["suggested_modules"]
+    unknown = [m for m in modules if m not in available]
+    if unknown:
+        raise ApiError(400, "unknown_module", "No such module in the submission", modules=unknown)
+    approaches = list(APPROACHES) if body.mode == "compare" else [body.approach]
+    job = {
+        "schema_version": SCHEMA_VERSION,
+        "job_id": "job_" + uuid.uuid4().hex[:12],
+        "submission_id": body.submission_id,
+        "filename": submission.get("filename"),
+        "mode": body.mode,
+        "approaches": approaches,
+        "model": body.model,
+        "modules": modules,
+        "status": "queued",
+        "cached": False,
+        "created_at": now(),
+        "started_at": None,
+        "finished_at": None,
+        "engine_version": ENGINE_VERSION,
+        "tests": None,
+        "runs": [],
+        "error": None,
+    }
+    with LOCK:
+        save_job(job)
+    emit(job["job_id"], "status", status="queued")
+    JOBS.put((0 if body.mode == "quick" else 1, time.time(), job["job_id"]))  # quick jobs first
+    return job
+
+
+@app.get("/api/jobs")
+def list_jobs(limit: int = 50) -> list[dict]:
+    """History, newest first (docs/tool-api.md, 3.5)."""
+    jobs = []
+    for file in (DATA / "jobs").glob("job_*/job.json"):
+        job = json.loads(file.read_text(encoding="utf-8"))
+        jobs.append({key: job.get(key) for key in ("job_id", "created_at", "filename", "mode", "approaches",
+                                                     "model", "status", "cached")} | {"outdated": False})
+    jobs.sort(key=lambda j: j["created_at"], reverse=True)
+    return jobs[:limit]
+
+
+@app.get("/api/jobs/{job_id}")
+def get_job(job_id: str) -> dict:
+    return load_job(job_id)
+
+
+@app.get("/api/jobs/{job_id}/events")
+async def job_events(job_id: str, request: Request) -> StreamingResponse:
+    """Progress as server-sent events (docs/tool-api.md, section 4). The stream sends every event of the job's
+    events.jsonl, then the new ones as they are written, and closes after job_done. After a lost connection the
+    browser sends Last-Event-ID and gets only the events after it."""
+    load_job(job_id)  # 404 if there is no such job
+    file = job_folder(job_id) / "events.jsonl"
+    try:
+        after = int(request.headers.get("last-event-id", "0"))
+    except ValueError:
+        after = 0
+
+    async def stream():
+        sent, quiet_since = after, time.monotonic()
+        while True:
+            lines = file.read_text(encoding="utf-8").splitlines() if file.is_file() else []
+            for line in lines[sent:]:
+                event = json.loads(line)
+                data = {key: value for key, value in event.items() if key not in ("id", "event")}
+                yield f"id: {event['id']}\nevent: {event['event']}\ndata: {json.dumps(data)}\n\n"
+                sent, quiet_since = event["id"], time.monotonic()
+                if event["event"] == "job_done":
+                    return
+            if await request.is_disconnected():
+                return
+            if time.monotonic() - quiet_since > 15:  # a comment line keeps idle connections open
+                yield ": keep-alive\n\n"
+                quiet_since = time.monotonic()
+            await asyncio.sleep(0.5)
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str) -> dict:
+    job = load_job(job_id)
+    if job["status"] in ("done", "failed", "cancelled"):
+        raise ApiError(409, "job_finished", "The job has already finished", status=job["status"])
+    job = update_job(job_id, status="cancelled", finished_at=now())
+    emit(job_id, "status", status="cancelled")
+    emit(job_id, "job_done", status="cancelled")
+    return job
+
+
+def recover_jobs() -> None:
+    """After a restart: queued jobs go back to the queue; running ones were cut and are marked failed."""
+    for file in (DATA / "jobs").glob("job_*/job.json"):
+        job = json.loads(file.read_text(encoding="utf-8"))
+        if job["status"] in ("queued", "waiting_quota"):
+            JOBS.put((0 if job["mode"] == "quick" else 1, time.time(), job["job_id"]))
+        elif job["status"] == "running":
+            error = {"code": "interrupted", "message": "The service stopped while the job was running"}
+            update_job(job["job_id"], status="failed", finished_at=now(), error=error)
+            emit(job["job_id"], "job_done", status="failed")
+
+
+def worker() -> None:
+    while True:
+        _, _, job_id = JOBS.get()
+        try:
+            if load_job(job_id)["status"] != "queued":
+                continue  # cancelled while waiting
+            update_job(job_id, status="running", started_at=now())
+            emit(job_id, "status", status="running")
+            RUNNER(job_id)
+            if load_job(job_id)["status"] == "running":
+                update_job(job_id, status="done", finished_at=now())
+                emit(job_id, "job_done", status="done")
+        except Exception as error:  # noqa: BLE001 - a broken job must not stop the worker
+            update_job(job_id, status="failed", finished_at=now(),
+                       error={"code": "internal", "message": f"{type(error).__name__}: {error}"})
+            emit(job_id, "error", code="internal", message=str(error))
+            emit(job_id, "job_done", status="failed")
+        finally:
+            JOBS.task_done()
+
+
+def fake_runner(job_id: str) -> None:
+    """Stands in for the engine (Fatima) and the test generation (Şevval) until they are connected:
+    it writes the same events and the same result shape (docs/tool-api.md, 3.3 and 3.4) with made-up numbers."""
+    step = float(os.environ.get("TOOL_FAKE_STEP_S", "1"))
+    job = load_job(job_id)
+    tests = {}
+    for module in job["modules"]:
+        emit(job_id, "tests", module=module, status="running")
+        time.sleep(step)
+        tests[module] = {"status": "done", "plan": "pynguin+claude", "kept": {"pynguin": 24, "claude": 9},
+                         "dropped": 6, "line_coverage": 91.0, "coverage_warning": False, "seconds": step}
+        emit(job_id, "tests", module=module, status="done", line_coverage=91.0)
+    update_job(job_id, tests=tests)
+    runs = []
+    for approach in job["approaches"]:
+        results = []
+        for module in job["modules"]:
+            for name in ("refactor", "stopper"):
+                if load_job(job_id)["status"] == "cancelled":
+                    return
+                emit(job_id, "step", approach=approach, module=module, step=name, attempt=1)
+                time.sleep(step)
+            results.append({
+                "module": module, "outcome": "accepted", "attempts": 1, "reason": None, "warnings": [],
+                "diff": f"--- a/{module}.py\n+++ b/{module}.py\n@@ -1 +1 @@\n-# before\n+# after (fake)\n",
+                "before": {"mean_cc": 6.4, "mean_cognitive": 8.1, "mi_weighted": 38.2, "duplication_pct": 4.5,
+                           "smell_count": 23},
+                "after": {"mean_cc": 3.9, "mean_cognitive": 4.2, "mi_weighted": 51.0, "duplication_pct": 0.0,
+                          "smell_count": 9},
+                "smells_before": {"S01": 4, "S03": 2}, "smells_after": {"S01": 1, "S03": 3},
+                "tests_run": {"passed": 33, "failed": 0}, "signature_check": {"ok": True, "changed": []},
+                "cost": {"usd": 0.41, "input_tokens": 512000, "output_tokens": 14200},
+                "seconds": {"refactor": step, "stopper": step, "total": 2 * step},
+            })
+            emit(job_id, "module_done", approach=approach, module=module, outcome="accepted")
+        runs.append({"approach": approach, "status": "done", "modules": results,
+                     "cost": {"usd": round(0.41 * len(results), 2), "input_tokens": 512000 * len(results),
+                              "output_tokens": 14200 * len(results)},
+                     "seconds": 2 * step * len(results)})
+        update_job(job_id, runs=runs)
+        emit(job_id, "run_done", approach=approach, status="done")
+
+
+RUNNER = fake_runner  # the engine's entry point replaces this (Fatima, #245)
