@@ -88,15 +88,21 @@ Doldurulan yer: analizör (İlay). Servis yalnızca saklar ve döner.
       "imports": [],
       "metrics": {"mean_cc": 6.4, "mean_cognitive": 8.1, "mi_weighted": 38.2, "duplication_pct": 4.5, "smell_count": 23},
       "smells": [{"id": "S01", "name": "Long function", "rule": "59 lines", "path": "inventory.py", "unit": "Inventory.restock", "line": 88}],
-      "problem_score": 30.5,
-      "problem_score_parts": {"functions": 25.5, "duplication": 2.0, "module_smells": 3}
+      "problem_score": 53.5,
+      "problem_score_parts": {"functions": 45.5, "duplication": 2.0, "module_smells": 6}
     }
   ],
   "metrics": {"mean_cc": 6.4, "mean_cognitive": 8.1, "mi_weighted": 38.2, "duplication_pct": 4.5, "smell_count": 23},
   "hotspots": [
     {"module": "inventory", "path": "inventory.py", "unit": "Inventory.restock", "line": 88, "end_line": 146,
      "cc": 14, "cognitive": 21, "smells": ["S01", "S03"],
-     "problem_score": 30.5, "problem_score_parts": {"cc": 14, "cognitive": 10.5, "smells": 6, "duplication": 0}}
+     "problem_score": 30.5, "problem_score_parts": {"cc": 14, "cognitive": 10.5, "smells": 6, "duplication": 0}},
+    {"module": "inventory", "path": "inventory.py", "unit": "Inventory.report", "line": 160, "end_line": 205,
+     "cc": 9, "cognitive": 12, "smells": ["S01"],
+     "problem_score": 20.0, "problem_score_parts": {"cc": 9, "cognitive": 6.0, "smells": 3, "duplication": 2.0}},
+    {"module": "inventory", "path": "inventory.py", "unit": "parse_row", "line": 30, "end_line": 52,
+     "cc": 6, "cognitive": 5, "smells": [],
+     "problem_score": 10.0, "problem_score_parts": {"cc": 6, "cognitive": 2.5, "smells": 0, "duplication": 1.5}}
   ],
   "suggested_modules": ["inventory"],
   "problem_score_version": 1,
@@ -110,6 +116,7 @@ Doldurulan yer: analizör (İlay). Servis yalnızca saklar ve döner.
 - `problems`: `{"code": "...", "message": "...", "path": "..."}` listesi. Kodlar: `not_python`, `syntax_error`, `unsupported_import`, `too_many_lines`, `empty`.
 - `hotspots`: en sorunlu 5 fonksiyon, `problem_score`'a göre azalan. `line` ve `end_line` ile arayüz fonksiyonu kodda işaretler; `problem_score_parts` "neden bu fonksiyon?" sorusunu cevaplar.
 - `problem_score_version`: formül değişince artar; önbellek anahtarına girer.
+- `problem_score_parts` iki biçimde gelir: fonksiyonda `cc`, `cognitive`, `smells`, `duplication`; modülde `functions` (fonksiyon puanlarının 5'i aşan kısımlarının toplamı), `duplication`, `module_smells` (bkz. bölüm 7).
 - `suggested_modules`: zip'te en sorunlu 3 modül; tek dosyada o modül.
 - `imports`: modülün import ettiği, aynı projedeki modüller (paralel çalıştırma kararı için).
 
@@ -184,6 +191,7 @@ Doldurulan yer: motorun genel giriş noktası (Fatima) ve hafif ölçüm.
       "outcome": "accepted",
       "attempts": 1,
       "reason": null,
+      "warnings": [],
       "diff": "--- a/inventory.py\n+++ b/inventory.py\n@@ …",
       "before": {"mean_cc": 6.4, "mean_cognitive": 8.1, "mi_weighted": 38.2, "duplication_pct": 4.5, "smell_count": 23},
       "after":  {"mean_cc": 3.9, "mean_cognitive": 4.2, "mi_weighted": 51.0, "duplication_pct": 0.0, "smell_count": 9},
@@ -201,7 +209,8 @@ Doldurulan yer: motorun genel giriş noktası (Fatima) ve hafif ölçüm.
 ```
 
 - `outcome`: `accepted` (değişiklik kabul edildi), `unchanged` (3 denemede de geçmedi, kod değiştirilmeden bırakıldı; `reason` dolu), `failed` (çalışmadı; `reason` dolu).
-- `reason` örnekleri: `tests_failed`, `signature_changed`, `metrics_worse`, `no_change`, `timeout`. `metrics_worse`: deneylerdeki başarı kuralına göre 5 ana metrikten herhangi biri kötüleşti (Fatima kesinleştirir; bkz. açık noktalar).
+- `reason` örnekleri: `tests_failed`, `signature_changed`, `no_change`, `timeout`.
+- `warnings`: değişikliği reddetmeyen, ama arayüzde gösterilen uyarılar. `metrics_worse`: 5 ana metrikten en az biri kötüleşti. Deneylerdeki kurala göre (ADR 003, D20) bir metrik ancak fark eşiği geçerse değişmiş sayılır: CC 0,01, bilişsel 0,01, MI 0,1, tekrar 0,05 puan, smell 1. MI'da yüksek değer iyidir (düşerse kötüleşme); diğer dördünde düşük değer iyidir. Araçta bu bir ret sebebi değil (Fatima, 13 Aralık): Hafta 7'de tur içi metrik kapısı bu yüzden kaldırıldı (#177); model fonksiyonları bölünce S03 artıyor ve sağlam değişiklikler reddediliyordu, model metrikleri görmediği için de düzeltemiyordu.
 - `diff`: orijinal ile kabul edilen kod arasındaki birleşik fark (unified diff); arayüz Monaco'nun fark görünümünde gösterir. `unchanged` ise boş.
 - `signature_check.changed`: değişen public fonksiyon/sınıf imzaları, ör. `["restock(item, qty) → restock(item, qty, *, force)"]`.
 - `cost.usd`: Max hesabında gerçek ödeme değil, API fiyatıyla tahmin (deneylerdeki gibi).
@@ -225,6 +234,8 @@ Doldurulan yer: motorun genel giriş noktası (Fatima) ve hafif ölçüm.
 ## 4. İlerleme olayları (SSE)
 
 `GET /api/jobs/{job_id}/events` bir `text/event-stream` akışıdır. Her olayın `id`'si artan bir sayıdır; bağlantı koparsa tarayıcı `Last-Event-ID` ile kaldığı yerden devam eder. İş zaten bittiyse akış bütün olayları verip `job_done` ile kapanır.
+
+Motor (Fatima) olayları işin klasöründeki `events.jsonl` dosyasına satır satır yazar (`step`, `module_done`, `run_done`); servis bu dosyayı izleyip SSE olarak yayınlar ve kendi olaylarını (`status`, `tests`, `job_done`, `error`) ekler.
 
 ```
 id: 7
@@ -297,7 +308,6 @@ modül puanı     = Σ max(0, fonksiyon puanı − 5) + (modüldeki tekrarlanan 
 ## 10. Açık noktalar
 
 1. `problem_score` katsayıları deneme kodlarında doğrulanacak (İlay); `coverage_warning` eşiği (Şevval).
-2. `metrics_worse` ret kuralının tam tanımı (Fatima): deneylerdeki gibi 5 metrikten biri kötüleşirse mi, yoksa araçta daha esnek bir kural mı?
-3. Smell ad tablosu (İlay).
-4. Zip'te değerlendirme 30 sn'yi aşarsa `POST /api/submissions` iş gibi arka plana alınabilir; şimdilik senkron.
-5. Model adları (`sonnet`, `haiku`, `opus`) motorun beklediği tam model kimliklerine servis içinde çevrilir.
+2. Smell ad tablosu (İlay).
+3. Zip'te değerlendirme 30 sn'yi aşarsa `POST /api/submissions` iş gibi arka plana alınabilir; şimdilik senkron.
+4. Model adları (`sonnet`, `haiku`, `opus`) motorun beklediği tam model kimliklerine servis içinde çevrilir.
