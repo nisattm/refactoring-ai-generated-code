@@ -135,6 +135,38 @@ def test_claude_batches_and_merge(tmp_path):
         "import box\nfrom box import Box\n\ndef test_b2_n():\n    assert Box(2).n == 2\n\ndef test_b1_n():\n    assert False\n")
     info = claude_tests.merge(sorted(tmp_path.glob("test_box_claude_*.py")), tmp_path / "test_box_claude.py")
     merged = (tmp_path / "test_box_claude.py").read_text()
-    assert info == {"parts": 2, "duplicate_names_skipped": ["test_b1_n"]}
+    assert info == {"parts": 2, "duplicate_names_skipped": ["test_b1_n"], "broken_parts": []}
     assert merged.count("import box") == 1 and "from box import Box" in merged
     assert "def test_b2_n" in merged and "assert False" not in merged
+
+
+def test_a_broken_batch_does_not_take_the_others_with_it(tmp_path):
+    """15 December: one batch with a syntax error stopped the merge, one with an import that fails stopped the
+    collection of the joined file; either way every Claude test of the module was lost."""
+    code = tmp_path / "code"
+    code.mkdir()
+    (code / "box.py").write_text("class Box:\n    def __init__(self, n):\n        self.n = n\n")
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "test_box_claude_1.py").write_text("import box\n\ndef test_b1_n():\n    assert box.Box(1).n == 1\n")
+    (out / "test_box_claude_2.py").write_text("import box\n\ndef test_b2_n(:\n    assert True\n")
+    (out / "test_box_claude_3.py").write_text("from box import Crate\n\ndef test_b3_n():\n    assert Crate(3)\n")
+    (out / "test_box_claude_4.py").write_text("from box import Box\n\ndef test_b4_n():\n    assert Box(4).n == 4\n")
+    parts = sorted(out.glob("test_box_claude_*.py"))
+    info = claude_tests.merge(parts, out / "test_box_claude.py", code)
+    merged = (out / "test_box_claude.py").read_text()
+    assert [b["file"] for b in info["broken_parts"]] == ["test_box_claude_2.py", "test_box_claude_3.py"]
+    assert "does not parse" in info["broken_parts"][0]["reason"]
+    assert "Crate" in info["broken_parts"][1]["reason"]
+    assert "def test_b1_n" in merged and "def test_b4_n" in merged and "Crate" not in merged
+
+    # without the code folder only the syntax is checked
+    only_syntax = claude_tests.merge(parts, tmp_path / "joined.py")
+    assert [b["file"] for b in only_syntax["broken_parts"]] == ["test_box_claude_2.py"]
+
+    # every part broken: no joined file, as when Claude wrote none
+    (out / "test_box_claude_1.py").write_text("def test_(:\n")
+    (out / "test_box_claude_4.py").write_text("import nothing_here\n")
+    none = tmp_path / "none.py"
+    assert len(claude_tests.merge(parts, none, code)["broken_parts"]) == 4
+    assert not none.exists()

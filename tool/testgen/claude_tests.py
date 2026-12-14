@@ -21,7 +21,13 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
+import subprocess
+import sys
+import tempfile
 from pathlib import Path
+
+IMPORT_TIMEOUT_S = 30
 
 
 def module_file(code: Path, module: str) -> Path:
@@ -110,17 +116,45 @@ def batches(items: list[dict], size: int) -> list[list[dict]]:
     return [items[i::count] for i in range(count)]
 
 
-def merge(parts: list[Path], target: Path) -> dict:
+def broken(part: Path, code: Path | None) -> str | None:
+    """Why a batch's test file cannot join the others, or None. One bad batch must not take the others' tests with
+    it: a syntax error stopped the merge, and an import that fails stops the collection of the whole joined file
+    (the tests of the good batches then all fail and stabilize.py drops them)."""
+    try:
+        tree = ast.parse(part.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError) as error:
+        return f"does not parse: {error}"
+    lines = [ast.unparse(n) for n in tree.body if isinstance(n, (ast.Import, ast.ImportFrom))]
+    if code is None or not lines:
+        return None
+    env = {**os.environ, "PYTHONPATH": str(code), "PYTHONDONTWRITEBYTECODE": "1"}
+    try:   # a separate process: the code under test is imported, as pytest will import it
+        proc = subprocess.run([sys.executable, "-c", "\n".join(lines)], cwd=tempfile.gettempdir(), env=env,
+                              capture_output=True, text=True, timeout=IMPORT_TIMEOUT_S, check=False)
+    except subprocess.TimeoutExpired:
+        return f"its imports did not finish in {IMPORT_TIMEOUT_S} s"
+    if proc.returncode:
+        return "an import fails: " + (proc.stderr.strip().splitlines() or ["error"])[-1]
+    return None
+
+
+def merge(parts: list[Path], target: Path, code: Path | None = None) -> dict:
     """Join the test files of the batches into one file (the name the engine expects).
 
     Imports are kept once and moved to the top. A top-level name defined by two parts (the prompt asks for
     prefixes, so this is rare) is kept from the first part only; tests that needed the other one then fail on the
-    original code and are dropped by stabilize.py."""
+    original code and are dropped by stabilize.py. A part that does not parse, or (with ``code``) whose imports
+    fail, is left out and named in ``broken_parts``; the other parts are joined."""
     imports: list[str] = []
     body: list[str] = []
     seen: set[str] = set()
     skipped: list[str] = []
+    left_out: list[dict] = []
     for part in parts:
+        reason = broken(part, code)
+        if reason:
+            left_out.append({"file": part.name, "reason": reason[:300]})
+            continue
         tree = ast.parse(part.read_text(encoding="utf-8"))
         for node in tree.body:
             if isinstance(node, (ast.Import, ast.ImportFrom)):
@@ -137,8 +171,9 @@ def merge(parts: list[Path], target: Path) -> dict:
             body.append(ast.unparse(node))
     future = [i for i in imports if i.startswith("from __future__")]
     rest = [i for i in imports if not i.startswith("from __future__")]
-    target.write_text("\n".join(future + rest) + "\n\n\n" + "\n\n\n".join(body) + "\n", encoding="utf-8")
-    return {"parts": len(parts), "duplicate_names_skipped": skipped}
+    if body:   # every part broken: no file, as when Claude wrote none (generate.sh then skips stabilize.py)
+        target.write_text("\n".join(future + rest) + "\n\n\n" + "\n\n\n".join(body) + "\n", encoding="utf-8")
+    return {"parts": len(parts), "duplicate_names_skipped": skipped, "broken_parts": left_out}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -159,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.merge:
         parts = sorted(args.out.glob(f"test_{stem}_claude_*.py"), key=lambda p: int(p.stem.rsplit("_", 1)[1]))
         if parts:
-            info = merge(parts, args.out / f"test_{stem}_claude.py")
+            info = merge(parts, args.out / f"test_{stem}_claude.py", args.code)
             (args.out / "merge.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
         print(len(parts))
         return 0
