@@ -419,7 +419,7 @@ function showEvaluation(submission, code) {
 
   const project = isProject(submission); // project.js: a zip
   const modules = Array.isArray(submission.modules) ? submission.modules : [];
-  const meta = [submission.filename, project && `${INTEGER.format(modules.length)} modül`,
+  const meta = [submission.filename, project && modules.length && `${INTEGER.format(modules.length)} modül`,
                 isNumber(submission.lines) && `${INTEGER.format(submission.lines)} satır`,
                 isNumber(submission.sloc) && `${INTEGER.format(submission.sloc)} SLOC`,
                 isNumber(submission.evaluation_s) && `değerlendirme ${duration(submission.evaluation_s)}`];
@@ -433,12 +433,13 @@ function showEvaluation(submission, code) {
   box.replaceChildren();
   box.hidden = submission.supported !== false && !problems.length;
   if (!box.hidden) {
-    box.append(el("h3", {text: project ? "Bu proje refactor edilemez" : "Bu kod refactor edilemez"}),
+    box.append(...[el("h3", {text: project ? "Bu proje refactor edilemez" : "Bu kod refactor edilemez"}),
                project && !problems.length ? el("p", {text: "Seçilebilen modül yok; nedenleri listede."}) : null,
                el("ul", null, problems.map((problem) => el("li", null,
                  el("span", {text: (project && PROJECT_PROBLEM_TEXT[problem.code]) || PROBLEM_TEXT[problem.code] || `Sorun: ${problem.code}`}),
                  problem.message && el("code", {class: "detail", text: problem.line
-                   ? `satır ${problem.line}: ${problem.message.replace(/^line \d+: /, "")}` : problem.message})))));
+                   ? `satır ${problem.line}: ${problem.message.replace(/^line \d+: /, "")}` : problem.message}))))]
+      .filter(Boolean)); // append would show a null as the text "null"
   }
 
   const metrics = submission.metrics && typeof submission.metrics === "object" ? submission.metrics : null;

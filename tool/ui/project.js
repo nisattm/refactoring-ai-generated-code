@@ -15,6 +15,7 @@ const PROJECT_MAX_LINES = 10000; // docs/tool-api.md, section 8; tool/server/int
 const SELECTED_MAX_LINES = 3000;
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const SELECTION_KEY = "refactor-tool:selection:"; // sessionStorage, per submission: the selected module names
+const ENGINE_PARALLEL = 3; // modules of one wave at the same time: tool/refactor/refactor.py --parallel, default 3
 
 // problems of the whole zip (tool/server/intake.py: unpack, describe_project)
 const PROJECT_PROBLEM_TEXT = {
@@ -391,7 +392,8 @@ function renderOrder() {
     el("span", {class: "order-step", text: String(i + 1)}),
     el("span", {class: "order-modules"},
       wave.modules.flatMap((m, j) => [j ? ", " : null, el("code", {text: m})]),
-      wave.modules.length > 1 ? el("span", {class: "muted", text: " · aynı anda"}) : null,
+      wave.modules.length > 1 ? el("span", {class: "muted", text: wave.modules.length > ENGINE_PARALLEL
+        ? ` · en fazla ${ENGINE_PARALLEL}'ü aynı anda` : " · aynı anda"}) : null,
       wave.cycle ? el("span", {class: "warn-text", title: "Bu modüller birbirini import ediyor; en az import edilen önce alınır.",
                                text: " · import döngüsü"}) : null))));
 }
