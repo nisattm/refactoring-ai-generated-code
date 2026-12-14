@@ -103,11 +103,19 @@ const CARD_VALUES = [
   {key: "usd", metric: {higherIsBetter: false, threshold: 0}, get: (entry) => costOf(entry).usd},
 ];
 
-// One module of a zip (entry.project): its own time and cost only; the run's are those of all its modules
+// One module of a zip (entry.project): its own time and cost only; the run's are those of all its modules.
+// The time is compared without the wait for the generated tests: a compare job makes the tests once, in its first
+// approach, so only that one waits (first real compare, 15 Dec: Single 2:08 of which 1:20 was the wait, and the
+// faster Iterative got "en iyi"). The wait is shown on the card on its own (testWaitOf).
 function secondsOf(entry) {
   const own = entry.module && entry.module.seconds;
-  if (own && isNumber(own.total)) return own.total;
+  if (own && isNumber(own.total)) return Math.max(0, own.total - testWaitOf(entry));
   return !entry.project && entry.run && isNumber(entry.run.seconds) ? entry.run.seconds : null;
+}
+
+function testWaitOf(entry) {
+  const own = entry.module && entry.module.seconds;
+  return own && isNumber(own.waiting_tests) && own.waiting_tests > 0 ? own.waiting_tests : 0;
 }
 
 function costOf(entry) {
@@ -166,7 +174,7 @@ function renderCompare(job, container, original, only = null) {
   };
   for (const entry of entries) cards.append(compareCard(job, entry, best, () => open(entry)));
   container.append(
-    el("p", {class: "muted", text: (only ? "" : "Aynı kod, aynı model, aynı testler. ") + "Her satırın en iyi değeri işaretli" +
+    el("p", {class: "muted", text: (only ? "" : "Aynı kod, aynı model, aynı testler; testler bir kez üretilir, süreler bu bekleme olmadan karşılaştırılır. ") + "Her satırın en iyi değeri işaretli" +
       (entries.some((e) => e.module && e.module.outcome === "accepted" && !testsRan(e.module))
         ? "; testi koşulmayan sonuç sayılmaz." : ".")}),
     cards, detail);
@@ -262,8 +270,9 @@ function cardFacts(entry, best) {
       : check.ok && !changed.length ? el("span", {class: last ? null : "good-text", text: "korundu"})
       : el("span", {class: "bad-text", text: `değişti (${changed.length})`})]);
   }
-  const seconds = secondsOf(entry), cost = costOf(entry);
-  items.push(["Süre", el("span", null, duration(seconds), bestMark(best, "seconds", approach))]);
+  const seconds = secondsOf(entry), cost = costOf(entry), waited = testWaitOf(entry);
+  items.push(["Süre", el("span", null, duration(seconds), bestMark(best, "seconds", approach),
+    waited ? el("span", {class: "muted", text: ` · ayrıca ${duration(waited)} test üretimi bekledi`}) : null)]);
   items.push(["Maliyet (tahmini)", el("span", null, isNumber(cost.usd) ? USD.format(cost.usd) : "—", bestMark(best, "usd", approach))]);
   return el("dl", {class: "card-facts"}, items.flatMap(([term, value]) => [el("dt", {text: term}), el("dd", null, value)]));
 }
