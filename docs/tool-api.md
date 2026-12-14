@@ -39,6 +39,10 @@ Tüm uçlar `http://localhost:<port>/api` altında; yalnızca yerel bilgisayarda
 - `.py` dosyası: `multipart/form-data`, alan adı `file`.
 - Zip: `multipart/form-data`, alan adı `file`, uzantı `.zip`.
 
+Dosya yüklemek için serviste `python-multipart` kurulu olmalı; yoksa yapıştırma çalışır, yükleme `503 multipart_unavailable` döner. Yüklenen dosya en fazla 20 MB.
+
+**Zip** (`kind: "project"`): yalnızca `.py` dosyaları açılır; klasör dışına çıkan yollar, bağlantılar, gizli klasörler, `__pycache__` ve sanal ortamlar atlanır; en fazla 2.000 `.py` dosyası ve açılmış hâlde 50 MB. Her şeyi saran tek bir klasör (ör. `clinic_project/`) paket değilse (içinde `__init__.py` yoksa) atılır. Modüller motorun kuralıyla bulunur (`tool/refactor/codemap.py`): her `.py` dosyası bir modül, adı kökten noktalı yol (`clinic/billing.py` → `clinic.billing`); test dosyaları ve `__init__.py` modül değildir. Sorunu olan modül listede kalır ama `supported: false` olur ve seçilemez; proje, en az bir modülü seçilebiliyorsa ve toplam satır 10.000'i geçmiyorsa desteklenir. Tek `.py` dosyası (yüklenen ya da yapıştırılan) `kind: "file"`'dır.
+
 Değerlendirme bu istekte, senkron olarak yapılır (tek dosyada saniyeler, zip'te en fazla 30 sn). Kod desteklenmiyorsa yine `201` döner, ama `supported: false` ve nedenleri `problems` içinde olur; böylece arayüz sorunu değerlendirme ekranında gösterir.
 
 ### 2.2 `POST /api/jobs`
@@ -113,11 +117,12 @@ Doldurulan yer: analizör (İlay). Servis yalnızca saklar ve döner.
 - `lines`: toplam fiziksel satır (satır sınırları buna göre). `sloc`: boş ve yorum satırları hariç; analizör ağırlıkları bununla hesaplar.
 - `smells`: analizörün smell kaydı. `id` (S01…), `name` (okunur ad, İlay'ın sabit ad tablosundan), `rule` (kuralın bu örnekteki değeri, ör. `59 lines`), `path`, `unit` (sınıf adıyla birlikte fonksiyon, ör. `Inventory.restock`; dosya düzeyindeki smell'lerde dosya ya da modül adı, ör. S07 kullanılmayan import, S18 import döngüsü), `line`.
 - **Araçtaki smell kümesi deneylerdekinden farklı:** LMS'e özgü S22 (izin verilen kütüphane listesi) sayılmaz, onun yerine `unsupported_import` problemi kullanılır; S03'ün FastAPI route handler'larına özel işaretlemesi yoktur. Bu yüzden araçtaki `smell_count` deney sonuçlarıyla doğrudan karşılaştırılmaz.
-- `problems`: `{"code": "...", "message": "...", "path": "..."}` listesi. Kodlar: `not_python`, `syntax_error`, `unsupported_import`, `too_many_lines`, `empty`.
+- `problems`: `{"code": "...", "message": "...", "path": "..."}` listesi; zip'te bir modülün sorunuysa `module` de vardır. Kodlar: `not_python`, `syntax_error`, `unsupported_import`, `too_many_lines`, `empty`, `not_text` (UTF-8 olmayan dosya; yüklemede de zip'te de `201` ile döner); zip'te ayrıca `bad_zip` (okunamayan, bozuk ya da şifreli zip), `too_large`, `duplicate_name` (yalnızca büyük/küçük harfle ayrılan iki dosya: Windows'ta aynı dosya), `bad_module_name` (import edilemeyen ad: `my-pkg/a.py`, `1st.py`). Zip'te projenin kendi paket ve modül adlarından (her derinlikte; `src` düzeni ve yan yana betikler dahil) yapılan importlar `unsupported_import` sayılmaz. Zip'te de her modül en fazla 1.000 satır olabilir (motorun sınırı, `tool/refactor/engine.py`); daha uzun modül `too_many_lines` ile `supported: false` olur ve seçilemez. Ayrıca seçilen modüllerin toplamı en fazla 3.000 satırdır.
+- `modules[]` zip'te ayrıca `supported` ve `problems` taşır.
 - `hotspots`: en sorunlu 5 fonksiyon, `problem_score`'a göre azalan. `line` ve `end_line` ile arayüz fonksiyonu kodda işaretler; `problem_score_parts` "neden bu fonksiyon?" sorusunu cevaplar.
 - `problem_score_version`: formül değişince artar; önbellek anahtarına girer.
 - `problem_score_parts` iki biçimde gelir: fonksiyonda `cc`, `cognitive`, `smells`, `duplication`; modülde `functions` (fonksiyon puanlarının 5'i aşan kısımlarının toplamı), `duplication`, `module_smells` (bkz. bölüm 7).
-- `suggested_modules`: zip'te en sorunlu 3 modül; tek dosyada o modül.
+- `suggested_modules`: zip'te en sorunlu 3 seçilebilir modül (analizörün `problem_score`'u gelene kadar geçici olarak en uzun modüller), toplamları seçim sınırını (3.000 satır) aşmayacak şekilde; tek dosyada o modül.
 - `imports`: modülün import ettiği, aynı projedeki modüller (paralel çalıştırma kararı için).
 
 ### 3.2 `Job`
@@ -234,7 +239,7 @@ Doldurulan yer: motorun genel giriş noktası (Fatima) ve hafif ölçüm.
 
 ## 4. İlerleme olayları (SSE)
 
-`GET /api/jobs/{job_id}/events` bir `text/event-stream` akışıdır. Her olayın `id`'si artan bir sayıdır; bağlantı koparsa tarayıcı `Last-Event-ID` ile kaldığı yerden devam eder. İş zaten bittiyse akış bütün olayları verip `job_done` ile kapanır. Servis motorun yazdığı olayları adı ne olursa olsun olduğu gibi iletir. **Ön sonuç kuralı:** aynı yaklaşım ve modülün sonraki `candidate`'i ya da `module_done`'ı öncekinin yerine geçer (Nisa ve Fatima, 13 Aralık).
+`GET /api/jobs/{job_id}/events` bir `text/event-stream` akışıdır. Her olayın `id`'si artan bir sayıdır; bağlantı koparsa tarayıcı `Last-Event-ID` ile kaldığı yerden devam eder. İş zaten bittiyse akış bütün olayları verip `job_done` ile kapanır. Servis motorun yazdığı olayları adı ne olursa olsun olduğu gibi iletir. **Ön sonuç kuralı:** aynı yaklaşım ve modülün sonraki `candidate`'i ya da `module_done`'ı öncekinin yerine geçer; `candidate_metrics` aynı `attempt` ve `round`'un `candidate`'ine eklenir (motorun yazdığı biçim; Nisa, Fatima ve Işıl, 14 Aralık).
 
 Multi-Agent'ta bir deneme şöyle okunur: `refactor`, `review`, (Reviewer geri gönderirse `refactor`, `review`), (`waiting_tests`), `stopper`. İkinci `refactor` aynı çağrının içindedir; deneme numarası artmaz.
 
@@ -251,7 +256,6 @@ data: {"approach": "single", "module": "inventory", "step": "stopper", "attempt"
 | `status` | `{"status": "waiting_quota", "resets_at": "…"}` | İşin durumu değişti |
 | `tests` | `{"module": "inventory", "status": "done", "line_coverage": 91.0}` | "Testler üretiliyor / hazır" |
 | `step` | `{"approach", "module", "step", "attempt"}`; `step`: `refactor`, `review` (yalnızca Multi-Agent), `waiting_tests`, `stopper`, `retry` | "refactor / inceleme / stopper / deneme 2" |
-| `candidate` | `{"approach", "module", "attempt", "diff", "after"}`; isteğe bağlı: `round`, `signature_check`, `lines_changed` | Doğrulanmamış ön sonuç: refactor bitti, stopper henüz çalışmadı. İlk olayda `after` `null` olabilir; metrikler ölçülünce `after` dolu ikinci bir `candidate` gelir. |
 | `module_done` | `{"approach", "module", "outcome"}` | Zip'te modül sonucu tek tek gelir |
 | `candidate` | `{"approach", "module", "attempt", "round", "diff", "lines_changed", "signature_check"}`; `diff` orijinal modüle göre | Doğrulanmamış ön sonuç (stopper'dan önce) |
 | `candidate_metrics` | `{"approach", "module", "attempt", "round", "before", "after", "smells_before", "smells_after", "warnings"}` | Ön sonucun metrikleri (~10 sn sonra) |
@@ -261,7 +265,7 @@ data: {"approach": "single", "module": "inventory", "step": "stopper", "attempt"
 
 ## 5. Hatalar
 
-Uçlar hata durumunda şu biçimi döner:
+Uçlar hata durumunda şu biçimi döner (FastAPI'nin kendi hataları da: bilinmeyen adres `404 not_found`, fazla form alanı ya da dosya `400 invalid_request`):
 
 ```json
 {"error": {"code": "submission_not_found", "message": "No submission with this id", "details": {}}}
@@ -272,8 +276,8 @@ Uçlar hata durumunda şu biçimi döner:
 | `400` | `invalid_request`, `unknown_module`, `unsupported_submission`, `approach_not_available` (hızlı modda motorun henüz çalıştıramadığı yaklaşım) |
 | `404` | `submission_not_found`, `job_not_found` |
 | `409` | `job_finished` (bitmiş işi durdurmak) |
-| `413` | `too_large` |
-| `503` | `docker_unavailable`, `token_missing` |
+| `413` | `too_large` (yüklenen dosya 20 MB'den büyük, ya da seçilen modüllerin toplamı 3.000 satırı geçiyor) |
+| `503` | `docker_unavailable`, `token_missing`, `multipart_unavailable` |
 
 ## 6. Önbellek ve geçmiş
 
