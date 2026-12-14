@@ -13,6 +13,7 @@
 
 const PROJECT_MAX_LINES = 10000; // docs/tool-api.md, section 8; tool/server/intake.py
 const SELECTED_MAX_LINES = 3000;
+const MODULE_MAX_LINES = 1000; // one module, as one file: the engine refuses more (tool/refactor/engine.py, MAX_LINES)
 const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const SELECTION_KEY = "refactor-tool:selection:"; // sessionStorage, per submission: the selected module names
 const ENGINE_PARALLEL = 3; // modules of one wave at the same time: tool/refactor/refactor.py --parallel, default 3
@@ -65,8 +66,18 @@ function modulesOf(submission) {
   return submission && Array.isArray(submission.modules) ? submission.modules : [];
 }
 
+/** A module's problems; one over the engine's 1.000 lines (tool/refactor/engine.py, MAX_LINES) gets too_many_lines
+    here, since the service does not check it per module yet (review of this branch). */
+function moduleProblems(module) {
+  const problems = Array.isArray(module.problems) ? module.problems : [];
+  if (isNumber(module.lines) && module.lines > MODULE_MAX_LINES && !problems.some((p) => p.code === "too_many_lines")) {
+    return [...problems, {code: "too_many_lines", message: `${module.lines} lines; the limit is ${MODULE_MAX_LINES}`, path: module.path}];
+  }
+  return problems;
+}
+
 function selectable(submission, module) {
-  return submission.supported !== false && module.supported !== false;
+  return submission.supported !== false && module.supported !== false && !moduleProblems(module).length;
 }
 
 /** Module name → the project's modules it imports (modules[].imports). */
@@ -111,12 +122,14 @@ function zipChosen() {
 
 function chooseZip(file) {
   if (!file) return;
+  // a refused file leaves the earlier choice as it was, and the notice says so
+  const kept = zipInput.file ? ` Önceki zip seçili kaldı: ${zipInput.file.name}.` : "";
   if (!/\.zip$/i.test(file.name)) {
-    showNotice("Yalnızca .zip dosyası yüklenebilir.");
+    showNotice(`Yalnızca .zip dosyası yüklenebilir.${kept}`);
     return;
   }
   if (file.size > MAX_UPLOAD_BYTES) { // the service's limit (docs/tool-api.md, 2.1): not sent at all
-    showNotice(`Zip en fazla 20 MB olabilir; bu dosya ${fileSize(file.size)}.`);
+    showNotice(`Zip en fazla 20 MB olabilir; bu dosya ${fileSize(file.size)}.${kept}`);
     return;
   }
   hideNotice();
@@ -212,10 +225,12 @@ function suggestedText(submission, suggested) {
   if (!suggested.length) return submission.supported === false ? "" : "Önerilen modül yok.";
   const modules = modulesOf(submission).filter((m) => suggested.includes(m.name));
   const scored = modules.length > 0 && modules.every((m) => isNumber(m.problem_score));
-  const left = suggested.length - suggestedWithinLimit(submission).length;
+  const blocked = modules.filter((m) => !selectable(submission, m)).length; // e.g. over 1.000 lines
+  const left = suggested.length - suggestedWithinLimit(submission).length - blocked;
   return (scored ? `Önerilen: sorun puanı en yüksek ${suggested.length} modül.`
     : `Önerilen: şimdilik en uzun ${suggested.length} modül; sorun puanı gelince en sorunlular önerilecek.`)
-    + (left ? ` ${left} önerilen modül ${INTEGER.format(SELECTED_MAX_LINES)} satır sınırı yüzünden seçilmedi.` : "")
+    + (blocked ? ` ${blocked} önerilen modül seçilemez; nedeni listede.` : "")
+    + (left > 0 ? ` ${left} önerilen modül ${INTEGER.format(SELECTED_MAX_LINES)} satır sınırı yüzünden seçilmedi.` : "")
     + " Modül ekleyip çıkarabilirsiniz.";
 }
 
@@ -246,11 +261,18 @@ function renderModuleTable() {
       MODULE_METRICS.map((column) => cell(column.head, "num metric-cell", number(metrics[column.key], column.metric))),
       cell("Import ettikleri", "imports", importList(module)),
       cell("Durum", "state", moduleStateText(module, usable)));
+    const show = () => {
+      openModule(module.name);
+      // narrow screens: the facts panel is below the list, out of sight; the focus stays on the row
+      if (matchMedia("(max-width: 1000px)").matches) {
+        $("eval-grid").scrollIntoView({behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start"});
+      }
+    };
     row.addEventListener("click", (event) => {
-      if (!event.target.closest("input")) openModule(module.name);
+      if (!event.target.closest("input")) show();
     });
     row.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && event.target === row) openModule(module.name);
+      if (event.key === "Enter" && event.target === row) show();
     });
     return row;
   });
@@ -276,7 +298,7 @@ function importList(module) {
 }
 
 function moduleStateText(module, usable) {
-  const problems = Array.isArray(module.problems) ? module.problems : [];
+  const problems = moduleProblems(module);
   if (problems.length) return problems.map((problem) => el("span", {class: "bad-text block", text: moduleProblemText(problem)}));
   return el("span", {class: "muted", text: usable ? "seçilebilir" : "seçilemez"});
 }
@@ -291,6 +313,7 @@ function moduleProblemText(problem) {
     return [`${name}${found ? `: ${found[1]}` : ""}`, isNumber(line) && `satır ${line}`].filter(Boolean).join(" · ");
   }
   if (problem.code === "syntax_error") return `${name} · ${isNumber(line) ? `satır ${line}: ` : ""}${message.replace(/^line \d+: /, "")}`;
+  if (problem.code === "too_many_lines") return `${name} · bir modül en fazla ${INTEGER.format(MODULE_MAX_LINES)} satır`;
   return name;
 }
 
@@ -316,7 +339,7 @@ function openModule(name, path) {
 /** A module's facts in the code panel: the service returns no code of a project. */
 function renderModuleInfo(submission, module) {
   const usable = selectable(submission, module);
-  const problems = Array.isArray(module.problems) ? module.problems : [];
+  const problems = moduleProblems(module);
   const imports = Array.isArray(module.imports) ? module.imports : [];
   const importers = modulesOf(submission).filter((m) => Array.isArray(m.imports) && m.imports.includes(module.name)).map((m) => m.name);
   const names = (list, none) => (list.length ? list.flatMap((name, i) => [i ? ", " : null, el("code", {text: name})])
@@ -338,7 +361,7 @@ function renderModuleInfo(submission, module) {
   $("eval-code").setAttribute("aria-label", "Modülün bilgileri");
   $("eval-code").replaceChildren(el("div", {class: "module-info"},
     el("dl", null, rows.flatMap(([term, value]) => [el("dt", {text: term}), el("dd", null, value)])),
-    el("p", {class: "hint", text: "Projenin kodu servisten gelmiyor; burada modülün bilgileri var. Kod, sonuç ekranında farkıyla görünür."})));
+    el("p", {class: "hint", text: "Projenin kodu servisten gelmiyor; burada modülün bilgileri var. Sonuç ekranında yalnızca değişikliklerin farkı görünür."})));
 }
 
 function selectedLines() {
@@ -448,13 +471,19 @@ function doneText(approach) {
   return `${doneCount(approach)} / ${(state.job.modules || []).length} modül bitti`;
 }
 
-/** The test step's detail of a zip: how many modules have their tests. */
-function testsReadyText() {
+/** The test step of a zip: "3 / 4 modül hazır · 1 başarısız". A module whose generation failed is refactored
+    without tests (its row and result say so), so it does not fail the step; only all failing does. */
+function projectTestsStep(finished) {
   const tests = state.progress.tests;
   const names = state.job.modules || [];
   const ready = names.filter((name) => tests[name] && tests[name].status === "done").length;
   const failed = names.filter((name) => tests[name] && tests[name].status === "failed").length;
-  return `${ready} / ${names.length} modül hazır${failed ? ` · ${failed} başarısız` : ""}`;
+  const started = names.some((name) => tests[name]);
+  const settled = names.length > 0 && ready + failed === names.length;
+  const detail = started ? `${ready} / ${names.length} modül hazır${failed ? ` · ${failed} başarısız` : ""}`
+    : finished ? "bilgi gelmedi" : "";
+  if (settled && !ready) return {label: "Test üretimi başarısız", state: "error", detail};
+  return {label: settled ? "Testler hazır" : "Testler üretiliyor", state: settled ? "done" : started ? "active" : "pending", detail};
 }
 
 /** The middle step of a quick job of a zip. */
@@ -545,14 +574,23 @@ function renderProjectResult(job, container, submission) {
   else for (const run of runs) renderProjectRun(view, run, container);
 }
 
-function totalsText(run, n) {
-  const accepted = (run.modules || []).filter((m) => m.outcome === "accepted").length;
+/** "3 / 4 modül kabul edildi · 1 testsiz · süre … · tahmini maliyet …"; short: "3 / 4 kabul · …" (comparison). An
+    accepted module on which no generated test ran is counted (app.js, testsRan). */
+function totalsText(run, n, short = false) {
+  const accepted = (run.modules || []).filter((m) => m.outcome === "accepted");
+  const untested = accepted.filter((m) => !testsRan(m)).length;
   const cost = run.cost && isNumber(run.cost.usd) ? USD.format(run.cost.usd) : "—";
-  return `${accepted} / ${n} modül kabul edildi · süre ${duration(run.seconds)} · tahmini maliyet ${cost}`;
+  return [`${accepted.length} / ${n} ${short ? "kabul" : "modül kabul edildi"}`, untested && `${untested} testsiz`,
+          `süre ${duration(run.seconds)}`, `tahmini maliyet ${cost}`].filter(Boolean).join(" · ");
 }
 
+/** The outcome; accepted without any generated test run is amber, never green (as the Stage 1 card's banner). */
 function outcomeBadge(module) {
   if (!module) return el("span", {class: "badge", text: "Sonuç yok"});
+  if (module.outcome === "accepted" && !testsRan(module)) {
+    return el("span", {class: "badge warn", title: "Davranış testlerle kontrol edilmedi; yalnızca imzalar karşılaştırıldı.",
+                       text: `${OUTCOME_TEXT.accepted} · test koşulmadı`});
+  }
   return el("span", {class: `badge ${module.outcome === "accepted" ? "good" : module.outcome ? "bad" : ""}`,
                      text: OUTCOME_TEXT[module.outcome] || module.outcome || "—"});
 }
@@ -643,7 +681,7 @@ function renderProjectCompare(view, runs, container) {
   const totals = el("tr", {class: "total"}, el("th", {scope: "row", text: "Toplam"}), approaches.map((approach) => {
     const run = runOf(approach);
     return el("td", {"data-label": APPROACH_TEXT[approach] || approach},
-      run ? el("span", {class: "small", text: totalsText(run, view.names.length).replace(" modül kabul edildi", " kabul")})
+      run ? el("span", {class: "small", text: totalsText(run, view.names.length, true)})
         : el("span", {class: "muted small", text: view.job.status === "done" ? "Sonuç gelmedi." : "Bu yöntem bitmeden durdu."}));
   }));
   container.append(

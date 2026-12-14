@@ -224,15 +224,20 @@ async function api(method, path, body) {
     data = await response.json();
   } catch { /* not JSON */ }
   if (!response.ok) {
+    // the contract's shape (section 5); else FastAPI's {"detail": ...} or a plain-text 500 (no message: errorText says it)
     const error = (data && data.error) || {};
-    throw new ApiError(response.status, error.code || `http_${response.status}`, error.message, error.details);
+    const detail = data && typeof data.detail === "string" ? data.detail : undefined;
+    throw new ApiError(response.status, error.code || `http_${response.status}`, error.message || detail, error.details);
   }
   return {status: response.status, data};
 }
 
 function errorText(error) {
   if (error instanceof ApiError) {
-    return ERROR_TEXT[error.code] || error.message || `Servis hatası (${error.status}).`;
+    if (ERROR_TEXT[error.code]) return ERROR_TEXT[error.code];
+    const message = error.message !== error.code ? error.message : ""; // without a message the constructor keeps the code
+    if (error.status >= 500 && !message) return `Serviste beklenmeyen bir hata oluştu (${error.status}).`;
+    return message ? `Servis hatası (${error.status}): ${message}` : `Servis hatası (${error.status}).`;
   }
   console.error(error);
   return "Beklenmeyen bir hata oluştu.";
@@ -393,7 +398,11 @@ async function evaluate() {
     storeCode(submission.submission_id, code);
     showEvaluation(submission, code);
   } catch (error) {
-    showNotice(error.code === "too_large" ? "Dosya 20 MB'den büyük." : errorText(error));
+    // an upload answered with a plain 500: on Windows a name with < > : " | ? * breaks the service (review of #263)
+    const upload = zipChosen() || Boolean(opened);
+    const hint = upload && error.status >= 500 && error.code === `http_${error.status}`
+      ? " Dosya adında ya da zip'teki yollarda < > : \" | ? * varsa adı değiştirip yeniden deneyin." : "";
+    showNotice(error.code === "too_large" ? "Dosya 20 MB'den büyük." : errorText(error) + hint);
   } finally {
     button.disabled = false;
     button.textContent = "Değerlendir";
@@ -849,12 +858,11 @@ function renderProgress() {
     : tests.every((t) => t.status === "done") ? "done" : "active";
   const coverage = tests.map((t) => t.coverage).filter(isNumber);
   const project = isProjectJob(state.job); // project.js: coverage and the steps per module are in the module rows
-  const steps = [
-    {label: testState === "done" ? "Testler hazır" : "Testler üretiliyor", state: testState,
-     detail: project && tests.length ? testsReadyText()
-       : coverage.length ? `Satır kapsamı ${coverage.map((c) => number(c, {percent: true})).join(", ")}`
-       : testState === "error" ? "Test üretimi başarısız"
-       : testState === "pending" && finished ? "bilgi gelmedi" : ""},
+  const steps = [project ? projectTestsStep(finished) // one module's failed generation does not fail the step
+    : {label: testState === "done" ? "Testler hazır" : "Testler üretiliyor", state: testState,
+       detail: coverage.length ? `Satır kapsamı ${coverage.map((c) => number(c, {percent: true})).join(", ")}`
+         : testState === "error" ? "Test üretimi başarısız"
+         : testState === "pending" && finished ? "bilgi gelmedi" : ""},
   ];
   const compared = isCompareJob(state.job);
   if (compared) steps.push(compareSummaryStep(finished)); // compare.js: every approach has its own lane
@@ -971,7 +979,9 @@ async function showResult(job) {
   const message = $("result-job");
   message.replaceChildren();
   if (job.cached) {
-    message.append(el("div", {class: "banner info", text: "Önbellekten: aynı kod, yöntem ve model daha önce çalıştırılmıştı."}));
+    message.append(el("div", {class: "banner info", text: isProjectJob(job)
+      ? "Önbellekten: aynı kod, modüller, yöntem ve model daha önce çalıştırılmıştı."
+      : "Önbellekten: aynı kod, yöntem ve model daha önce çalıştırılmıştı."}));
   }
   if (job.status === "failed") {
     const error = job.error || {};

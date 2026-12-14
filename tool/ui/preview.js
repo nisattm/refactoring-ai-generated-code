@@ -64,7 +64,10 @@ function previewEventOf(name, data) {
 function metricsOf(event) {
   if (!event.after) return null;
   const submission = state.submission && state.job && state.submission.submission_id === state.job.submission_id ? state.submission : null;
-  const before = event.before || (submission && submission.metrics && typeof submission.metrics === "object" ? submission.metrics : null);
+  // in a zip the evaluation's metrics are the whole project's: only the module's own (modules[].metrics) fit
+  const own = submission && isProjectJob(state.job)
+    ? (modulesOf(submission).find((m) => m.name === event.module) || {}).metrics : submission && submission.metrics;
+  const before = event.before || (own && typeof own === "object" ? own : null);
   return {before, after: event.after, warnings: event.warnings};
 }
 
