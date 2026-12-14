@@ -158,7 +158,9 @@ print(json.dumps({
     "claude": {"targets": len(load("claude/targets.json") or []), "batches": int(batches), "calls": calls,
                "usd": round(sum(c["usd"] or 0 for c in calls), 4),
                "tests_generated": cl and cl["tests_generated"], "tests_kept": cl and cl["tests_kept"],
-               "tests_dropped": cl and cl["tests_dropped"], "seconds": int(claude_s)},
+               "tests_dropped": cl and cl["tests_dropped"], "seconds": int(claude_s),
+               # batches left out of the joined file: they did not parse or an import failed (claude_tests.merge)
+               "broken_batches": (load("claude/merge.json") or {}).get("broken_parts") or []},
     "total_seconds": int(total_s),
 }, indent=2))
 PY
