@@ -70,10 +70,11 @@ WINDOWS_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10
 
 
 def safe_part(part: str) -> bool:
-    """A path part that means the same on every system: no drive (``C:``, ``a/Z:/x.py``), no ``..``, no part that
-    Windows changes (trailing dot or space, reserved device names)."""
-    return (part not in ("", ".", "..") and ":" not in part and not part.endswith((".", " "))
-            and part.split(".")[0].lower() not in WINDOWS_RESERVED)
+    """A path part that means the same on every system: no drive (``C:``, ``a/Z:/x.py``), no ``..``, no character
+    Windows refuses in a name (``<>:"|?*`` and control characters), no part that Windows changes (trailing dot or
+    space, reserved device names)."""
+    return (part not in ("", ".", "..") and not any(ch in '<>:"|?*' or ord(ch) < 32 for ch in part)
+            and not part.endswith((".", " ")) and part.split(".")[0].lower() not in WINDOWS_RESERVED)
 
 
 def unpack(data: bytes, target: Path) -> list[dict]:
@@ -158,7 +159,7 @@ def describe_project(root: Path) -> dict:
         except UnicodeDecodeError:
             code, found = "", [problem("not_text", "The file is not UTF-8 text", module["path"])]
         else:
-            found = problems_of(code, module["path"], internal, max_lines=None)
+            found = problems_of(code, module["path"], internal)  # the engine takes at most 1.000 lines a module
         if not all(part.isidentifier() and not keyword.iskeyword(part) for part in module["name"].split(".")):
             found = [problem("bad_module_name", "The name cannot be imported (my-pkg, 1st.py)", module["path"]),
                      *found]

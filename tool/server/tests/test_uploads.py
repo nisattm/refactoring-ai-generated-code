@@ -160,8 +160,9 @@ def test_crlf_is_kept_as_it_came(client, tmp_path):
 
 
 def test_suggested_modules_fit_the_limit(client):
-    body = upload(client, "big.zip", zipped({f"m{i}.py": "x = 1\n" * 1200 for i in range(4)})).json()
-    assert len(body["suggested_modules"]) == 2  # 2 × 1.200 ≤ 3.000 < 3 × 1.200
+    sizes = [900, 950, 1000, 1050]  # 1.050 is over the limit of a module; the other three together are 2.850
+    body = upload(client, "big.zip", zipped({f"m{i}.py": "x = 1\n" * n for i, n in enumerate(sizes)})).json()
+    assert body["suggested_modules"] == ["m2", "m1", "m0"]
     job = client.post("/api/jobs", json={"submission_id": body["submission_id"]})
     assert job.status_code == 202
 
@@ -220,3 +221,26 @@ def test_a_replace_blocked_for_a_moment_is_tried_again(client, monkeypatch):
     monkeypatch.setattr(service.os, "replace", blocked_twice)
     assert client.post("/api/submissions", json={"code": "x = 1\n"}).status_code == 201
     assert len(calls) == 3
+
+
+# ------------------------------------------------------------------ recheck of #263 (Nisa)
+
+def test_a_module_over_1000_lines_cannot_be_selected(client):
+    body = upload(client, "p.zip", zipped({"big.py": "x = 1\n" * 1500, "ok.py": "x = 1\n" * 10})).json()
+    modules = {m["name"]: m for m in body["modules"]}
+    assert not modules["big"]["supported"] and modules["big"]["problems"][0]["code"] == "too_many_lines"
+    assert body["suggested_modules"] == ["ok"]
+    refused = client.post("/api/jobs", json={"submission_id": body["submission_id"], "modules": ["big"]})
+    assert refused.json()["error"]["code"] == "unknown_module"
+
+
+@pytest.mark.parametrize("bad", ["a<b.py", "a>b.py", 'a"b.py', "a|b.py", "a?.py", "a*.py", "a\x01b.py"])
+def test_names_windows_refuses_are_skipped_not_fatal(client, bad):
+    body = upload(client, "p.zip", zipped({"ok.py": "x = 1\n", bad: "x = 2\n"})).json()
+    assert body["supported"] and [m["name"] for m in body["modules"]] == ["ok"]
+
+
+@pytest.mark.parametrize("bad", ["a?.py", "a<b.py", "a|b.py"])
+def test_such_names_in_a_paste_or_upload_become_main_py(client, bad):
+    assert client.post("/api/submissions", json={"code": "x = 1\n", "filename": bad}).json()["filename"] == "main.py"
+    assert upload(client, bad, b"x = 1\n").json()["filename"] == "main.py"
