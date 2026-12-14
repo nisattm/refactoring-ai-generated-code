@@ -1,4 +1,4 @@
-# Refactor aracı – kullanım notu ve demo akışı
+# RefactorIt – kullanım notu ve demo akışı
 
 Hafta 8, Aşama 4 · Nisa. Aracın kendisi: [`tool-api.md`](tool-api.md) (servis sözleşmesi), [`../tool/refactor/README.md`](../tool/refactor/README.md) (motor), [`../tool/testgen/README.md`](../tool/testgen/README.md) (test üretimi), [`../tool/samples/README.md`](../tool/samples/README.md) (deneme kodları).
 
@@ -12,7 +12,7 @@ Araç yerel çalışır: servis ve sayfa yalnızca bu bilgisayardan açılır (`
 | İmaj `refactoring-env` | `docker build -t refactoring-env .` ([`environment.md`](environment.md)) |
 | İmaj `refactoring-pynguin` | `docker build -t refactoring-pynguin tool/testgen` |
 | Git for Windows (`sh`, `xargs`) | `C:\Program Files\Git\usr\bin` var; servis motorun PATH'ine kendisi ekler |
-| Bilgisayarda Python 3.12+, `fastapi` ve `uvicorn` | `python -m pip install --user fastapi==0.162.0 uvicorn==0.54.0` (imajdaki sürümler) |
+| Bilgisayarda Python 3.12+, `fastapi`, `uvicorn` ve `python-multipart` | `python -m pip install --user fastapi==0.162.0 uvicorn==0.54.0 python-multipart==0.0.34` (`python-multipart` dosya ve zip yükleme için; yoksa yalnızca yapıştırma çalışır) |
 | Token dosyası `.env` (repo kökünde, commit edilmez) | `Test-Path .env` |
 
 Gerçek motor kendi içinde `docker run` çalıştırdığı için **gerçek motorla servis Docker içinde değil, bilgisayarda çalışır** (`refactoring-env` içinde `docker` komutu yok).
@@ -39,23 +39,26 @@ docker run --rm -p 127.0.0.1:8000:8000 -v "${PWD}:/work" -w /work -e TOOL_FAKE_S
 
 Bilinen küçük durum: gerçek motorla servis bilgisayarda çalışırken altbilgide "token dosyası yok" görünebilir; sağlık ucu `.env`'i çalışma klasöründe arıyor, motor ise `TOOL_ENV_FILE`'ı kullanıyor (#251 incelemesi, madde 4). İşleri etkilemez.
 
-## 3. Ölçülen süre (13 Aralık, bu bilgisayar, Windows)
+## 3. Ölçülen süre (14 Aralık, bu bilgisayar, Windows)
 
-Uçtan uca ilk gerçek koşu: arayüz → servis → gerçek motor, `tool/samples/single/order_pricing.py` (306 satır), Single, Sonnet.
+Arayüzün kullandığı servis uçları → gerçek motor, Single, Sonnet; test üretiminin hızlı hâliyle (#260). Süre, iş başlatıldığından sonuç gelene kadar.
 
-| | |
-|---|---|
-| Toplam (arayüzde "süre") | **3 dk 30 sn** |
-| Claude refactor çağrısı | 58 sn |
-| Stopper'ın üretilen testleri beklemesi | 135 sn (test üretimi toplam 199 sn) |
-| Stopper (test koşusu) | 2,6 sn |
-| Sonuç | kabul edildi, 1. deneme; 61 test geçti, 0 kaldı; kapsam %97,4; imzalar korundu |
-| Metrikler | CC 7,75 → 4,21; bilişsel 11,17 → 3,84; MI 19,6 → 26,6; tekrar %4,6 → %0; smell 13 → 4 |
-| Tahmini maliyet | 0,17 USD (API liste fiyatıyla; Max hesabında gerçek ödeme değil) |
+| | `order_pricing.py` (306 satır) | `gradebook.py` (502 satır) |
+|---|---|---|
+| Toplam | **2 dk 55 sn** | **3 dk 10 sn** |
+| Claude refactor çağrısı | 56 sn | 55 sn |
+| Stopper'ın üretilen testleri beklemesi | 95 sn (test üretimi toplam 153 sn) | 115 sn (test üretimi toplam 171 sn) |
+| Stopper (test koşusu) | 5,0 sn | 3,8 sn |
+| Testler | Pynguin 26 + Claude 27; kapsam %99,6 | Pynguin 43 + Claude 63; kapsam %100 |
+| Sonuç | kabul edildi, 1. deneme; 53 test geçti, 0 kaldı; imzalar korundu | kabul edildi, 1. deneme; 106 test geçti, 0 kaldı; imzalar korundu |
+| Metrikler | CC 7,75 → 4,26; bilişsel 11,17 → 4,21; MI 19,6 → 24,8; tekrar %4,6 → %0; smell 13 → 3 | CC 8,57 → 4,27; bilişsel 10,67 → 4,03; MI 0 → 12,8; tekrar %6,4 → %0; smell 21 → 7 |
+| Tahmini maliyet (refactor) | 0,13 USD | 0,15 USD |
 
-Sürenin çoğu test üretimi. Bu bilgisayarda Pynguin süre sınırına takılıp test vermiyor, plan "yalnızca Claude testleri" oluyor (`gradebook.py`'de de aynı: Claude 124 test, kapsam %99,8, Pynguin 0). Şevval'in hız PR'ı test üretimini kısaltıyor; birleşince bu tablo yeniden ölçülür.
+Maliyet yalnızca refactor çağrılarıdır; test üretiminin Claude çağrıları ayrıca yaklaşık 0,45 USD tutar (`gradebook.py`, #260 incelemesi). Hepsi API liste fiyatıyla tahmin; Max hesabında gerçek ödeme değil.
 
-Tek ölçüm; sunumda "yaklaşık" diye verilir.
+Sürenin yarıdan fazlası test üretimi. 13 Aralık'taki ilk koşuda (`order_pricing.py`, #260'tan önce) toplam 3 dk 30 sn'ydi ve Pynguin süre sınırına takıldığı için yalnızca Claude testleri vardı.
+
+Her biri tek ölçüm; sunumda "yaklaşık 3 dakika" diye verilir. Iterative ve Multi-Agent bu bilgisayarda servis üzerinden henüz ölçülmedi (Multi-Agent'ın motor üzerinden ilk koşusunda Claude çağrısı 2 dk 27 sn; #256).
 
 ## 4. Demo akışı (yaklaşık 10 dakika)
 
