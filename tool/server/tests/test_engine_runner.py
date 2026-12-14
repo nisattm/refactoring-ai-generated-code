@@ -61,9 +61,11 @@ def test_a_quick_job_runs_the_engine(client, tmp_path):
     assert args[0].endswith("calc.py") and args[args.index("--model") + 1] == "haiku"
     assert args[args.index("--modules") + 1] == "calc" and "--tests" not in args
     names = [e["event"] for e in events(tmp_path, job_id)]
-    assert names == ["status", "status", "tests", "step", "module_done", "run_done", "tests", "job_done"]
+    # "tests ready" as soon as the module's summary is written, before the engine goes on (15 December)
+    assert names == ["status", "status", "tests", "tests", "step", "module_done", "run_done", "job_done"]
+    assert [e["status"] for e in events(tmp_path, job_id) if e["event"] == "tests"] == ["running", "done"]
     assert [e["id"] for e in events(tmp_path, job_id)] == list(range(1, len(names) + 1))   # the service's numbers
-    step = events(tmp_path, job_id)[3]
+    step = next(e for e in events(tmp_path, job_id) if e["event"] == "step")
     assert step["approach"] == "iterative" and step["step"] == "refactor" and step["attempt"] == 1
 
 

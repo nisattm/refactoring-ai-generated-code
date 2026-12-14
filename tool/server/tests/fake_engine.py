@@ -34,6 +34,7 @@ if args.tests is None:
         (out / "tests" / m / "summary.json").write_text(json.dumps({
             "plan": "pynguin+claude", "pynguin": {"tests_kept": 24}, "claude": {"tests_kept": 9, "tests_dropped": ["a", "b"]},
             "line_coverage": 91.0, "total_seconds": 98}))
+    time.sleep(0.2)  # like the engine: the tests are ready before the stopper, so the runner reports them first
 status = {"done": "done", "limit": "waiting_quota", "failed": "failed", "wait": "cancelled"}[mode]
 for m in modules:
     emit("step", approach=args.approach, module=m, step="refactor", attempt=1)
