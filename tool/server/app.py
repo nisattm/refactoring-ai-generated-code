@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from tool.analyzer import run as analyzer
 from tool.server import engine_runner, intake
 
 SCHEMA_VERSION = 1
@@ -33,6 +34,8 @@ PROMPT_VERSION = "0"  # the engine's prompt version; part of the cache key
 if ENGINE == "real":
     ENGINE_VERSION, PROMPT_VERSION = (engine_runner.versions()[k] for k in ("engine_version", "prompt_version"))
 APPROACHES = ("single", "iterative", "multiagent")
+# the evaluation (tool/analyzer/run.py): "auto" (default), "docker", "local" or "none"
+ANALYZER = os.environ.get("TOOL_ANALYZER", "auto")
 QUOTA_RETRY_S = 15 * 60  # a job stopped by a usage limit without resets_at tries again after this
 QUOTA_MARGIN_S = 60  # and with resets_at, this long after it
 
@@ -196,7 +199,12 @@ def save_file(code: str, filename: str, source: str, problems: list[dict] | None
     folder.mkdir(parents=True, exist_ok=True)
     # bytes as they came: write_text would turn every "\n" into "\r\n" on Windows, and "\r\n" into "\r\r\n"
     (folder / filename).write_bytes(code.encode("utf-8"))
-    return store(submission)
+    return store(evaluated(submission, folder / filename))
+
+
+def evaluated(submission: dict, code: Path) -> dict:
+    """The analyzer's fields: metrics, smells, problem scores, hotspots, suggested modules (docs/tool-api.md, 3.1)."""
+    return analyzer.merge(submission, code, ANALYZER, intake.SELECTED_MAX_LINES)
 
 
 def save_project(data: bytes, filename: str) -> dict:
@@ -208,7 +216,7 @@ def save_project(data: bytes, filename: str) -> dict:
     if problems:
         return store(submission | {"code_hash": None, "lines": 0, "supported": False, "problems": problems,
                                    "modules": [], "suggested_modules": []})
-    return store(submission | {"code_hash": intake.project_hash(code)} | intake.describe_project(code))
+    return store(evaluated(submission | {"code_hash": intake.project_hash(code)} | intake.describe_project(code), code))
 
 
 @app.get("/api/submissions/{submission_id}")
