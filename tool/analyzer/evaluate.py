@@ -263,12 +263,17 @@ def _round(metrics: dict) -> dict:
     return {k: (round(v, 4) if isinstance(v, float) else v) for k, v in metrics.items()}
 
 
-def evaluate(source: Path, keep_package_name: bool = False, max_lines: int = SELECTED_MAX_LINES) -> dict:
-    """Metrics, smells, problem scores, hotspots and suggested modules of the code in ``source``."""
+def evaluate(source: Path, keep_package_name: bool = False, max_lines: int = SELECTED_MAX_LINES,
+             all_functions: bool = False) -> dict:
+    """Metrics, smells, problem scores, hotspots and suggested modules of the code in ``source``. With
+    ``all_functions`` also ``functions``: every function as in ``hotspots`` (the engine's measurement,
+    tool/refactor/engine.py ``DockerToolkit.measure``; the service does not send it)."""
     clock = time.perf_counter()
     ws = make_workspace(source, keep_package_name)
     try:
         result = _evaluate(ws, max_lines)
+        if not all_functions:
+            result.pop("functions", None)
     finally:
         ws.close()
     result["evaluation_s"] = round(time.perf_counter() - clock, 2)
@@ -382,6 +387,7 @@ def _evaluate(ws: Workspace, max_lines: int) -> dict:
         "metrics": _round(metrics),
         "smell_counts": {s: sum(1 for x in counted if x["s_id"] == s) for s in names.TOOL_SMELL_IDS} if complete else None,
         "hotspots": hotspots,
+        "functions": functions,
         "suggested_modules": suggested,
         "problem_score_version": score.VERSION,
         "files_excluded": ws.excluded,
@@ -398,13 +404,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, help="write the JSON here (default: standard output)")
     parser.add_argument("--keep-package-name", action="store_true",
                         help="a folder that is a package keeps its name in paths and module names (lms/core/db.py)")
+    parser.add_argument("--functions", action="store_true",
+                        help="also list every function (functions), not only the 5 hotspots")
     parser.add_argument("--max-lines", type=int, default=SELECTED_MAX_LINES,
                         help="the suggested modules together stay within this many lines")
     args = parser.parse_args(argv)
     if not args.code.exists():
         print(f"not found: {args.code}", file=sys.stderr)
         return 2
-    result = evaluate(args.code.resolve(), args.keep_package_name, args.max_lines)
+    result = evaluate(args.code.resolve(), args.keep_package_name, args.max_lines, args.functions)
     text = json.dumps(result, indent=2, ensure_ascii=False)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

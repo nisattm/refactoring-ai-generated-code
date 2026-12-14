@@ -661,20 +661,26 @@ def test_single_ignores_the_findings_and_stays_as_it_was(tmp_path):
     assert "multiagent" not in result_of(tmp_path)["modules"][0]
 
 
-def write_csv(path: Path, header: str, rows: list[str]) -> None:
-    path.write_text("\n".join([header, *rows]) + "\n", encoding="utf-8")
-
-
 def test_the_measurement_lists_smells_and_complex_functions(tmp_path):
-    a = tmp_path / "analysis"
-    a.mkdir()
-    write_csv(a / "functions.csv", "path,qualname,lineno,end_lineno,cc,cognitive",
-              ["shop/prices.py,total,4,40,12,9", "shop/prices.py,cheapest,42,60,4,22", "shop/prices.py,small,62,64,2,1",
-               "shop/report.py,describe,1,9,30,30"])
-    write_csv(a / "smells.csv", "s_id,rule,path,unit,line,counted",
-              ["S01,function over 45 lines,shop/prices.py,total,4,1", "S11,PLR2004,shop/prices.py,total,9,1",
-               "S11,PLR2004,shop/prices.py,total,12,0", "S22,import outside the list,shop/prices.py,<module>,1,1",
-               "S03,PLR0913,shop/report.py,describe,1,1"])
+    # the evaluation.json of tool/analyzer/evaluate.py --functions (the engine's measurement since 15 December)
+    def function(path, unit, line, end, cc, cognitive, smells=()):
+        return {"path": path, "unit": unit, "line": line, "end_line": end, "cc": cc, "cognitive": cognitive,
+                "smells": list(smells)}
+
+    a = tmp_path / "evaluation.json"
+    a.write_text(json.dumps({
+        "modules": [{"name": "shop.prices", "path": "shop/prices.py", "smells": [
+                        {"id": "S11", "rule": "PLR2004", "path": "shop/prices.py", "unit": "total", "line": 9},
+                        {"id": "S01", "rule": "function over 45 lines", "path": "shop/prices.py", "unit": "total",
+                         "line": 4},
+                        {"id": "S22", "rule": "import outside the list", "path": "shop/prices.py", "unit": "<module>",
+                         "line": 1}]},
+                    {"name": "shop.report", "path": "shop/report.py", "smells": [
+                        {"id": "S03", "rule": "PLR0913", "path": "shop/report.py", "unit": "describe", "line": 1}]}],
+        "functions": [function("shop/prices.py", "total", 4, 40, 12, 9, ["S01", "S11"]),
+                      function("shop/prices.py", "cheapest", 42, 60, 4, 22),
+                      function("shop/prices.py", "small", 62, 64, 2, 1),
+                      function("shop/report.py", "describe", 1, 9, 30, 30, ["S03"])]}), encoding="utf-8")
     found = findings.from_measurement(a, {"primary": {"mean_cc": 6.0, "smell_count": 2}},
                                       {"name": "shop.prices", "path": "shop/prices.py"})
     assert [h["unit"] for h in found["hotspots"]] == ["total", "cheapest"]       # cc over 10 or cognitive over 15
@@ -684,7 +690,7 @@ def test_the_measurement_lists_smells_and_complex_functions(tmp_path):
     assert "most complex first" in text and "- total (lines 4-40): cyclomatic complexity 12" in text
     assert "- S01 Long Method: total, line 4 (function over 45 lines)" in text
     assert "Metrics" not in text and "6.0" not in text and "2 code smells" not in text
-    empty = findings.render(findings.from_measurement(tmp_path / "none", None, {"name": "x", "path": "x.py"}))
+    empty = findings.render(findings.from_measurement(tmp_path / "none.json", None, {"name": "x", "path": "x.py"}))
     assert empty.endswith("No specific places were found.\n")
 
 

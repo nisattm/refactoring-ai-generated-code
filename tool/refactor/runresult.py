@@ -134,7 +134,7 @@ def worse_metrics(before: dict | None, after: dict | None) -> list[str]:
 # light mode: experiments/run_multiagent.py), the analyzer that measures, the test generation. Paths from the
 # repository root; a pattern may match more than is used, which only marks results outdated more often.
 ENGINE_SOURCES = ("tool/refactor/*.py", "experiments/*.py", "scripts/*.py", "scripts/analyzer/*",
-                  "tool/testgen/*.py", "tool/testgen/*.sh", "tool/testgen/Dockerfile")
+                  "tool/analyzer/*.py", "tool/testgen/*.py", "tool/testgen/*.sh", "tool/testgen/Dockerfile")
 PROMPT_SOURCES = ("tool/refactor/prompts/*.md", "experiments/prompts/*.md", "experiments/prompts/**/*.md")
 
 

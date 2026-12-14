@@ -28,8 +28,8 @@ A local web application with Docker, not opened to a server, separate from the e
 | Mode | What runs | Plan's target (500 lines) | Measured |
 |---|---|---|---|
 | Evaluation | the analyzer, no Claude | seconds | about 3 s for one trial file and for the 4-module trial project, start of the container included (İlay, 13 December, T3) |
-| Quick refactoring (default) | one approach, default Single; tests generated at the same time | 2–3 min | Single through the service: `order_pricing.py` (306 lines) 2 min 55 s, `gradebook.py` (502 lines) 3 min 10 s, both accepted with all generated tests passing; more than half of it is the test generation; one run each (Nisa, 14 December, `docs/tool-demo.md` section 3, #264). Iterative and Multi-Agent through the service: not measured yet |
-| Comparison (on request) | the three approaches in parallel, in the background, the same tests | about 10 min | not measured |
+| Quick refactoring (default) | one approach, default Single; tests generated at the same time | 2–3 min | Single through the service: `order_pricing.py` (306 lines) 2 min 55 s, `gradebook.py` (502 lines) 3 min 10 s, both accepted with all generated tests passing; more than half of it is the test generation; one run each (Nisa, 14 December, `docs/tool-demo.md` section 3, #264). On 15 December (Nisa, real engine through the service, one run each): the 4-module trial zip, Single on the 3 suggested modules, 3 min 6 s, all accepted |
+| Comparison (on request) | the three approaches in parallel, in the background, the same tests | about 10 min | `order_pricing.py`, 15 December (Nisa, one run): 5 min 1 s in all, the tests generated once (59 kept, coverage 99.6 %); refactoring time without the wait for the tests: Single 47.5 s, Iterative 71 s, Multi-Agent 73 s (Reviewer approved); all three accepted |
 | From the cache | a result run before | at once | – |
 
 A zip is not refactored as a whole by default: the evaluation suggests the 3 modules with the highest problem score (T4) and the user may change the choice.
@@ -78,7 +78,7 @@ Tried on the trial code (13 December): the clinic modules come out as scheduling
 
 ### T7 – Light measurement instead of `compare.py` (plan; Fatima; `compare.py`: İlay's proposal, accepted by Nisa on 14 December)
 
-Per module, before and after: the five primary metrics and the smell counts, from one measurement of the code; no LMS tests, no D18 repetitions. The plan had `scripts/compare.py` "working with the generated test set". It is not written for the tool: of what `compare.py` does, the metric part (better, same or worse past the D20 thresholds) is already in the engine (`tool/refactor/runresult.py`, `worse_metrics`), and the test part is the stopper's run of the generated tests; its other parts (the LMS test sets, the D18 repetitions, the OpenAPI hash, `run_successful`) belong to the experiments. The per-module duplication is the per-file definition of ADR 003, addendum 1, not the project's `duplication_pct`. Until the engine uses T3, it measures by copying the code into an `lms/` package and running `scripts/analyze.py` (`tool/refactor/README.md`, "Measurement"); in that way S22 and Pylint's S10 are still counted, so its smell counts can differ from the evaluation's. Moving the engine to `tool/analyzer` is open (point 1 below).
+Per module, before and after: the five primary metrics and the smell counts, from one measurement of the code; no LMS tests, no D18 repetitions. The plan had `scripts/compare.py` "working with the generated test set". It is not written for the tool: of what `compare.py` does, the metric part (better, same or worse past the D20 thresholds) is already in the engine (`tool/refactor/runresult.py`, `worse_metrics`), and the test part is the stopper's run of the generated tests; its other parts (the LMS test sets, the D18 repetitions, the OpenAPI hash, `run_successful`) belong to the experiments. The per-module duplication is the per-file definition of ADR 003, addendum 1, not the project's `duplication_pct`. Since 15 December the engine measures with the evaluation's analyzer (T3, `tool/analyzer/evaluate.py --functions`; Nisa, after İlay's question to Fatima): a module's "before" is the same as on the evaluation screen (checked on the trial project: the same five metrics and smell counts for all four modules). Before, it copied the code into an `lms/` package and ran `scripts/analyze.py`, which still counted S22 and Pylint's S10.
 
 ### T8 – Multi-Agent's light mode (plan; Nisa, 13 December)
 
@@ -103,8 +103,8 @@ One file at most 1,000 lines (checked by the service), a zip at most 10,000 line
 - The evaluation reuses the analyzer's code, so a change of the analyzer changes the tool (the engine's `engine_version` covers `scripts/analyzer`).
 - The problem score is checked only on the trial code; a code base with duplication would test its duplication weight.
 - **Open points:**
-  1. The engine measures with `scripts/analyze.py` and an `lms/` copy (T7); with `tool/analyzer` its smell counts would match the evaluation's and the measurement would be faster (Fatima, İlay).
+  1. ~~The engine measures with `scripts/analyze.py` and an `lms/` copy (T7).~~ Closed on 15 December: the engine measures with `tool/analyzer` (T7).
   2. The service runs the evaluation by default (`TOOL_ANALYZER=auto`: in Docker on the computer); its own tests switch it off (`tool/server/tests/conftest.py`). Işıl was told on 14 December (Nisa); her review of the PR confirms it.
   3. A zip whose files sit directly in a package folder at the zip's top (`__init__.py` at the root): module names start below it, as in the engine (`codemap`), so the project's own absolute imports with the package name are not found in the import graph (S18 and `imports` can miss edges).
-  4. `coverage_warning` threshold (Şevval); times of Iterative, Multi-Agent and the comparison through the service.
+  4. `coverage_warning` threshold (Şevval). The times of Iterative, Multi-Agent and the comparison through the service were measured on 15 December (table in T1).
   5. After the demo: duplicated line ranges as findings for Multi-Agent (T8).

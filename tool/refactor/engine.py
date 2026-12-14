@@ -80,6 +80,7 @@ STOP_WAIT_S = 30                        # Multi-Agent: a call still running this
 TESTS_TIMEOUT_S = 300
 MAX_LINES = 1000                        # one file (plan, open question: proposal 1,000 lines)
 PRIMARY = common.PRIMARY
+EVALUATION = "evaluation.json"   # the measurement's file (tool/analyzer/evaluate.py), in measure-before/ and measure-after/
 REVERTED, ACCEPTED = common.REVERTED_TEXT, common.ACCEPTED_TEXT
 
 # Multi-Agent light mode (ADR 005 M1-M2 with the changes of the Week 8 plan): one session per attempt whose main
@@ -244,18 +245,15 @@ class DockerToolkit(Toolkit):
         return read_junit(folder / "junit.xml", proc.stdout + proc.stderr)
 
     def measure(self, job, code, folder):
-        pkg = folder / "pkg"                    # the analyzer measures a package lms/ (until İlay's general analyzer)
-        shutil.rmtree(pkg, ignore_errors=True)
-        shutil.copytree(code, pkg / "lms", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        (pkg / "lms" / "__init__.py").touch()
+        # İlay's tool/analyzer, the measurement of the evaluation screen (15 December): before it was the study's
+        # scripts/analyze.py, and the "before" of a module could differ from what the evaluation had shown
+        folder.mkdir(parents=True, exist_ok=True)
         cmd = ["docker", "run", "--rm", "--label", f"{LABEL}={job.job_id}", "--network", "none",
-               "-v", f"{REPO}:/repo:ro", "-v", f"{pkg}:/m:ro",
-               "-v", f"{folder}:/out", "-w", "/tmp", self.image, "python", "/repo/scripts/analyze.py",
-               "--code", "/m", "--out", "/out/analysis", "--label", folder.name, "--code-sha", "tool"]
+               "-v", f"{REPO}:/repo:ro", "-v", f"{code}:/code:ro", "-v", f"{folder}:/out", "-w", "/tmp", self.image,
+               "python", "/repo/tool/analyzer/evaluate.py", "/code", "--functions", "--out", f"/out/{EVALUATION}"]
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         (folder / "analyze.out").write_text(proc.stdout + proc.stderr, encoding="utf-8")
-        return {**read_analysis(folder / "analysis" / "summary.json"),
-                "files": runresult.file_metrics(folder / "analysis")}
+        return read_evaluation(folder / EVALUATION)
 
     def generate_tests(self, job, code, names, out):
         out.mkdir(parents=True, exist_ok=True)
@@ -294,13 +292,23 @@ def read_junit(path: Path, output: str = "") -> dict:
     return {"ran": ran, "failures": failures, "error": None}
 
 
-def read_analysis(path: Path) -> dict:
-    if not path.is_file() or not path.stat().st_size:
-        return {"primary": dict.fromkeys(PRIMARY), "smell_counts": {}, "failures": ["the analyzer wrote no summary"]}
-    summary = json.loads(path.read_text(encoding="utf-8"))
-    return {"primary": {k: summary["primary"].get(k) for k in PRIMARY}, "smell_counts": summary.get("smell_counts") or {},
-            "failures": [f"{f['tool']}: {f['reason']}" for f in summary.get("failures") or []],
-            "seconds": summary.get("duration_s")}
+def read_evaluation(path: Path) -> dict:
+    """The measurement (``{"primary", "smell_counts", "failures", "seconds", "files": {path: {"primary",
+    "smell_counts"}}}``) from the ``evaluation.json`` of tool/analyzer/evaluate.py."""
+    try:
+        evaluation = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        evaluation = None
+    if not isinstance(evaluation, dict):
+        return {"primary": dict.fromkeys(PRIMARY), "smell_counts": {}, "failures": ["the analyzer wrote no evaluation"],
+                "files": {}}
+    metrics = evaluation.get("metrics") or {}
+    return {"primary": {k: metrics.get(k) for k in PRIMARY}, "smell_counts": evaluation.get("smell_counts") or {},
+            "failures": [f"{f.get('tool')}: {f.get('reason')}" for f in evaluation.get("failures") or []],
+            "seconds": evaluation.get("evaluation_s"),
+            "files": {m["path"]: {"primary": {k: (m.get("metrics") or {}).get(k) for k in PRIMARY},
+                                  "smell_counts": m.get("smell_counts") or {}}
+                      for m in evaluation.get("modules") or [] if m.get("path")}}
 
 
 # --- small helpers ---------------------------------------------------------------------------------------------------
@@ -1072,7 +1080,7 @@ class Job:
         found = findings.from_submission(self.submission, info) if self.submission else None
         if found is None:
             before = self.record["metrics"].get("before") or {}
-            found = findings.from_measurement(self.out / "measure-before" / "analysis",
+            found = findings.from_measurement(self.out / "measure-before" / EVALUATION,
                                               (before.get("files") or {}).get(info["path"]), info)
         self.record["modules"][name]["findings"] = findings.summary(found)
         return findings.render(found)
