@@ -128,6 +128,7 @@ def test_quick_job_with_an_approach_the_engine_cannot_run(client, monkeypatch):
     from tool.server import app as service
 
     monkeypatch.setattr(service, "ENGINE", "real")
+    monkeypatch.setattr(service.engine_runner, "AVAILABLE", ("single", "iterative"))
     submission = submit(client)
     response = client.post("/api/jobs", json={"submission_id": submission["submission_id"], "approach": "multiagent"})
     assert response.status_code == 400

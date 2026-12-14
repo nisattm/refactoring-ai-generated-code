@@ -67,6 +67,7 @@ function renderLanes(finished) {
   const approaches = [...new Set([...approachesOf(state.job), ...Object.keys(state.progress.lanes)])];
   $("lanes").replaceChildren(...approaches.map((approach) => {
     const lane = laneOf(approach);
+    if (isProjectJob(state.job)) return projectLane(approach, lane, finished); // project.js: a row per module
     const ended = lane.finished || finished;
     const steps = approachSteps(lane, ended, approach);
     steps.push({label: "Bitti", state: lane.finished === "done" ? "done" : lane.finished ? "error" : finished ? "error" : "pending",
@@ -102,14 +103,23 @@ const CARD_VALUES = [
   {key: "usd", metric: {higherIsBetter: false, threshold: 0}, get: (entry) => costOf(entry).usd},
 ];
 
+// One module of a zip (entry.project): its own time and cost only; the run's are those of all its modules.
+// The time is compared without the wait for the generated tests: a compare job makes the tests once, in its first
+// approach, so only that one waits (first real compare, 15 Dec: Single 2:08 of which 1:20 was the wait, and the
+// faster Iterative got "en iyi"). The wait is shown on the card on its own (testWaitOf).
 function secondsOf(entry) {
   const own = entry.module && entry.module.seconds;
-  if (own && isNumber(own.total)) return own.total;
-  return entry.run && isNumber(entry.run.seconds) ? entry.run.seconds : null;
+  if (own && isNumber(own.total)) return Math.max(0, own.total - testWaitOf(entry));
+  return !entry.project && entry.run && isNumber(entry.run.seconds) ? entry.run.seconds : null;
+}
+
+function testWaitOf(entry) {
+  const own = entry.module && entry.module.seconds;
+  return own && isNumber(own.waiting_tests) && own.waiting_tests > 0 ? own.waiting_tests : 0;
 }
 
 function costOf(entry) {
-  const cost = (entry.run && entry.run.cost) || (entry.module && entry.module.cost);
+  const cost = entry.project ? entry.module && entry.module.cost : (entry.run && entry.run.cost) || (entry.module && entry.module.cost);
   return cost && typeof cost === "object" ? cost : {};
 }
 
@@ -130,13 +140,16 @@ function bestValues(entries) {
   return best;
 }
 
-function renderCompare(job, container, original) {
+/** The three cards; `only` ({module, path}, project.js): the cards of one module of a zip. Returns a function that
+    opens the card of an approach. */
+function renderCompare(job, container, original, only = null) {
   const runs = Array.isArray(job.runs) ? job.runs : [];
   const approaches = [...new Set([...approachesOf(job), ...runs.map((run) => run.approach).filter(Boolean)])];
   const entries = approaches.map((approach) => {
     const run = runs.find((r) => r.approach === approach) || null;
-    const modules = run && Array.isArray(run.modules) ? run.modules : [];
-    return {approach, run, modules, module: modules.length === 1 ? modules[0] : null};
+    let modules = run && Array.isArray(run.modules) ? run.modules : [];
+    if (only) modules = modules.filter((m) => m.module === only.module).map((m) => (only.path ? {...m, path: only.path} : m));
+    return {approach, run, modules, module: modules.length === 1 ? modules[0] : null, project: Boolean(only)};
   });
   const best = bestValues(entries);
   const detail = el("div", {class: "compare-detail", "aria-live": "polite"},
@@ -161,10 +174,14 @@ function renderCompare(job, container, original) {
   };
   for (const entry of entries) cards.append(compareCard(job, entry, best, () => open(entry)));
   container.append(
-    el("p", {class: "muted", text: "Aynı kod, aynı model, aynı testler. Her satırın en iyi değeri işaretli" +
+    el("p", {class: "muted", text: (only ? "" : "Aynı kod, aynı model, aynı testler; testler bir kez üretilir, süreler bu bekleme olmadan karşılaştırılır. ") + "Her satırın en iyi değeri işaretli" +
       (entries.some((e) => e.module && e.module.outcome === "accepted" && !testsRan(e.module))
         ? "; testi koşulmayan sonuç sayılmaz." : ".")}),
     cards, detail);
+  return (approach) => {
+    const entry = entries.find((e) => e.approach === approach);
+    if (entry && entry.modules.length) open(entry);
+  };
 }
 
 function compareCard(job, entry, best, open) {
@@ -179,6 +196,8 @@ function compareCard(job, entry, best, open) {
 
   if (!run) {
     card.append(el("p", {class: "empty", text: job.status === "done" ? "Sonuç gelmedi." : "İş bu yöntem bitmeden durdu."}));
+  } else if (!module && entry.project) {
+    card.append(el("p", {class: "empty", text: "Bu modülün sonucu yok."}));
   } else if (!module) {
     // several modules (a project): their outcomes; the values are compared per file, not here
     card.append(el("ul", {class: "plain"}, entry.modules.map((m) =>
@@ -251,8 +270,9 @@ function cardFacts(entry, best) {
       : check.ok && !changed.length ? el("span", {class: last ? null : "good-text", text: "korundu"})
       : el("span", {class: "bad-text", text: `değişti (${changed.length})`})]);
   }
-  const seconds = secondsOf(entry), cost = costOf(entry);
-  items.push(["Süre", el("span", null, duration(seconds), bestMark(best, "seconds", approach))]);
+  const seconds = secondsOf(entry), cost = costOf(entry), waited = testWaitOf(entry);
+  items.push(["Süre", el("span", null, duration(seconds), bestMark(best, "seconds", approach),
+    waited ? el("span", {class: "muted", text: ` · ayrıca ${duration(waited)} test üretimi bekledi`}) : null)]);
   items.push(["Maliyet (tahmini)", el("span", null, isNumber(cost.usd) ? USD.format(cost.usd) : "—", bestMark(best, "usd", approach))]);
   return el("dl", {class: "card-facts"}, items.flatMap(([term, value]) => [el("dt", {text: term}), el("dd", null, value)]));
 }

@@ -35,7 +35,7 @@ ENGINE = REPO / "tool" / "refactor" / "refactor.py"
 ENV_FILE = os.environ.get("TOOL_ENV_FILE", ".env")
 POLL_S = 0.5
 COVERAGE_WARNING_BELOW = 60.0         # docs/tool-api.md, 3.3: proposal 60 %, open point of Şevval
-AVAILABLE = ("single", "iterative")    # Multi-Agent's light mode (Nisa) is not in the engine yet
+AVAILABLE = ("single", "iterative", "multiagent")    # Multi-Agent: light mode (#256)
 GIT_SH = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "usr" / "bin"
 
 sys.path.insert(0, str(ENGINE.parent))
@@ -57,13 +57,15 @@ def environment() -> dict:
 
 
 def command(source: Path, approach: str, model: str, modules: list[str], out: Path, tests: Path | None,
-            job_id: str) -> list[str]:
+            job_id: str, findings: Path | None = None) -> list[str]:
     cmd = [sys.executable, str(ENGINE), str(source), "--approach", approach, "--model", model, "--out", str(out),
            "--env-file", ENV_FILE, "--job-id", f"{job_id}-{approach}"]
     if modules:
         cmd += ["--modules", ",".join(modules)]
     if tests is not None:
         cmd += ["--tests", str(tests)]
+    if approach == "multiagent" and findings is not None and findings.is_file():
+        cmd += ["--findings", str(findings)]
     return cmd
 
 
@@ -103,7 +105,9 @@ def run(job_id: str) -> None:
 
     job = svc.load_job(job_id)
     submission = svc.load_submission(job["submission_id"])
-    source = svc.DATA / "submissions" / job["submission_id"] / submission["filename"]
+    submitted = svc.DATA / "submissions" / job["submission_id"]
+    source = submitted / "code" if submission.get("kind") == "project" else submitted / submission["filename"]
+    findings = submitted / "submission.json"   # Multi-Agent's places: the evaluation (tool/refactor/README.md)
     folder = svc.job_folder(job_id)
     # A job that runs again (after a shutdown or a usage limit) starts clean: an old cancel file would stop the
     # engine at once, and old events.jsonl, run_result.json and tests would be read again (Nisa, review of #258).
@@ -121,7 +125,7 @@ def run(job_id: str) -> None:
             for module in job["modules"]:
                 svc.emit(job_id, "tests", module=module, status="running")
         result, code = run_engine(svc, job_id, command(source, approach, job["model"], job["modules"], out,
-                                                       tests_folder, job_id), out)
+                                                       tests_folder, job_id, findings), out)
         if tests_folder is None:
             tests_folder = out / "tests"
             tests = tests_of(tests_folder, job["modules"])

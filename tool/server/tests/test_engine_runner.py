@@ -70,9 +70,20 @@ def test_a_quick_job_runs_the_engine(client, tmp_path):
 def test_compare_generates_the_tests_once(client, tmp_path):
     job = wait(client, start(client, mode="compare"))
     assert job["status"] == "done" and [r["approach"] for r in job["runs"]] == ["single", "iterative", "multiagent"]
-    assert job["runs"][2]["status"] == "failed" and job["runs"][2]["errors"][0]["code"] == "not_available"
+    assert [r["status"] for r in job["runs"]] == ["done", "done", "done"]
     second = json.loads((tmp_path / "jobs" / job["job_id"] / "runs" / "iterative" / "args.json").read_text())
     assert second[second.index("--tests") + 1].endswith(str(Path("runs") / "single" / "tests"))
+    assert "--findings" not in second
+    third = json.loads((tmp_path / "jobs" / job["job_id"] / "runs" / "multiagent" / "args.json").read_text())
+    assert third[third.index("--findings") + 1].endswith("submission.json")  # the evaluation's places
+
+
+def test_compare_without_multiagent_in_the_engine(client, monkeypatch):
+    from tool.server import engine_runner
+
+    monkeypatch.setattr(engine_runner, "AVAILABLE", ("single", "iterative"))
+    job = wait(client, start(client, mode="compare"))
+    assert job["runs"][2]["status"] == "failed" and job["runs"][2]["errors"][0]["code"] == "not_available"
 
 
 def test_a_usage_limit_waits_for_the_quota(client, tmp_path, monkeypatch):

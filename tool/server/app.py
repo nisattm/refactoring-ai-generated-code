@@ -1,8 +1,8 @@
 """Local web service of the refactoring tool (Week 8). Contract: docs/tool-api.md."""
-import ast
 import asyncio
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import os
 import queue
@@ -20,11 +20,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from tool.server import engine_runner
+from tool.server import engine_runner, intake
 
 SCHEMA_VERSION = 1
-MAX_LINES = 1000  # one file (docs/tool-api.md, section 8)
 DATA = Path(os.environ.get("TOOL_DATA", ".work/tool"))  # jobs, submissions and the cache; not committed
 MAX_CONTAINERS = int(os.environ.get("TOOL_MAX_CONTAINERS", "3"))  # jobs running at once (section 8)
 ENGINE = os.environ.get("TOOL_ENGINE", "fake")  # "real": the refactoring engine (tool/refactor); "fake": made-up results
@@ -70,6 +70,15 @@ def api_error(_: Request, error: ApiError) -> JSONResponse:
     return JSONResponse(status_code=error.http_status, content=body)
 
 
+@app.exception_handler(StarletteHTTPException)
+def http_error(_: Request, error: StarletteHTTPException) -> JSONResponse:
+    """FastAPI's own errors (unknown address, too many form fields or files) in the format of section 5."""
+    code = {400: "invalid_request", 404: "not_found", 405: "method_not_allowed", 413: "too_large"}.get(
+        error.status_code, "http_error")
+    body = {"error": {"code": code, "message": str(error.detail), "details": {}}}
+    return JSONResponse(status_code=error.status_code, content=body, headers=getattr(error, "headers", None))
+
+
 @app.exception_handler(RequestValidationError)
 def invalid_request(_: Request, error: RequestValidationError) -> JSONResponse:
     problems = [{"field": ".".join(str(part) for part in e["loc"][1:]), "message": e["msg"]} for e in error.errors()]
@@ -94,36 +103,6 @@ def now() -> str:
     return dt.datetime.now().astimezone().isoformat(timespec="seconds")
 
 
-def problems_of(code: str, filename: str) -> list[dict]:
-    """The reasons the code cannot be refactored (docs/tool-api.md, 3.1 `problems`)."""
-    if not filename.endswith(".py"):
-        return [{"code": "not_python", "message": "Only Python files are supported", "path": filename}]
-    if not code.strip():
-        return [{"code": "empty", "message": "The file is empty", "path": filename}]
-    lines = len(code.splitlines())
-    if lines > MAX_LINES:
-        return [{"code": "too_many_lines", "message": f"{lines} lines; the limit is {MAX_LINES}", "path": filename}]
-    try:
-        tree = ast.parse(code, filename=filename)
-    except SyntaxError as error:
-        return [{"code": "syntax_error", "message": f"line {error.lineno}: {error.msg}", "path": filename}]
-    found = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            names = [node.module]
-        else:
-            continue
-        for name in names:
-            top = name.split(".")[0]
-            if top not in sys.stdlib_module_names:
-                found.append({"code": "unsupported_import",
-                              "message": f"'{top}' is not in the standard library", "path": filename,
-                              "line": node.lineno})
-    return found
-
-
 @app.get("/api/health")
 def health() -> dict:
     return {
@@ -133,31 +112,103 @@ def health() -> dict:
     }
 
 
-@app.post("/api/submissions", status_code=201)
-def create_submission(body: PasteIn) -> dict:
-    filename = Path(body.filename).name or "main.py"  # a name only, never a path
-    problems = problems_of(body.code, filename)
-    submission = {
+UPLOAD_BODY = {
+    "required": True,
+    "content": {
+        "application/json": {"schema": {"type": "object", "required": ["code"], "properties": {
+            "code": {"type": "string"}, "filename": {"type": "string", "default": "main.py"}}}},
+        "multipart/form-data": {"schema": {"type": "object", "required": ["file"], "properties": {
+            "file": {"type": "string", "format": "binary", "description": "a .py file or a .zip of a project"}}}},
+    },
+}
+
+
+@app.post("/api/submissions", status_code=201, openapi_extra={"requestBody": UPLOAD_BODY})
+async def create_submission(request: Request) -> dict:
+    """Pasted code (JSON) or an uploaded .py or .zip (multipart, field ``file``); docs/tool-api.md, 2.1."""
+    if request.headers.get("content-type", "").startswith("multipart/form-data"):
+        if importlib.util.find_spec("python_multipart") is None and importlib.util.find_spec("multipart") is None:
+            raise ApiError(503, "multipart_unavailable", "Install python-multipart to upload files",
+                           hint="python -m pip install python-multipart")
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > intake.MAX_UPLOAD_BYTES + 64 * 1024:  # the form adds a little
+            raise ApiError(413, "too_large", f"At most {intake.MAX_UPLOAD_BYTES // 2**20} MB")
+        form = await request.form(max_files=1, max_fields=5)
+        upload = form.get("file")
+        if upload is None or isinstance(upload, str):
+            raise ApiError(400, "invalid_request", "The form needs a file in the field 'file'")
+        data = await upload.read(intake.MAX_UPLOAD_BYTES + 1)
+        if len(data) > intake.MAX_UPLOAD_BYTES:
+            raise ApiError(413, "too_large", f"At most {intake.MAX_UPLOAD_BYTES // 2**20} MB")
+        filename = safe_filename(upload.filename)
+        if filename.lower().endswith(".zip"):
+            return save_project(data, filename)
+        try:
+            code = data.decode("utf-8-sig")
+        except UnicodeDecodeError:  # as in a zip: kept, but not supported
+            return save_file(data.decode("utf-8", errors="replace"), filename, source="file",
+                             problems=[intake.problem("not_text", "The file is not UTF-8 text", filename)])
+        return save_file(code, filename, source="file")
+    try:
+        body = PasteIn.model_validate(await request.json())
+    except ValueError as error:  # bad JSON or a missing field
+        raise ApiError(400, "invalid_request", "The request body is not valid", error=str(error)[:500]) from None
+    return save_file(body.code, safe_filename(body.filename), source="paste")
+
+
+def safe_filename(name: str | None) -> str:
+    """A file name only, never a path: ``../../x.py`` is ``x.py``; an empty name, ``.`` or ``..`` is ``main.py``."""
+    name = Path((name or "").replace("\\", "/")).name
+    return name if name not in ("", ".", "..") and intake.safe_part(name) else "main.py"
+
+
+def new_submission(source: str, filename: str, kind: str) -> dict:
+    return {
         "schema_version": SCHEMA_VERSION,
         "submission_id": "sub_" + uuid.uuid4().hex[:12],
         "created_at": now(),
-        "source": "paste",
+        "source": source,
+        "kind": kind,
         "filename": filename,
-        "code_hash": "sha256:" + hashlib.sha256(body.code.encode("utf-8")).hexdigest(),
-        "lines": len(body.code.splitlines()),
-        "supported": not problems,
-        "problems": problems,
-        # filled by the analyzer (İlay) once it runs on any code: modules, metrics, hotspots, suggested_modules
-        "modules": [],
+        # filled by the analyzer (İlay) once it runs on any code: metrics, hotspots, problem scores
         "metrics": None,
         "hotspots": [],
+    }
+
+
+def store(submission: dict) -> dict:
+    write_json(DATA / "submissions" / submission["submission_id"] / "submission.json", submission)
+    return submission
+
+
+def save_file(code: str, filename: str, source: str, problems: list[dict] | None = None) -> dict:
+    """One file: one module, named after the file (filename is a name only, never a path)."""
+    problems = problems if problems is not None else intake.problems_of(code, filename)
+    submission = new_submission(source, filename, "file") | {
+        "code_hash": "sha256:" + hashlib.sha256(code.encode("utf-8")).hexdigest(),
+        "lines": len(code.splitlines()),
+        "supported": not problems,
+        "problems": problems,
+        "modules": [],
         "suggested_modules": [Path(filename).stem] if not problems else [],
     }
     folder = DATA / "submissions" / submission["submission_id"]
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / filename).write_text(body.code, encoding="utf-8")
-    (folder / "submission.json").write_text(json.dumps(submission, indent=2), encoding="utf-8")
-    return submission
+    # bytes as they came: write_text would turn every "\n" into "\r\n" on Windows, and "\r\n" into "\r\r\n"
+    (folder / filename).write_bytes(code.encode("utf-8"))
+    return store(submission)
+
+
+def save_project(data: bytes, filename: str) -> dict:
+    """A zip: its .py files under ``code/``, one module per file (tool/refactor/codemap.py)."""
+    submission = new_submission("file", filename, "project")
+    code = DATA / "submissions" / submission["submission_id"] / "code"
+    code.mkdir(parents=True)
+    problems = intake.unpack(data, code)
+    if problems:
+        return store(submission | {"code_hash": None, "lines": 0, "supported": False, "problems": problems,
+                                   "modules": [], "suggested_modules": []})
+    return store(submission | {"code_hash": intake.project_hash(code)} | intake.describe_project(code))
 
 
 @app.get("/api/submissions/{submission_id}")
@@ -165,11 +216,35 @@ def get_submission(submission_id: str) -> dict:
     return load_submission(submission_id)
 
 
+def retry(action, tries: int = 10, wait_s: float = 0.05):
+    """On Windows a file being read cannot be replaced, and a file being replaced cannot be read for a moment
+    (PermissionError, WinError 5); a few tries 50 ms apart get past it (Nisa, review of #263)."""
+    for attempt in range(tries):
+        try:
+            return action()
+        except PermissionError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(wait_s)
+
+
+def read_json(file: Path) -> dict:
+    return retry(lambda: json.loads(file.read_text(encoding="utf-8")))
+
+
+def write_json(file: Path, data: object) -> None:
+    """Write through a temporary file, so readers never see a half-written file."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    temporary = file.with_name(f"{file.name}.{threading.get_ident()}.tmp")
+    temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    retry(lambda: os.replace(temporary, file))
+
+
 def load_submission(submission_id: str) -> dict:
     file = DATA / "submissions" / submission_id / "submission.json"
     if not submission_id.startswith("sub_") or not file.is_file():
         raise ApiError(404, "submission_not_found", "No submission with this id")
-    return json.loads(file.read_text(encoding="utf-8"))
+    return read_json(file)
 
 
 # ---------------------------------------------------------------- jobs (docs/tool-api.md, 2.2 and 3.2)
@@ -182,15 +257,11 @@ def load_job(job_id: str) -> dict:
     file = job_folder(job_id) / "job.json"
     if not job_id.startswith("job_") or not file.is_file():
         raise ApiError(404, "job_not_found", "No job with this id")
-    return json.loads(file.read_text(encoding="utf-8"))
+    return read_json(file)
 
 
 def save_job(job: dict) -> None:
-    folder = job_folder(job["job_id"])
-    folder.mkdir(parents=True, exist_ok=True)
-    temporary = folder / "job.json.tmp"
-    temporary.write_text(json.dumps(job, indent=2), encoding="utf-8")
-    temporary.replace(folder / "job.json")  # readers never see a half-written file
+    write_json(job_folder(job["job_id"]) / "job.json", job)
 
 
 def update_job(job_id: str, **fields: object) -> dict:
@@ -223,7 +294,7 @@ def cache_key(code_hash: str, modules: list[str], approaches: list[str], model: 
 
 def cache_index() -> dict:
     file = DATA / "cache.json"
-    return json.loads(file.read_text(encoding="utf-8")) if file.is_file() else {}
+    return read_json(file) if file.is_file() else {}
 
 
 def remember(job: dict) -> None:
@@ -234,8 +305,7 @@ def remember(job: dict) -> None:
     with LOCK:
         index = cache_index()
         index[job["cache_key"]] = job["job_id"]
-        DATA.mkdir(parents=True, exist_ok=True)
-        (DATA / "cache.json").write_text(json.dumps(index, indent=2), encoding="utf-8")
+        write_json(DATA / "cache.json", index)
 
 
 @app.post("/api/jobs", status_code=202)
@@ -244,11 +314,20 @@ def create_job(body: JobIn, response: Response) -> dict:
     if not submission["supported"]:
         raise ApiError(400, "unsupported_submission", "The code has problems; see the submission",
                        problems=submission["problems"])
-    available = [m["name"] for m in submission["modules"]] or submission["suggested_modules"]
+    if submission.get("kind") == "project":
+        available = [m["name"] for m in submission["modules"] if m.get("supported", True)]
+    else:
+        available = [m["name"] for m in submission["modules"]] or submission["suggested_modules"]
     modules = body.modules or submission["suggested_modules"]
     unknown = [m for m in modules if m not in available]
     if unknown:
-        raise ApiError(400, "unknown_module", "No such module in the submission", modules=unknown)
+        raise ApiError(400, "unknown_module", "No such module in the submission, or it has problems",
+                       modules=unknown)
+    if submission.get("kind") == "project":
+        lines = sum(m["lines"] for m in submission["modules"] if m["name"] in modules)
+        if lines > intake.SELECTED_MAX_LINES:
+            raise ApiError(413, "too_large", f"The selected modules have {lines} lines; the limit is "
+                           f"{intake.SELECTED_MAX_LINES}", lines=lines)
     if body.mode == "quick" and body.approach not in available_approaches():
         raise ApiError(400, "approach_not_available", "The engine cannot run this approach yet",
                        approach=body.approach, available=list(available_approaches()))
