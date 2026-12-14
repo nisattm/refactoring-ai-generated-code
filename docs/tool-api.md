@@ -115,14 +115,15 @@ Doldurulan yer: analizör (İlay). Servis yalnızca saklar ve döner.
 ```
 
 - `lines`: toplam fiziksel satır (satır sınırları buna göre). `sloc`: boş ve yorum satırları hariç; analizör ağırlıkları bununla hesaplar.
-- `smells`: analizörün smell kaydı. `id` (S01…), `name` (okunur ad, İlay'ın sabit ad tablosundan), `rule` (kuralın bu örnekteki değeri, ör. `59 lines`), `path`, `unit` (sınıf adıyla birlikte fonksiyon, ör. `Inventory.restock`; dosya düzeyindeki smell'lerde dosya ya da modül adı, ör. S07 kullanılmayan import, S18 import döngüsü), `line`.
-- **Araçtaki smell kümesi deneylerdekinden farklı:** LMS'e özgü S22 (izin verilen kütüphane listesi) sayılmaz, onun yerine `unsupported_import` problemi kullanılır; S03'ün FastAPI route handler'larına özel işaretlemesi yoktur. Bu yüzden araçtaki `smell_count` deney sonuçlarıyla doğrudan karşılaştırılmaz.
+- `smells`: analizörün smell kaydı. `id` (S01…), `name` (İngilizce okunur ad; API, model ve belgeler için), `name_tr` (ekranın gösterdiği Türkçe ad; ikisi de `tool/analyzer/names.py` tablosundan), `rule` (kuralın bu örnekteki değeri, ör. `59 lines`), `path`, `unit` (sınıf adıyla birlikte fonksiyon, ör. `Inventory.restock`; dosya düzeyindeki smell'lerde dosya ya da modül adı, ör. S07 kullanılmayan import, S18 import döngüsü), `line`.
+- **Araçtaki smell kümesi deneylerdekinden farklı:** LMS'e özgü S22 (izin verilen kütüphane listesi) sayılmaz, onun yerine `unsupported_import` problemi kullanılır; S03'ün FastAPI route handler'larına özel işaretlemesi yoktur. S10 (derin iç içe yapı) hız için Pylint yerine AST'den sayılır, ama Pylint'in R1702 kuralıyla aynı biçimde (`with` blok sayılmaz, `except` içi yeni grup başlatır); 2.827 rastgele fonksiyonda Pylint'le aynı sonucu verdi. Bu yüzden araçtaki `smell_count` deney sonuçlarıyla doğrudan karşılaştırılmaz.
 - `problems`: `{"code": "...", "message": "...", "path": "..."}` listesi; zip'te bir modülün sorunuysa `module` de vardır. Kodlar: `not_python`, `syntax_error`, `unsupported_import`, `too_many_lines`, `empty`, `not_text` (UTF-8 olmayan dosya; yüklemede de zip'te de `201` ile döner); zip'te ayrıca `bad_zip` (okunamayan, bozuk ya da şifreli zip), `too_large`, `duplicate_name` (yalnızca büyük/küçük harfle ayrılan iki dosya: Windows'ta aynı dosya), `bad_module_name` (import edilemeyen ad: `my-pkg/a.py`, `1st.py`). Zip'te projenin kendi paket ve modül adlarından (her derinlikte; `src` düzeni ve yan yana betikler dahil) yapılan importlar `unsupported_import` sayılmaz. Zip'te de her modül en fazla 1.000 satır olabilir (motorun sınırı, `tool/refactor/engine.py`); daha uzun modül `too_many_lines` ile `supported: false` olur ve seçilemez. Ayrıca seçilen modüllerin toplamı en fazla 3.000 satırdır.
 - `modules[]` zip'te ayrıca `supported` ve `problems` taşır.
 - `hotspots`: en sorunlu 5 fonksiyon, `problem_score`'a göre azalan. `line` ve `end_line` ile arayüz fonksiyonu kodda işaretler; `problem_score_parts` "neden bu fonksiyon?" sorusunu cevaplar.
 - `problem_score_version`: formül değişince artar; önbellek anahtarına girer.
 - `problem_score_parts` iki biçimde gelir: fonksiyonda `cc`, `cognitive`, `smells`, `duplication`; modülde `functions` (fonksiyon puanlarının 5'i aşan kısımlarının toplamı), `duplication`, `module_smells` (bkz. bölüm 7).
-- `suggested_modules`: zip'te en sorunlu 3 seçilebilir modül (analizörün `problem_score`'u gelene kadar geçici olarak en uzun modüller), toplamları seçim sınırını (3.000 satır) aşmayacak şekilde; tek dosyada o modül.
+- `suggested_modules`: zip'te `problem_score`'u 0'dan büyük en sorunlu 3 seçilebilir modül, toplamları seçim sınırını (3.000 satır) aşmayacak şekilde (sığmayan modül atlanır, sıradaki denenir); hiçbiri 0'dan büyük değilse ya da değerlendirme çalışmadıysa en uzun modüller. Tek dosyada o modül.
+- Değerlendirme alanları (`metrics`, `sloc`, modül başına `metrics`, `smells`, `smell_counts`, `problem_score`, `problem_score_parts`, `hotspots`) `tool/analyzer` tarafından doldurulur (`TOOL_ANALYZER`: `auto` varsayılan, `docker`, `local`, `none`). Değerlendirme çalışmazsa başvuru yine `201` döner, alanlar boş kalır ve `evaluation_error` nedeni söyler. Modül adları ve satırları servisin (motorun `codemap` kuralları) listesinden gelir; `__init__.py` ölçülür ama modül değildir.
 - `imports`: modülün import ettiği, aynı projedeki modüller (paralel çalıştırma kararı için).
 
 ### 3.2 `Job`
@@ -286,16 +287,19 @@ Uçlar hata durumunda şu biçimi döner (FastAPI'nin kendi hataları da: bilinm
 - `engine_version` ya da `prompt_version` değişince eski kayıtlar silinmez, `outdated: true` işaretlenir.
 - İşler ve sonuçlar uygulamanın veri klasöründe JSON olarak saklanır (ör. `.work/tool/jobs/<job_id>.json`); repoya commit edilmez ve deney sonuçlarına (`runs.csv`) yazılmaz.
 
-## 7. Sorun puanı (`problem_score`, sürüm 1, İlay'ın önerisi, henüz denenmedi)
+## 7. Sorun puanı (`problem_score`, sürüm 1, İlay)
 
-Analizörün kendi eşiklerine (ADR 003) dayanan, açıklanabilir bir toplam. "Yüksek" sayılan değerler: CC 10'un, bilişsel karmaşıklık 15'in, fonksiyon uzunluğu 45 satırın üstü.
+Analizörün kendi eşiklerine (ADR 003) dayanan, açıklanabilir bir toplam. "Yüksek" sayılan değerler: CC 10'un, bilişsel karmaşıklık 15'in, fonksiyon uzunluğu 45 satırın üstü. Kod: `tool/analyzer/score.py`.
 
 ```
-fonksiyon puanı = cc + cognitive / 2 + 3 × (fonksiyondaki smell sayısı) + (tekrarlanan satır) / 5
-modül puanı     = Σ max(0, fonksiyon puanı − 5) + (modüldeki tekrarlanan satır) / 5 + 3 × (modül düzeyindeki smell sayısı)
+fonksiyon puanı = cc + cognitive / 2 + 3 × (fonksiyondaki smell sayısı) + (fonksiyondaki tekrarlanan satır) / 5
+modül puanı     = Σ max(0, fonksiyon puanı − 5) + (fonksiyonların dışındaki tekrarlanan satır) / 5
+                  + 3 × (fonksiyonların dışındaki smell sayısı)
 ```
 
-`5`, basit ve kabul edilebilir bir fonksiyonun puanıdır (CC yaklaşık 3, bilişsel yaklaşık 4); temiz kod modül puanını artırmaz. Katsayılar (½, 3, ⅕) deneme kodlarında sıralamanın mantıklı çıkıp çıkmadığına bakılarak kesinleşir (klinik projesinde beklenen sıra: scheduling, sonra billing ya da reports, en son models).
+`5`, basit ve kabul edilebilir bir fonksiyonun puanıdır (CC yaklaşık 3, bilişsel yaklaşık 4); temiz kod modül puanını artırmaz. Her tekrarlanan satır ve her smell bir kez sayılır: fonksiyonun içindeyse onu içeren en içteki fonksiyona, değilse modüle (sınıf düzeyindeki smell'ler, ör. S02, modüle) yazılır. `hotspots` yalnızca puanı 5'i aşan fonksiyonlardan seçilir; `suggested_modules` puanı 0'dan büyük modüllerden.
+
+**Deneme (13 Aralık, `tool/samples`):** klinik projesinde sıra scheduling (70) > billing (41) > reports (35) > models (25), beklenen sırayla aynı; en sorunlu fonksiyon `Schedule.book` (CC 20). Katsayılar değiştirildiğinde (bilişsel ×1, smell ×1 ya da ×5, tekrar ÷2, taban 0 ya da 10) modül sırası ve ilk 3 fonksiyon değişmedi. Klinik projesinde tekrar olmadığı için tekrar katsayısı bu denemeyle sınanmış değil.
 
 ## 8. Sınırlar (öneri, Nisa'nın açık sorusu)
 
@@ -318,7 +322,6 @@ modül puanı     = Σ max(0, fonksiyon puanı − 5) + (modüldeki tekrarlanan 
 
 ## 10. Açık noktalar
 
-1. `problem_score` katsayıları deneme kodlarında doğrulanacak (İlay); `coverage_warning` eşiği (Şevval).
-2. Smell ad tablosu (İlay).
-3. Zip'te değerlendirme 30 sn'yi aşarsa `POST /api/submissions` iş gibi arka plana alınabilir; şimdilik senkron.
-4. Model adları (`sonnet`, `haiku`, `opus`) motorun beklediği tam model kimliklerine servis içinde çevrilir.
+1. `coverage_warning` eşiği (Şevval). (`problem_score` katsayıları denendi, bölüm 7; smell ad tablosu `tool/analyzer/names.py`.)
+2. Zip'te değerlendirme 30 sn'yi aşarsa `POST /api/submissions` iş gibi arka plana alınabilir; şimdilik senkron. Ölçülen: tek dosya ve 4 modüllü deneme projesi Docker'ın açılışı dahil yaklaşık 3 sn; LMS'in tamamı (257 dosya, 30.000 SLOC) yaklaşık 20 sn, çoğu Windows'tan bağlanan klasörden dosya okuma.
+3. Model adları (`sonnet`, `haiku`, `opus`) motorun beklediği tam model kimliklerine servis içinde çevrilir.
