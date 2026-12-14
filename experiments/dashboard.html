@@ -660,35 +660,81 @@ function render() {
     main.innerHTML = head + `<p class="empty">No ${esc(a.name)} runs yet. They appear here as soon as the engine starts one.</p>`;
     return;
   }
-  if (!runs.some(r => r.key === state.key)) { state.key = runs[0].key; state.detail = null; state.tests = null; state.tm = null; save(); load(true); }
+  // first open the result: the run of the analysis, else the first run of the list
+  if (!runs.some(r => r.key === state.key)) { state.key = (runs.find(r => (r.role || {}).kind === "analysis") || runs[0]).key; state.detail = null; state.tests = null; state.tm = null; save(); load(true); }
   main.innerHTML = head + `<div class="cols"><div class="list">${renderList(runs)}</div><div>${renderDetail()}</div></div>`;
   renderTestsBody();
 }
 
 // The list: one group per series (main, whole-project, pilot), runs ordered by ID, a run started again indented
 // under the run it repeats; runs recorded only in the ADRs (mm02) appear as dashed cards.
+// Readable names: "Run of the analysis", "Repetition 2", "Pilot 1, repeated", "Earlier run 1", "Whole-project run 2";
+// the ID follows in brackets. Numbers count the runs of one approach in the order they were started.
+function runTitles(list) {
+  const ids = new Set(list.map(r => r.run_id)), titles = {};
+  const parentOf = r => { const p = repeatOf(r); return p && ids.has(p.run_id) && p.run_id !== r.run_id ? p.run_id : null; };
+  const byStart = (x, y) => (x.started_at || "9").localeCompare(y.started_at || "9") || x.run_id.localeCompare(y.run_id, undefined, { numeric: true });
+  // the first run of a redo chain and how many times it was started again before this one
+  const chain = r => { let root = r, depth = 0;
+    while (parentOf(root) && depth < 5) { root = list.find(x => x.run_id === parentOf(root)) || root; depth++; }
+    return [root, depth]; };
+  const counters = {}, numbers = {};
+  list.slice().sort(byStart).forEach(r => {
+    const kind = (r.role || {}).kind;
+    if (kind === "analysis") { titles[r.run_id] = "Run of the analysis"; return; }
+    if (kind === "range") { titles[r.run_id] = `Repetition ${r.repetition || "?"}`; return; }
+    const group = r.series === "pilot" ? "Pilot" : r.series === "whole_project" ? "Whole-project run" : "Earlier run";
+    const [root, depth] = chain(r);
+    if (numbers[root.run_id] === undefined) numbers[root.run_id] = counters[group] = (counters[group] || 0) + 1;
+    titles[r.run_id] = `${group} ${numbers[root.run_id]}${depth === 1 ? ", repeated" : depth > 1 ? ", repeated again" : ""}`
+      + (r.series === "pilot" && r.mode === "modules" ? " · module by module" : "");
+  });
+  return titles;
+}
+const titleOf = run => runTitles([...state.runs.filter(r => r.approach === run.approach), ...(state.placeholders || []).filter(p => p.approach === run.approach)])[run.run_id] || run.run_id;
+
+// The list of one approach, in the order people read it: ① the result (the run of the analysis), ② the pilot runs,
+// ③ every other run on the full code (Single's repetitions, earlier and invalid runs, whole-project runs).
+const LIST_GROUPS = [
+  ["result", "① The result", "The run of the analysis: the one run of this approach that the study compares (ADR 006). Open it to see what changed and whether the code got better."],
+  ["pilot", "② Pilot runs", "Trial runs on the smaller pilot code (modules 1–14), made before the study to test the engine. Not part of the results."],
+  ["other", "③ All other runs", "Every other run on the full code: Single's repetitions (they show how much a run varies), earlier runs that were invalid or stopped and were started again, and the whole-project runs of Weeks 5–6. Not part of the result above."],
+];
 function renderList(runs) {
   const held = (state.placeholders || []).filter(p => p.approach === state.approach);
-  const all = [...runs, ...held], ids = new Set(all.map(r => r.run_id));
-  const byId = (x, y) => x.run_id.localeCompare(y.run_id, undefined, { numeric: true });
-  const parent = r => { const p = repeatOf(r); return p && ids.has(p.run_id) && p.run_id !== r.run_id ? p.run_id : null; };
-  const tree = (r, depth) => [renderItem(r, depth), ...all.filter(x => parent(x) === r.run_id).sort(byId).map(x => tree(x, depth + 1))].join("");
+  const all = [...runs, ...held];
+  const titles = runTitles(all);
+  const groupOf = r => (r.role || {}).kind === "analysis" ? "result" : r.series === "pilot" ? "pilot" : "other";
+  const order = r => [{ range: 0, analysis: 0 }[(r.role || {}).kind] ?? (r.series === "whole_project" ? 2 : 1), r.started_at || "9"];
+  const sortRuns = (x, y) => { const [a1, a2] = order(x), [b1, b2] = order(y); return a1 - b1 || a2.localeCompare(b2); };
   state.sc = state.sc || {};
-  return SERIES_ORDER.map(s => {
-    const members = all.filter(r => (r.series || "other") === s);
-    if (!members.length) return "";
-    const open = !state.sc[s];
-    const roots = members.filter(r => !parent(r) || !members.some(x => x.run_id === parent(r))).sort(byId);
-    return `<button class="series" data-series="${s}" title="${esc(SERIES[s].tip)}">${open ? "▾" : "▸"} ${SERIES[s].label} <span class="n">${members.length}</span></button>
-      <div class="desc">${esc(SERIES[s].tip)}</div>${open ? roots.map(r => tree(r, 0)).join("") : ""}`;
+  const count = g => all.filter(r => groupOf(r) === g).length;
+  const head = `<p class="scope" style="margin:2px 2px 6px">${all.length} runs: ${count("result")} result · ${count("pilot")} pilot · ${count("other")} other</p>`;
+  return head + LIST_GROUPS.map(([g, label, tip]) => {
+    const members = all.filter(r => groupOf(r) === g);
+    const ids = new Set(members.map(r => r.run_id));
+    const parent = r => { const p = repeatOf(r); return p && ids.has(p.run_id) && p.run_id !== r.run_id ? p.run_id : null; };
+    const tree = (r, depth) => [renderItem(r, depth, titles[r.run_id]), ...members.filter(x => parent(x) === r.run_id).sort(sortRuns).map(x => tree(x, depth + 1))].join("");
+    const open = !state.sc[g];
+    const roots = members.filter(r => !parent(r)).sort(sortRuns);
+    return `<button class="series" data-series="${g}" title="${esc(tip)}">${open ? "▾" : "▸"} ${label} <span class="n">${members.length}</span></button>
+      <div class="desc">${esc(tip)}</div>${open ? (roots.length ? roots.map(r => tree(r, 0)).join("") : `<p class="muted" style="margin:4px 2px 10px;font-size:12.5px">${g === "result" ? "No run of the analysis in this list (see \"Show\" in the top bar)." : "None."}</p>`) : ""}`;
   }).join("");
 }
+// ① the result, in one line: did the code get better, metric by metric
+function resultLine(run) {
+  const pct = run.improvement_pct || {};
+  const parts = METRICS.filter(([m]) => pct[m] !== null && pct[m] !== undefined)
+    .map(([m, label]) => `<span class="${pct[m] > 0 ? "good" : pct[m] < 0 ? "bad" : "muted"}" title="${esc(label)}: ${esc(pctText(pct[m]))}">${esc({ mean_cc: "CC", mean_cognitive: "cognitive", mi_weighted: "MI", duplication_pct: "duplication", smell_count: "smells" }[m])} ${sgn(pct[m], 1)} %</span>`);
+  return parts.length ? `<b>Better than the start:</b> ${parts.join(" · ")}` : "";
+}
 
-function renderItem(run, depth = 0) {
+function renderItem(run, depth = 0, title = "") {
   const code = codeOf(run), indent = depth ? ` redo" style="--depth:${depth}` : "";
+  const named = `${title ? esc(title) + ` <span class="id">(${esc(run.run_id)})</span>` : esc(runName(run))}`;
   if (run.placeholder) {
     return `<div class="item held${indent}" title="Recorded in the ADRs only: there is no folder, no run.json and no runs.csv row for this run.">
-      <div class="top"><span class="name" title="${esc(idTip(run))}">${esc(run.run_id)}</span><span class="badge b-invalid" title="${esc(OUTCOME.invalid[1])}">Invalid</span></div>
+      <div class="top"><span class="name" title="${esc(idTip(run))}">${named}</span><span class="badge b-invalid" title="${esc(OUTCOME.invalid[1])}">Invalid</span></div>
       <div class="chips">${roleChip(run)}</div>
       <div class="sub">No records on disk. ${esc(run.relations.note)} (${esc(run.relations.source)})</div>
     </div>`;
@@ -699,12 +745,13 @@ function renderItem(run, depth = 0) {
   const ends = run.finished_at ? ` → ${esc(new Date(run.finished_at).toDateString() === new Date(run.started_at).toDateString() ? time(run.finished_at) : date(run.finished_at))} (${dur(run.duration_s)})` : "";
   const quality = [d("mean_cc") && "mean CC " + d("mean_cc"), d("smell_count") && "smells " + d("smell_count")].filter(Boolean).join(" · ");
   const lines = [
+    (run.role || {}).kind === "analysis" ? resultLine(run) : "",
     `<span title="${esc(seriesOf(run).tip)}">${run.mode === "modules" ? "Module by module" : "Whole project"}</span> · <span title="${esc(code.tip)}">${esc(code.label)}</span> · ${esc(date(run.started_at))}${ends}`,
     moduleLine(run),
     `<span title="${esc(tip)}">${mins(run.claude_s)} of Claude work${run.usd ? " · $" + fmt(run.usd) : ""}${quality ? " · " + quality : ""}</span>`,
     run.status === "running" ? esc(run.current) : ""];
   return `<div class="item ${run.key === state.key ? "sel" : ""}${indent}" data-key="${esc(run.key)}">
-    <div class="top"><span class="name id-name" title="${esc(idTip(run))}">${esc(runName(run))}</span>${badge(run)}</div>
+    <div class="top"><span class="name id-name" title="${esc(idTip(run))}">${named}</span>${badge(run)}</div>
     <div class="chips">${roleChip(run)}</div>
     ${lines.filter(Boolean).map(l => `<div class="sub">${l}</div>`).join("")}
   </div>`;
@@ -784,7 +831,7 @@ function renderDetail() {
     The numbers below are ${d.last_measured ? "the last measured state" : "what was recorded"}${d.progress ? ` (${d.progress.reached} of ${d.progress.of} modules reached)` : ""}, not a result.</div>`;
   const settings = Object.entries(d.settings || {}).map(([k, v]) => `<tr><td class="id">${esc(k)}</td><td>${esc(typeof v === "object" ? JSON.stringify(v) : v)}</td></tr>`).join("");
   let html = `<div class="panel">
-    <div class="title"><span class="name" title="${esc(idTip(d))}">${esc(APPROACH[d.approach].name)} · ${esc(runName(d))}</span>${badge(d)}
+    <div class="title"><span class="name" title="${esc(idTip(d))}">${esc(APPROACH[d.approach].name)} · ${esc(titleOf(d))} <span class="id">(${esc(d.run_id)})</span></span>${badge(d)}
       <span class="chip" title="${esc(kind.tip)}">${esc(kind.one)}</span>${roleChip(d)}
       ${(d.relations || {}).redo_of ? `<span class="chip" title="This run started again after ${esc(d.relations.redo_of)}">redo of ${esc(d.relations.redo_of)}</span>` : ""}
       ${((d.relations || {}).redone_as || []).map(x => `<span class="chip" title="This run was started again as ${esc(x)}">redone as ${esc(x)}</span>`).join("")}</div>
