@@ -154,17 +154,18 @@ Schema `refactor-tool-result/0.1`, the engine's own record (every attempt, round
 
 ## Measurement (light)
 
-The analyzer (`scripts/analyze.py`) runs once on the original code and once on the result: the 5 primary metrics and
-the smell counts, no tests of the LMS and no D18 repetitions. It still expects a package `lms/`, so the code is
-copied into one for the measurement (`DockerToolkit.measure`); the module statistics of the analyzer are meaningless
-there, the project metrics are not. To be replaced by İlay's general analyzer.
+The evaluation's analyzer (`tool/analyzer/evaluate.py --functions`, İlay) runs once on the original code and once on
+the result (`DockerToolkit.measure`, `measure-before/evaluation.json` and `measure-after/evaluation.json`): the 5
+primary metrics and the smell counts, no tests of the LMS and no D18 repetitions. It is the same measurement as the
+evaluation screen, so a module's `before` is what the evaluation showed (15 December; until then the engine copied
+the code into a package `lms/` and ran the study's `scripts/analyze.py`, which also counted S22 and Pylint's S10).
 
-**Per module** (`run_result.json` `before`/`after`): from the analyzer's unit-level files of the same measurement
-(`functions.csv`, `files.csv`, `smells.csv`, `duplication.csv`, the jscpd report), with the analyzer's own module
-formulas (`scripts/analyzer/aggregate.py`, `stats`): mean CC and mean cognitive complexity over the units of the
-file, MI of the file (weighted by SLOC, so for one file its MI), counted smells, and duplication as the union of the
-clone line ranges over the lines jscpd read (ADR 003, addendum 1). That duplication value is the per-file
-definition and is not comparable with the project's `duplication_pct`. No extra analyzer run is needed.
+**Per module** (`run_result.json` `before`/`after`): the module's entry of the evaluation (`modules[].metrics`,
+`modules[].smell_counts`), with the analyzer's own module formulas (`scripts/analyzer/aggregate.py`, `stats`): mean
+CC and mean cognitive complexity over the units of the file, MI of the file, counted smells, and duplication as the
+union of the clone line ranges over the lines jscpd read (ADR 003, addendum 1). That duplication value is the
+per-file definition and is not comparable with the project's `duplication_pct`. (`runresult.file_metrics` still
+reads the CSV files of `scripts/analyze.py`; the engine no longer uses it.)
 
 ## Multi-Agent light mode
 
@@ -249,12 +250,11 @@ Nisa's part of the plan. It follows ADR 005 (Week 6) and the Week 7 module mode 
 - **No `problem_score`** (İlay, 13 December), neither of a function nor the module's total: one number invites the
   model to lower that number instead of improving the code (splitting a function, for example, raises S03). The
   score only orders the hotspots.
-- Without the evaluation, or when it has neither a smell nor a hotspot for the module (the service's submissions have
-  `modules: []` and `hotspots: []` until İlay's analyzer is connected): `Source: the tool's measurement of the
-  original code (...)`, the module's 5 primary metrics from the measurement before the run, the counted smells of
-  the analyzer's `smells.csv` with unit and line, and the functions of `functions.csv` above the analyzer's high
-  values (cyclomatic complexity over 10 or cognitive complexity over 15, `docs/tool-api.md` section 7), most complex
-  first. Without the analyzer's unit files only the smell counts per id are left.
+- Without the evaluation, or when it has neither a smell nor a hotspot for the module (the service runs with
+  `TOOL_ANALYZER=none`): `Source: the tool's measurement of the original code (...)`: the counted smells of the
+  module in `measure-before/evaluation.json` with unit and line, and its functions (`functions`, all of them) above
+  the analyzer's high values (cyclomatic complexity over 10 or cognitive complexity over 15, `docs/tool-api.md`
+  section 7), most complex first. Without that file only the smell counts per id are left.
 - The file is checked when the job starts: fields of the wrong type (`modules` not a list, a smell's `line` not a
   whole number, ...) are an input error (exit 2, `invalid_input`), as a file that is not a JSON object.
 - S22 (the LMS library list) is left out in both. At most 5 functions and 40 smells (then "and N more"). Nothing

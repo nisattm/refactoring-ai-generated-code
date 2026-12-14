@@ -11,11 +11,10 @@ the code already found:
    (mean complexity, maintainability index, duplication %) are not shown either (İlay, 14 December): they point to
    no place in the code; only places are.
 2. **The tool's own measurement** of the original code, when no evaluation is given or it lists nothing for the
-   module (the analyzer is not yet connected to the service, so ``hotspots`` may be ``[]``): the counted smells of
-   ``smells.csv`` with their place, and the functions of
-   ``functions.csv`` above the analyzer's "high" values (cyclomatic complexity over 10 or cognitive complexity over
-   15, docs/tool-api.md section 7), most complex first. Without the analyzer's files only the smell counts per id are
-   left.
+   module (the service runs without the analyzer, ``TOOL_ANALYZER=none``): the same analyzer (``tool/analyzer``,
+   ``measure-before/evaluation.json`` with every function): the module's counted smells with their place, and its
+   functions above the analyzer's "high" values (cyclomatic complexity over 10 or cognitive complexity over 15,
+   docs/tool-api.md section 7), most complex first. Without that file only the smell counts per id are left.
 
 S22 (import outside the LMS library list) is LMS-specific and left out in both cases (docs/tool-api.md 3.1). The
 findings are written for the Refactoring subagent as a short text (``render``); nothing here judges a result.
@@ -23,7 +22,6 @@ findings are written for the Refactoring subagent as a short text (``render``); 
 
 from __future__ import annotations
 
-import csv
 import json
 from pathlib import Path
 
@@ -141,40 +139,34 @@ def from_submission(submission: dict, module: dict) -> dict | None:
                          for h in hotspots]}
 
 
-def _rows(path: Path) -> list[dict]:
-    if not path.is_file():
-        return []
-    with path.open(encoding="utf-8", newline="") as f:
-        return list(csv.DictReader(f))
-
-
-def from_measurement(analysis: Path, file_metrics: dict | None, module: dict) -> dict:
-    """The findings of ``module`` from the tool's own measurement of the original code (``analysis``: the analyzer's
-    output folder; ``file_metrics``: the module's entry of ``runresult.file_metrics``)."""
-    smell_rows = [r for r in _rows(analysis / "smells.csv") if _path(r.get("path")) == module["path"]
-                  and r.get("counted") == "1" and r.get("s_id") not in LMS_ONLY]
-    smells = [{"id": r["s_id"], "name": SMELL_NAMES.get(r["s_id"], ""), "unit": r.get("unit"),
-               "line": int(_number(r.get("line")) or 0) or None, "rule": r.get("rule")} for r in smell_rows]
-    smells.sort(key=lambda s: (s["line"] or 0, s["id"]))
-    if not smells and not (analysis / "smells.csv").is_file():          # no unit-level files: the counts only
+def from_measurement(evaluation: Path, file_metrics: dict | None, module: dict) -> dict:
+    """The findings of ``module`` from the tool's own measurement of the original code (``evaluation``: the
+    ``evaluation.json`` of tool/analyzer/evaluate.py ``--functions``; ``file_metrics``: the module's entry of the
+    measurement's ``files``)."""
+    try:
+        data = json.loads(Path(evaluation).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    data = data if isinstance(data, dict) else {}
+    entry = next((m for m in data.get("modules") or [] if isinstance(m, dict)
+                  and _path(m.get("path")) == module["path"]), None)
+    smells = [_smell(s) for s in (entry or {}).get("smells") or [] if isinstance(s, dict)]
+    smells = [s for s in smells if s["id"] not in LMS_ONLY]
+    smells.sort(key=lambda s: (_number(s["line"]) or 0, s["id"]))
+    if not smells and entry is None:          # no measurement of the module: the counts only
         counts = (file_metrics or {}).get("smell_counts") or {}
         smells = [{"id": sid, "name": SMELL_NAMES.get(sid, ""), "count": n} for sid, n in sorted(counts.items())
                   if sid not in LMS_ONLY and n]
-    by_unit: dict[str, list[str]] = {}
-    for s in smells:
-        if s.get("unit"):
-            by_unit.setdefault(s["unit"], []).append(s["id"])
     hotspots = []
-    for f in _rows(analysis / "functions.csv"):
-        if _path(f.get("path")) != module["path"]:
+    for f in data.get("functions") or []:
+        if not isinstance(f, dict) or _path(f.get("path")) != module["path"]:
             continue
         cc, cognitive = _number(f.get("cc")), _number(f.get("cognitive"))
         if (cc or 0) > HIGH["cc"] or (cognitive or 0) > HIGH["cognitive"]:
-            hotspots.append({"unit": f.get("qualname"), "line": int(_number(f.get("lineno")) or 0) or None,
-                             "end_line": int(_number(f.get("end_lineno")) or 0) or None,
+            hotspots.append({"unit": f.get("unit"), "line": f.get("line"), "end_line": f.get("end_line"),
                              "cc": int(cc) if cc is not None else None,
                              "cognitive": int(cognitive) if cognitive is not None else None,
-                             "smells": sorted(set(by_unit.get(f.get("qualname"), [])))})
+                             "smells": sorted(set(f.get("smells") or []) - LMS_ONLY)})
     hotspots.sort(key=lambda h: (-(h["cc"] or 0), -(h["cognitive"] or 0), h["line"] or 0))
     return {"source": "measurement", "metrics": (file_metrics or {}).get("primary"), "smells": smells,
             "hotspots": hotspots}
