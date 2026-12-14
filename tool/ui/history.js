@@ -25,6 +25,8 @@ const DATE_TIME = new Intl.DateTimeFormat("tr-TR", {day: "numeric", month: "long
 
 // not `history`: that name is the browser's own (window.history), used by app.js
 const jobList = {jobs: null, timer: null, loading: null, error: false, shown: null}; // shown: what the list shows
+// job id → number of modules of a zip's job. JobSummary (3.5) has no modules: read once from GET /api/jobs/{id}
+const moduleCounts = new Map();
 
 // ---------------------------------------------------------------- jobs started in this browser
 
@@ -161,6 +163,7 @@ async function refreshJobs() {
     if (!jobList.error) await checkMyJobs();
     showHistoryCount();
     if (state.screen === "history") renderHistory();
+    if (!jobList.error && state.screen === "history") loadModuleCounts(); // not awaited: the list is shown already
   })();
   try {
     await jobList.loading;
@@ -182,6 +185,36 @@ async function checkMyJobs() {
     }
     if (FINISHED.includes(job.status)) jobFinished(job, job.status);
   }
+}
+
+/** A zip's job (the service takes any ".zip" as a project): "zip · 3 modül" in the list. */
+const isZipJob = (job) => /\.zip$/i.test(job.filename || "");
+
+function moduleCountOf(job) {
+  return Array.isArray(job.modules) ? job.modules.length : moduleCounts.get(job.job_id);
+}
+
+let countsLoading = false;
+
+/** The module counts of the listed zip jobs, one request per job and only once. */
+async function loadModuleCounts() {
+  if (countsLoading) return;
+  countsLoading = true;
+  let found = false;
+  try {
+    for (const job of (jobList.jobs || []).filter((j) => isZipJob(j) && moduleCountOf(j) === undefined)) {
+      try {
+        const {data} = await api("GET", `/jobs/${encodeURIComponent(job.job_id)}`);
+        moduleCounts.set(job.job_id, Array.isArray(data.modules) ? data.modules.length : null);
+      } catch {
+        moduleCounts.set(job.job_id, null); // gone or unreadable: "zip" only
+      }
+      found = true;
+    }
+  } finally {
+    countsLoading = false;
+  }
+  if (found && state.screen === "history") renderHistory();
 }
 
 function openJobs() {
@@ -231,7 +264,7 @@ function renderHistory() {
   $("history-status").textContent = jobList.error ? "Servise ulaşılamadı; liste güncel olmayabilir."
     : openJobs().length ? `${openJobs().length} iş sürüyor · liste ${REFRESH_MS / 1000} sn'de bir yenilenir` : "";
   const started = readIds(STARTED_KEY);
-  const key = JSON.stringify([jobs, started]);
+  const key = JSON.stringify([jobs, started, [...moduleCounts]]);
   if (key === jobList.shown && box.isConnected && box.childElementCount) return; // unchanged: keep the keyboard focus
   jobList.shown = key;
   const focused = box.contains(document.activeElement) ? document.activeElement.getAttribute("href") : null;
@@ -256,8 +289,11 @@ function renderHistory() {
     const date = new Date(job.created_at);
     // one wrapper per cell: on a phone the cell is a two-column grid of its label and this
     const cell = (label, ...children) => el("td", {"data-label": label}, el("span", null, ...children));
+    const count = moduleCountOf(job);
+    const zip = isZipJob(job) ? `zip${isNumber(count) ? ` · ${INTEGER.format(count)} modül` : ""}` : null;
     return el("tr", null,
-      cell("Dosya", link, mine.has(job.job_id) ? el("span", {class: "muted small", text: " · bu tarayıcıdan"}) : null),
+      cell("Dosya", link, zip ? el("span", {class: "muted small", text: ` · ${zip}`}) : null,
+           mine.has(job.job_id) ? el("span", {class: "muted small", text: " · bu tarayıcıdan"}) : null),
       // one method: its name; a comparison: "Karşılaştırma" and the three below it
       job.mode !== "compare" && approaches ? cell("Yöntem", approaches)
         : cell("Yöntem", el("span", {text: MODE_TEXT[job.mode] || job.mode || "—"}),

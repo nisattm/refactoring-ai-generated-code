@@ -64,7 +64,10 @@ function previewEventOf(name, data) {
 function metricsOf(event) {
   if (!event.after) return null;
   const submission = state.submission && state.job && state.submission.submission_id === state.job.submission_id ? state.submission : null;
-  const before = event.before || (submission && submission.metrics && typeof submission.metrics === "object" ? submission.metrics : null);
+  // in a zip the evaluation's metrics are the whole project's: only the module's own (modules[].metrics) fit
+  const own = submission && isProjectJob(state.job)
+    ? (modulesOf(submission).find((m) => m.name === event.module) || {}).metrics : submission && submission.metrics;
+  const before = event.before || (own && typeof own === "object" ? own : null);
   return {before, after: event.after, warnings: event.warnings};
 }
 
@@ -74,10 +77,9 @@ function takePreview(name, data) {
   const progress = state.progress;
   if (!progress) return false;
   const previews = progress.previews || (progress.previews = {});
-  const keyOf = (approach) => approach || approachesOf(state.job)[0] || "";
   const event = previewEventOf(name, data);
   if (event) {
-    const key = keyOf(event.approach);
+    const key = previewKey(event.approach, event.module);
     const shown = previews[key];
     const same = shown && shown.module === event.module && shown.attempt === event.attempt && shown.round === event.round;
     const sameCode = same && (event.kind === "metrics" || !event.diff || event.diff === shown.diff);
@@ -97,7 +99,9 @@ function takePreview(name, data) {
     const verdict = event.signature && event.signature.ok === false ? "signature" : "pending";
     // a new candidate replaces the last one; stopperSeen: a stopper step of this candidate came
     previews[key] = {...event, verdict, metrics: metricsOf(event), node: null, stopperSeen: false};
-    const who = isCompareJob(state.job) ? `${APPROACH_TEXT[key] || key}: ` : "";
+    const approach = event.approach || approachesOf(state.job)[0] || "";
+    const whose = [isCompareJob(state.job) && (APPROACH_TEXT[approach] || approach), isProjectJob(state.job) && event.module];
+    const who = whose.some(Boolean) ? `${whose.filter(Boolean).join(", ")}: ` : "";
     log(data.at, `${who}Ön sonuç (${placeOf(event)}), doğrulanmadı`, verdict === "signature" ? "bad" : null);
     renderPreviews();
     return true;
@@ -108,7 +112,7 @@ function takePreview(name, data) {
     }
     return false;
   }
-  const preview = previews[keyOf(data.approach)];
+  const preview = previews[previewKey(data.approach, data.module)];
   if (!preview || (preview.module && data.module && data.module !== preview.module)) return false;
   if (name === "module_done") {
     setVerdict(preview, PREVIEW_FINAL.includes(data.outcome) ? data.outcome : "unchanged");
@@ -125,6 +129,12 @@ function takePreview(name, data) {
   return false;
 }
 
+/** One preview per approach; in a zip one per approach and module, since the modules of a wave run at the same time. */
+function previewKey(approach, module) {
+  const key = approach || approachesOf(state.job)[0] || "";
+  return isProjectJob(state.job) ? `${key}|${module || ""}` : key;
+}
+
 function placeOf(preview) {
   return [preview.attempt && `deneme ${preview.attempt}`, isNumber(preview.round) && `tur ${preview.round}`].filter(Boolean).join(", ") || "deneme";
 }
@@ -137,6 +147,7 @@ function setVerdict(preview, verdict) {
 
 function renderPreviews() {
   if (isCompareJob(state.job)) renderLanes(state.progress.finished); // compare.js puts each lane's preview in it
+  else if (isProjectJob(state.job)) renderModuleProgress(state.progress.finished); // project.js: in the module rows
   else {
     const preview = Object.values(state.progress.previews || {})[0];
     $("preview").replaceChildren(...(preview ? [previewNode(preview, true)] : []));
@@ -147,6 +158,12 @@ function renderPreviews() {
 function lanePreview(approach) {
   const preview = (state.progress.previews || {})[approach];
   return preview ? previewNode(preview, false) : null;
+}
+
+/** A module row's preview for project.js, or null; once the stopper has decided, the row's outcome says it all. */
+function modulePreview(approach, module) {
+  const preview = (state.progress.previews || {})[previewKey(approach, module)];
+  return preview && !PREVIEW_FINAL.includes(preview.verdict) ? previewNode(preview, false) : null;
 }
 
 function previewNode(preview, open) {
