@@ -110,7 +110,8 @@ def now() -> str:
 def health() -> dict:
     return {
         "docker": shutil.which("docker") is not None,
-        "token_file": Path(".env").is_file(),
+        # the file the engine is given (engine_runner.ENV_FILE), not the .env of the folder the service started in
+        "token_file": Path(os.environ.get("TOOL_ENV_FILE", ".env")).is_file(),
         "schema_version": SCHEMA_VERSION,
     }
 

@@ -38,8 +38,13 @@ def wait(client, job_id, seconds=10):
     raise AssertionError(f"job {job_id} did not finish")
 
 
-def test_health(client):
+def test_health(client, tmp_path, monkeypatch):
     assert client.get("/api/health").json()["schema_version"] == 1
+    token = tmp_path / "token.env"   # the engine's TOOL_ENV_FILE, wherever the service was started (15 December)
+    monkeypatch.setenv("TOOL_ENV_FILE", str(token))
+    assert client.get("/api/health").json()["token_file"] is False
+    token.write_text("CLAUDE_CODE_OAUTH_TOKEN=x")
+    assert client.get("/api/health").json()["token_file"] is True
 
 
 def test_screens_are_served_at_the_root(client):
