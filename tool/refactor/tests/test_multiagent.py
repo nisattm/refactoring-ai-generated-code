@@ -558,8 +558,8 @@ def test_the_evaluation_gives_the_list_of_places(tmp_path):
                                extra=("--findings", str(file)))
     text = kit.seen[0]["findings"]
     assert text.startswith("Source: the evaluation of the submitted code.")
-    assert "Metrics of the module: mean cyclomatic complexity 3.5, mean cognitive complexity 4.0, maintainability " \
-           "index 61.25, duplicated lines 0.0 %, 2 code smells." in text
+    # İlay, 14 December: no module metrics either, only places
+    assert "Metrics" not in text and "maintainability" not in text and "61.25" not in text
     assert "- total (lines 4-9): cyclomatic complexity 3, cognitive complexity 4, smells S11\n" in text
     assert "- S11 Magic number: total, line 6 (PLR2004)" in text
     assert "S22" not in text and "describe" not in text                  # LMS-only smell; another module's hotspot
@@ -602,7 +602,7 @@ def test_without_the_evaluation_the_measurement_gives_the_list(tmp_path):
     text = kit.seen[0]["findings"]
     lines = len(PRICES.splitlines())
     assert text.startswith("Source: the tool's measurement of the original code")
-    assert f"mean cyclomatic complexity {lines / 10}" in text and f"{lines // 10} code smells" in text
+    assert "Metrics" not in text and f"{lines // 10} code smells" not in text       # no module metrics (İlay)
     assert f"- S01 Long Method: {lines // 10} place(s)" in text           # the fake analyzer has counts only
     assert record["modules"]["shop.prices"]["findings"]["source"] == "measurement"
 
@@ -683,7 +683,7 @@ def test_the_measurement_lists_smells_and_complex_functions(tmp_path):
     text = findings.render(found)
     assert "most complex first" in text and "- total (lines 4-40): cyclomatic complexity 12" in text
     assert "- S01 Long Method: total, line 4 (function over 45 lines)" in text
-    assert "Metrics of the module: mean cyclomatic complexity 6.0, 2 code smells." in text
+    assert "Metrics" not in text and "6.0" not in text and "2 code smells" not in text
     empty = findings.render(findings.from_measurement(tmp_path / "none", None, {"name": "x", "path": "x.py"}))
     assert empty.endswith("No specific places were found.\n")
 

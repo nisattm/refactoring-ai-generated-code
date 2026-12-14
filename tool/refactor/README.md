@@ -21,7 +21,7 @@ python tool/refactor/refactor.py <file.py or folder> [--approach single|iterativ
 | `--tests` | tests generated before, in the layout of `tool/testgen` (`<module>/stable/test_<module>.py`, `<module>/claude/stable/...`, `<module>/summary.json`) |
 | (default) | the test generation (`tool/testgen/generate_many.sh`, Şevval) starts in the background on the original code; the stopper waits for it (at most 10 min) |
 | `--no-tests` | no tests: the stopper checks only the public interface |
-| `--findings` | Multi-Agent only (ignored otherwise): the evaluation of the code, the `Submission` of `docs/tool-api.md` 3.1; its `modules[].metrics`, `modules[].smells` and `hotspots` become the list of places. Without it, or when it lists nothing for a module, the tool's own measurement of the original code is used. A file that is not a JSON object is an input error. |
+| `--findings` | Multi-Agent only (ignored otherwise): the evaluation of the code, the `Submission` of `docs/tool-api.md` 3.1; its `modules[].smells` and `hotspots` become the list of places (never `problem_score` or the module's metrics: only places, İlay). Without it, or when it lists nothing for a module, the tool's own measurement of the original code is used. A file that is not a JSON object is an input error. |
 | `--out` | output folder, default `.work/tool/<job id>` (gitignored) |
 
 Exit codes: 0 done, 2 input error, 3 error in the engine (`run_result.json` is still written), 5 stopped by a

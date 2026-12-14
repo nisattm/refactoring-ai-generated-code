@@ -5,12 +5,14 @@ per module, ``experiments/prompts/multiagent-module/analyzer-prep.md``). Its pla
 the code already found:
 
 1. **The evaluation** (``--findings <submission.json>``, the ``Submission`` of docs/tool-api.md 3.1): the module's
-   ``metrics`` and ``smells`` and the ``hotspots`` of the module, in the evaluation's order (worst first). Their
-   ``problem_score`` is never shown to the model (İlay, 13 December): one number invites the model to lower that
-   number instead of improving the code (splitting a function, for example, raises S03).
+   ``smells`` and the ``hotspots`` of the module, in the evaluation's order (worst first). Their ``problem_score``
+   is never shown to the model (İlay, 13 December): one number invites the model to lower that number instead of
+   improving the code (splitting a function, for example, raises S03). For the same reason the module's metrics
+   (mean complexity, maintainability index, duplication %) are not shown either (İlay, 14 December): they point to
+   no place in the code; only places are.
 2. **The tool's own measurement** of the original code, when no evaluation is given or it lists nothing for the
-   module (the analyzer is not yet connected to the service, so ``hotspots`` may be ``[]``): the module's 5 primary
-   metrics (``runresult.file_metrics``), the counted smells of ``smells.csv`` with their place, and the functions of
+   module (the analyzer is not yet connected to the service, so ``hotspots`` may be ``[]``): the counted smells of
+   ``smells.csv`` with their place, and the functions of
    ``functions.csv`` above the analyzer's "high" values (cyclomatic complexity over 10 or cognitive complexity over
    15, docs/tool-api.md section 7), most complex first. Without the analyzer's files only the smell counts per id are
    left.
@@ -34,9 +36,6 @@ SMELL_NAMES = {"S01": "Long Method", "S02": "Large Class", "S03": "Long Paramete
 LMS_ONLY = {"S22"}
 HIGH = {"cc": 10, "cognitive": 15}           # above these a function counts as high (docs/tool-api.md, section 7)
 MAX_SMELLS, MAX_HOTSPOTS = 40, 5
-METRIC_TEXT = (("mean_cc", "mean cyclomatic complexity {}"), ("mean_cognitive", "mean cognitive complexity {}"),
-               ("mi_weighted", "maintainability index {}"), ("duplication_pct", "duplicated lines {} %"),
-               ("smell_count", "{} code smells"))
 SOURCES = {
     "evaluation": "the evaluation of the submitted code.",
     "measurement": "the tool's measurement of the original code (the evaluation gave no findings for this module).",
@@ -181,21 +180,10 @@ def from_measurement(analysis: Path, file_metrics: dict | None, module: dict) ->
             "hotspots": hotspots}
 
 
-def _metrics(metrics: dict | None) -> str:
-    parts = []
-    for key, text in METRIC_TEXT:
-        value = (metrics or {}).get(key)
-        if isinstance(value, (int, float)):
-            parts.append(text.format(round(value, 2) if isinstance(value, float) else value))
-    return ", ".join(parts)
-
-
 def render(found: dict) -> str:
-    """The list of places as the Refactoring subagent reads it (the file ``findings.md`` of a Multi-Agent call)."""
+    """The list of places as the Refactoring subagent reads it (the file ``findings.md`` of a Multi-Agent call).
+    Places only: no ``problem_score`` and no module metrics (see the module docstring)."""
     lines = [f"Source: {SOURCES[found['source']]}"]
-    metrics = _metrics(found.get("metrics"))
-    if metrics:
-        lines.append(f"Metrics of the module: {metrics}.")
     hotspots = found.get("hotspots") or []
     if hotspots:
         lines += ["", "Functions with the most problems, worst first:" if found["source"] == "evaluation" else
