@@ -117,12 +117,12 @@ Doldurulan yer: analizör (İlay). Servis yalnızca saklar ve döner.
 - `lines`: toplam fiziksel satır (satır sınırları buna göre). `sloc`: boş ve yorum satırları hariç; analizör ağırlıkları bununla hesaplar.
 - `smells`: analizörün smell kaydı. `id` (S01…), `name` (okunur ad, İlay'ın sabit ad tablosundan), `rule` (kuralın bu örnekteki değeri, ör. `59 lines`), `path`, `unit` (sınıf adıyla birlikte fonksiyon, ör. `Inventory.restock`; dosya düzeyindeki smell'lerde dosya ya da modül adı, ör. S07 kullanılmayan import, S18 import döngüsü), `line`.
 - **Araçtaki smell kümesi deneylerdekinden farklı:** LMS'e özgü S22 (izin verilen kütüphane listesi) sayılmaz, onun yerine `unsupported_import` problemi kullanılır; S03'ün FastAPI route handler'larına özel işaretlemesi yoktur. Bu yüzden araçtaki `smell_count` deney sonuçlarıyla doğrudan karşılaştırılmaz.
-- `problems`: `{"code": "...", "message": "...", "path": "..."}` listesi; zip'te bir modülün sorunuysa `module` de vardır. Kodlar: `not_python`, `syntax_error`, `unsupported_import`, `too_many_lines`, `empty`, `not_text`; zip'te ayrıca `bad_zip`, `too_large`. Zip'te projenin kendi paketlerinden yapılan importlar `unsupported_import` sayılmaz.
+- `problems`: `{"code": "...", "message": "...", "path": "..."}` listesi; zip'te bir modülün sorunuysa `module` de vardır. Kodlar: `not_python`, `syntax_error`, `unsupported_import`, `too_many_lines`, `empty`, `not_text` (UTF-8 olmayan dosya; yüklemede de zip'te de `201` ile döner); zip'te ayrıca `bad_zip` (okunamayan, bozuk ya da şifreli zip), `too_large`, `duplicate_name` (yalnızca büyük/küçük harfle ayrılan iki dosya: Windows'ta aynı dosya), `bad_module_name` (import edilemeyen ad: `my-pkg/a.py`, `1st.py`). Zip'te projenin kendi paket ve modül adlarından (her derinlikte; `src` düzeni ve yan yana betikler dahil) yapılan importlar `unsupported_import` sayılmaz. Zip'te tek modül için satır sınırı yoktur (bölüm 8'deki 1.000 satır tek dosya içindir); sınır seçilen modüllerin toplamıdır.
 - `modules[]` zip'te ayrıca `supported` ve `problems` taşır.
 - `hotspots`: en sorunlu 5 fonksiyon, `problem_score`'a göre azalan. `line` ve `end_line` ile arayüz fonksiyonu kodda işaretler; `problem_score_parts` "neden bu fonksiyon?" sorusunu cevaplar.
 - `problem_score_version`: formül değişince artar; önbellek anahtarına girer.
 - `problem_score_parts` iki biçimde gelir: fonksiyonda `cc`, `cognitive`, `smells`, `duplication`; modülde `functions` (fonksiyon puanlarının 5'i aşan kısımlarının toplamı), `duplication`, `module_smells` (bkz. bölüm 7).
-- `suggested_modules`: zip'te en sorunlu 3 seçilebilir modül (analizörün `problem_score`'u gelene kadar geçici olarak en uzun 3 modül); tek dosyada o modül.
+- `suggested_modules`: zip'te en sorunlu 3 seçilebilir modül (analizörün `problem_score`'u gelene kadar geçici olarak en uzun modüller), toplamları seçim sınırını (3.000 satır) aşmayacak şekilde; tek dosyada o modül.
 - `imports`: modülün import ettiği, aynı projedeki modüller (paralel çalıştırma kararı için).
 
 ### 3.2 `Job`
@@ -265,7 +265,7 @@ data: {"approach": "single", "module": "inventory", "step": "stopper", "attempt"
 
 ## 5. Hatalar
 
-Uçlar hata durumunda şu biçimi döner:
+Uçlar hata durumunda şu biçimi döner (FastAPI'nin kendi hataları da: bilinmeyen adres `404 not_found`, fazla form alanı ya da dosya `400 invalid_request`):
 
 ```json
 {"error": {"code": "submission_not_found", "message": "No submission with this id", "details": {}}}

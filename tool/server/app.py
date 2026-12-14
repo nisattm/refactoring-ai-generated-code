@@ -2,6 +2,7 @@
 import asyncio
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import os
 import queue
@@ -19,6 +20,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from tool.server import engine_runner, intake
 
@@ -66,6 +68,15 @@ class ApiError(Exception):
 def api_error(_: Request, error: ApiError) -> JSONResponse:
     body = {"error": {"code": error.code, "message": error.message, "details": error.details}}
     return JSONResponse(status_code=error.http_status, content=body)
+
+
+@app.exception_handler(StarletteHTTPException)
+def http_error(_: Request, error: StarletteHTTPException) -> JSONResponse:
+    """FastAPI's own errors (unknown address, too many form fields or files) in the format of section 5."""
+    code = {400: "invalid_request", 404: "not_found", 405: "method_not_allowed", 413: "too_large"}.get(
+        error.status_code, "http_error")
+    body = {"error": {"code": code, "message": str(error.detail), "details": {}}}
+    return JSONResponse(status_code=error.status_code, content=body, headers=getattr(error, "headers", None))
 
 
 @app.exception_handler(RequestValidationError)
@@ -116,30 +127,39 @@ UPLOAD_BODY = {
 async def create_submission(request: Request) -> dict:
     """Pasted code (JSON) or an uploaded .py or .zip (multipart, field ``file``); docs/tool-api.md, 2.1."""
     if request.headers.get("content-type", "").startswith("multipart/form-data"):
-        try:
-            form = await request.form(max_files=1, max_fields=5)
-        except AssertionError as error:  # Starlette asks for python-multipart only when a form is read
+        if importlib.util.find_spec("python_multipart") is None and importlib.util.find_spec("multipart") is None:
             raise ApiError(503, "multipart_unavailable", "Install python-multipart to upload files",
-                           hint="python -m pip install python-multipart") from error
+                           hint="python -m pip install python-multipart")
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > intake.MAX_UPLOAD_BYTES + 64 * 1024:  # the form adds a little
+            raise ApiError(413, "too_large", f"At most {intake.MAX_UPLOAD_BYTES // 2**20} MB")
+        form = await request.form(max_files=1, max_fields=5)
         upload = form.get("file")
         if upload is None or isinstance(upload, str):
             raise ApiError(400, "invalid_request", "The form needs a file in the field 'file'")
         data = await upload.read(intake.MAX_UPLOAD_BYTES + 1)
         if len(data) > intake.MAX_UPLOAD_BYTES:
             raise ApiError(413, "too_large", f"At most {intake.MAX_UPLOAD_BYTES // 2**20} MB")
-        filename = Path(upload.filename or "main.py").name or "main.py"
+        filename = safe_filename(upload.filename)
         if filename.lower().endswith(".zip"):
             return save_project(data, filename)
         try:
             code = data.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            raise ApiError(400, "invalid_request", "The file is not UTF-8 text") from None
+        except UnicodeDecodeError:  # as in a zip: kept, but not supported
+            return save_file(data.decode("utf-8", errors="replace"), filename, source="file",
+                             problems=[intake.problem("not_text", "The file is not UTF-8 text", filename)])
         return save_file(code, filename, source="file")
     try:
         body = PasteIn.model_validate(await request.json())
     except ValueError as error:  # bad JSON or a missing field
         raise ApiError(400, "invalid_request", "The request body is not valid", error=str(error)[:500]) from None
-    return save_file(body.code, Path(body.filename).name or "main.py", source="paste")
+    return save_file(body.code, safe_filename(body.filename), source="paste")
+
+
+def safe_filename(name: str | None) -> str:
+    """A file name only, never a path: ``../../x.py`` is ``x.py``; an empty name, ``.`` or ``..`` is ``main.py``."""
+    name = Path((name or "").replace("\\", "/")).name
+    return name if name not in ("", ".", "..") and intake.safe_part(name) else "main.py"
 
 
 def new_submission(source: str, filename: str, kind: str) -> dict:
@@ -157,15 +177,13 @@ def new_submission(source: str, filename: str, kind: str) -> dict:
 
 
 def store(submission: dict) -> dict:
-    folder = DATA / "submissions" / submission["submission_id"]
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "submission.json").write_text(json.dumps(submission, indent=2), encoding="utf-8")
+    write_json(DATA / "submissions" / submission["submission_id"] / "submission.json", submission)
     return submission
 
 
-def save_file(code: str, filename: str, source: str) -> dict:
+def save_file(code: str, filename: str, source: str, problems: list[dict] | None = None) -> dict:
     """One file: one module, named after the file (filename is a name only, never a path)."""
-    problems = intake.problems_of(code, filename)
+    problems = problems if problems is not None else intake.problems_of(code, filename)
     submission = new_submission(source, filename, "file") | {
         "code_hash": "sha256:" + hashlib.sha256(code.encode("utf-8")).hexdigest(),
         "lines": len(code.splitlines()),
@@ -176,7 +194,8 @@ def save_file(code: str, filename: str, source: str) -> dict:
     }
     folder = DATA / "submissions" / submission["submission_id"]
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / filename).write_text(code, encoding="utf-8")
+    # bytes as they came: write_text would turn every "\n" into "\r\n" on Windows, and "\r\n" into "\r\r\n"
+    (folder / filename).write_bytes(code.encode("utf-8"))
     return store(submission)
 
 
@@ -197,11 +216,35 @@ def get_submission(submission_id: str) -> dict:
     return load_submission(submission_id)
 
 
+def retry(action, tries: int = 10, wait_s: float = 0.05):
+    """On Windows a file being read cannot be replaced, and a file being replaced cannot be read for a moment
+    (PermissionError, WinError 5); a few tries 50 ms apart get past it (Nisa, review of #263)."""
+    for attempt in range(tries):
+        try:
+            return action()
+        except PermissionError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(wait_s)
+
+
+def read_json(file: Path) -> dict:
+    return retry(lambda: json.loads(file.read_text(encoding="utf-8")))
+
+
+def write_json(file: Path, data: object) -> None:
+    """Write through a temporary file, so readers never see a half-written file."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    temporary = file.with_name(f"{file.name}.{threading.get_ident()}.tmp")
+    temporary.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    retry(lambda: os.replace(temporary, file))
+
+
 def load_submission(submission_id: str) -> dict:
     file = DATA / "submissions" / submission_id / "submission.json"
     if not submission_id.startswith("sub_") or not file.is_file():
         raise ApiError(404, "submission_not_found", "No submission with this id")
-    return json.loads(file.read_text(encoding="utf-8"))
+    return read_json(file)
 
 
 # ---------------------------------------------------------------- jobs (docs/tool-api.md, 2.2 and 3.2)
@@ -214,15 +257,11 @@ def load_job(job_id: str) -> dict:
     file = job_folder(job_id) / "job.json"
     if not job_id.startswith("job_") or not file.is_file():
         raise ApiError(404, "job_not_found", "No job with this id")
-    return json.loads(file.read_text(encoding="utf-8"))
+    return read_json(file)
 
 
 def save_job(job: dict) -> None:
-    folder = job_folder(job["job_id"])
-    folder.mkdir(parents=True, exist_ok=True)
-    temporary = folder / "job.json.tmp"
-    temporary.write_text(json.dumps(job, indent=2), encoding="utf-8")
-    temporary.replace(folder / "job.json")  # readers never see a half-written file
+    write_json(job_folder(job["job_id"]) / "job.json", job)
 
 
 def update_job(job_id: str, **fields: object) -> dict:
@@ -255,7 +294,7 @@ def cache_key(code_hash: str, modules: list[str], approaches: list[str], model: 
 
 def cache_index() -> dict:
     file = DATA / "cache.json"
-    return json.loads(file.read_text(encoding="utf-8")) if file.is_file() else {}
+    return read_json(file) if file.is_file() else {}
 
 
 def remember(job: dict) -> None:
@@ -266,8 +305,7 @@ def remember(job: dict) -> None:
     with LOCK:
         index = cache_index()
         index[job["cache_key"]] = job["job_id"]
-        DATA.mkdir(parents=True, exist_ok=True)
-        (DATA / "cache.json").write_text(json.dumps(index, indent=2), encoding="utf-8")
+        write_json(DATA / "cache.json", index)
 
 
 @app.post("/api/jobs", status_code=202)
