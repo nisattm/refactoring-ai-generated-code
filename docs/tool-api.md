@@ -59,7 +59,7 @@ Değerlendirme bu istekte, senkron olarak yapılır (tek dosyada saniyeler, zip'
 
 | Alan | Değerler | Not |
 |---|---|---|
-| `mode` | `quick`, `compare` | `compare` üç yaklaşımı birden koşar; `approach` yok sayılır |
+| `mode` | `quick`, `compare` | `compare` üç yaklaşımı birden koşar; `approach` yok sayılır. İlk yaklaşım testleri üretir; kalan ikisi aynı testlerle yan yana çalışır (en fazla `TOOL_PARALLEL_APPROACHES`, varsayılan 2). |
 | `approach` | `single`, `iterative`, `multiagent` | `quick` için zorunlu; varsayılan `single`. Motorun henüz çalıştıramadığı yaklaşım hızlı modda `400 approach_not_available` ile reddedilir; karşılaştırmada ise iş başlar ve o yaklaşım `failed` (`not_available`) olarak döner, iş önbelleğe girmez. |
 | `model` | `sonnet`, `haiku`, `opus` | Varsayılan `sonnet` (Sonnet 5.5); `haiku` arayüzde "hızlı" |
 | `modules` | modül adları | Tek dosyada tek modül; zip'te boşsa `suggested_modules` kullanılır |
@@ -155,7 +155,7 @@ Doldurulan yer: analizör (İlay). Servis yalnızca saklar ve döner.
 | `running` | Çalışıyor |
 | `waiting_quota` | Kota doldu; `resets_at`'ten 1 dk sonra (yoksa 15 dk sonra) kendiliğinden kuyruğa döner ve baştan çalışır |
 | `done` | Bitti (sonuç `runs` içinde; bazı modüller değişmeden kalmış olabilir) |
-| `failed` | Sistem hatası (Docker, token, beklenmeyen hata); `error` dolu |
+| `failed` | Sistem hatası (Docker, token, beklenmeyen hata) ya da süre aşımı; `error` dolu. Bir yaklaşımın motoru `TOOL_ENGINE_TIMEOUT_S`'den (varsayılan 60 dk) uzun sürerse iptal dosyası alır, 1 dk sonra hâlâ çalışıyorsa durdurulur ve iş `timeout` hatasıyla biter. |
 | `cancelled` | Kullanıcı durdurdu |
 
 `quick` işinde `runs` tek eleman, `compare` işinde üç eleman (`single`, `iterative`, `multiagent`).
@@ -232,10 +232,15 @@ Doldurulan yer: motorun genel giriş noktası (Fatima) ve hafif ölçüm.
 ### 3.6 `Health`
 
 ```json
-{"docker": true, "token_file": true, "quota": {"state": "ok", "resets_at": null}, "running_containers": 1, "max_containers": 3}
+{"docker": true, "token_file": true, "engine": "real", "approaches": ["single", "iterative", "multiagent"],
+ "quota": {"state": "ok", "resets_at": null}, "running_jobs": 1, "queued_jobs": 0, "max_jobs": 3, "schema_version": 1}
 ```
 
-`quota.state`: `ok`, `low`, `exhausted`.
+- `docker`: Docker motoru cevap veriyor mu (`docker info`; en fazla 30 sn'de bir sorulur), yalnızca kurulu olması yetmez.
+- `token_file`: motorun token dosyası (`TOOL_ENV_FILE`, varsayılan `.env`) var mı.
+- `engine`: `real` (motor) ya da `fake` (sahte sonuçlar); `approaches`: motorun şu an çalıştırabildiği yaklaşımlar.
+- `quota.state`: `ok` ya da `exhausted` (kota bekleyen bir iş var; `resets_at` en erken açılış). `low` için kullanım bilgisi gerekir, şimdilik yok.
+- `running_jobs`, `queued_jobs`, `max_jobs`: aynı anda en fazla `max_jobs` iş çalışır (`TOOL_MAX_CONTAINERS`, varsayılan 3).
 
 ## 4. İlerleme olayları (SSE)
 

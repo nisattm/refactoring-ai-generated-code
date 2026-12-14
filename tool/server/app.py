@@ -7,6 +7,7 @@ import json
 import os
 import queue
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -105,11 +106,37 @@ def now() -> str:
 
 @app.get("/api/health")
 def health() -> dict:
+    """docs/tool-api.md, 3.6: can jobs run, and how busy is the service."""
+    jobs = [read_json(file) for file in (DATA / "jobs").glob("job_*/job.json")]
+    waiting = sorted(job.get("resets_at") or "" for job in jobs if job["status"] == "waiting_quota")
     return {
-        "docker": shutil.which("docker") is not None,
-        "token_file": Path(".env").is_file(),
+        "docker": docker_running(),
+        "token_file": Path(engine_runner.ENV_FILE).is_file(),
+        "engine": ENGINE,
+        "approaches": list(available_approaches()),
+        "quota": {"state": "exhausted" if waiting else "ok", "resets_at": (waiting[0] or None) if waiting else None},
+        "running_jobs": sum(job["status"] == "running" for job in jobs),
+        "queued_jobs": sum(job["status"] == "queued" for job in jobs),
+        "max_jobs": MAX_CONTAINERS,
         "schema_version": SCHEMA_VERSION,
     }
+
+
+DOCKER_CHECK: dict[str, float | bool] = {"at": 0.0, "ok": False}
+
+
+def docker_running() -> bool:
+    """Is the Docker engine answering (not only installed)? Asked at most every 30 s; ``docker info`` is slow."""
+    if time.monotonic() - DOCKER_CHECK["at"] > 30:
+        ok = False
+        if shutil.which("docker"):
+            try:
+                ok = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"], capture_output=True,
+                                    timeout=10).returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                ok = False
+        DOCKER_CHECK.update(at=time.monotonic(), ok=ok)
+    return bool(DOCKER_CHECK["ok"])
 
 
 UPLOAD_BODY = {
