@@ -12,7 +12,7 @@ Araç yerel çalışır: servis ve sayfa yalnızca bu bilgisayardan açılır (`
 | İmaj `refactoring-env` | `docker build -t refactoring-env .` ([`environment.md`](environment.md)) |
 | İmaj `refactoring-pynguin` | `docker build -t refactoring-pynguin tool/testgen` |
 | Git for Windows (`sh`, `xargs`) | `C:\Program Files\Git\usr\bin` var; servis motorun PATH'ine kendisi ekler |
-| Bilgisayarda Python 3.12+, `fastapi` ve `uvicorn` | `python -m pip install --user fastapi==0.162.0 uvicorn==0.54.0` (imajdaki sürümler) |
+| Bilgisayarda Python 3.12+, `fastapi`, `uvicorn` ve `python-multipart` | `python -m pip install --user fastapi==0.162.0 uvicorn==0.54.0 python-multipart` (ilk ikisi imajdaki sürümler; `python-multipart` dosya ve zip yüklemek için) |
 | Token dosyası `.env` (repo kökünde, commit edilmez) | `Test-Path .env` |
 
 Gerçek motor kendi içinde `docker run` çalıştırdığı için **gerçek motorla servis Docker içinde değil, bilgisayarda çalışır** (`refactoring-env` içinde `docker` komutu yok).
