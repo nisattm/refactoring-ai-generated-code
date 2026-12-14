@@ -1,7 +1,8 @@
 "use strict";
 /* Screens of the refactoring tool, Stage 1 (Week 8): input, evaluation, progress and result of one file. Stage 2 is in
    compare.js (three approaches side by side), history.js (history list, browser notification), hunks.js (accept or
-   reject each change) and preview.js (an attempt's diff before the stopper decides); those files are loaded after this one and use its helpers.
+   reject each change) and preview.js (an attempt's diff before the stopper decides); Stage 3 in project.js (a project
+   in a zip: module list, order, progress and result per module); those files are loaded after this one and use its helpers.
    Contract: docs/tool-api.md (schema_version 1). Every value comes from the service; fields it does not fill yet
    (metrics, hotspots, smells until the analyzer is connected) are shown as empty, never guessed. Plain JavaScript,
    no build step. Monaco's diff editor is loaded from a CDN on the result screen only; offline, a plain diff is shown. */
@@ -31,6 +32,7 @@ const PROBLEM_TEXT = {
   unsupported_import: "Standart kütüphane dışında bir modül kullanılıyor. Konteynerlerde ağ olmadığı için yalnızca standart kütüphane desteklenir.",
   too_many_lines: "1.000 satır sınırı aşıldı.",
   empty: "Kod boş.",
+  not_text: "Dosya UTF-8 metin değil.",
 };
 
 const REASON_TEXT = {
@@ -50,6 +52,8 @@ const ERROR_TEXT = {
   unknown_module: "Seçilen modül bu kodda yok.",
   invalid_request: "Geçersiz istek.",
   too_large: "Kod çok büyük.",
+  multipart_unavailable: "Serviste dosya yükleme kapalı: python-multipart kurulu değil (python -m pip install python-multipart).",
+  not_utf8: "Dosya UTF-8 metin değil.",
   docker_unavailable: "Docker çalışmıyor. Docker Desktop'ı açıp yeniden deneyin.",
   token_missing: "Claude token dosyası (.env) bulunamadı.",
   job_finished: "İş zaten bitmişti.",
@@ -206,10 +210,11 @@ class ApiError extends Error {
 async function api(method, path, body) {
   let response;
   try {
+    const form = body instanceof FormData; // an upload: the browser writes the multipart header itself
     response = await fetch(API + path, {
       method,
-      headers: body === undefined ? {} : {"Content-Type": "application/json"},
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: body === undefined || form ? {} : {"Content-Type": "application/json"},
+      body: body === undefined || form ? body : JSON.stringify(body),
     });
   } catch {
     throw new ApiError(0, "network", "");
@@ -335,17 +340,41 @@ function updateLineCount() {
   $("line-note").hidden = !over;
 }
 
+// The .py file opened last: while its text and name are unchanged it is sent as an upload (docs/tool-api.md, 2.1)
+let opened = null;
+let multipartMissing = false; // the service answered 503 multipart_unavailable: .py files go as JSON from then on
+
 function openFile(file) {
   if (!file) return;
+  if (/\.zip$/i.test(file.name)) return chooseZip(file); // project.js
   const reader = new FileReader();
   reader.onload = () => {
+    clearZip(); // project.js: the file replaces a chosen zip
     $("code").value = reader.result; // UTF-8; a byte order mark is dropped by the reader
     $("filename").value = file.name;
+    opened = {file, text: $("code").value, name: file.name}; // the textarea's value: its line breaks are \n
     updateLineCount();
     hideNotice();
   };
   reader.onerror = () => showNotice("Dosya okunamadı.");
   reader.readAsText(file, "utf-8");
+}
+
+/** An opened .py file as an upload (multipart) while it is unchanged, else the text as a paste (JSON). Without
+    python-multipart the service answers an upload with 503 multipart_unavailable: then JSON. */
+async function submitPython(code, filename) {
+  if (opened && !multipartMissing && opened.text === code && opened.name === filename) {
+    const form = new FormData();
+    form.append("file", opened.file, filename);
+    try {
+      return (await api("POST", "/submissions", form)).data;
+    } catch (error) {
+      if (error.code === "invalid_request" && /UTF-8/.test(error.message)) throw new ApiError(400, "not_utf8");
+      if (error.code !== "multipart_unavailable") throw error;
+      multipartMissing = true;
+    }
+  }
+  return (await api("POST", "/submissions", {code, filename})).data;
 }
 
 async function evaluate() {
@@ -356,12 +385,15 @@ async function evaluate() {
   button.textContent = "Değerlendiriliyor…";
   hideNotice();
   try {
-    // a .py file is sent like a paste: the service takes JSON only for now (multipart: docs/tool-api.md, 2.1)
-    const {data: submission} = await api("POST", "/submissions", {code, filename});
+    if (zipChosen()) { // project.js
+      await evaluateZip();
+      return;
+    }
+    const submission = await submitPython(code, filename);
     storeCode(submission.submission_id, code);
     showEvaluation(submission, code);
   } catch (error) {
-    showNotice(errorText(error));
+    showNotice(error.code === "too_large" ? "Dosya 20 MB'den büyük." : errorText(error));
   } finally {
     button.disabled = false;
     button.textContent = "Değerlendir";
@@ -385,20 +417,26 @@ function showEvaluation(submission, code) {
   setHash("sub", submission.submission_id);
   show("evaluation");
 
-  const meta = [submission.filename, isNumber(submission.lines) && `${INTEGER.format(submission.lines)} satır`,
+  const project = isProject(submission); // project.js: a zip
+  const modules = Array.isArray(submission.modules) ? submission.modules : [];
+  const meta = [submission.filename, project && `${INTEGER.format(modules.length)} modül`,
+                isNumber(submission.lines) && `${INTEGER.format(submission.lines)} satır`,
                 isNumber(submission.sloc) && `${INTEGER.format(submission.sloc)} SLOC`,
                 isNumber(submission.evaluation_s) && `değerlendirme ${duration(submission.evaluation_s)}`];
   $("eval-meta").textContent = meta.filter(Boolean).join(" · ");
 
+  // in a project a module's own problems are in the module list; here only those of the whole zip
   const problems = (Array.isArray(submission.problems) ? submission.problems : [])
+    .filter((problem) => !project || !problem.module)
     .map((problem) => ({...problem, line: problemLine(problem)}));
   const box = $("eval-problems");
   box.replaceChildren();
   box.hidden = submission.supported !== false && !problems.length;
   if (!box.hidden) {
-    box.append(el("h3", {text: "Bu kod refactor edilemez"}),
+    box.append(el("h3", {text: project ? "Bu proje refactor edilemez" : "Bu kod refactor edilemez"}),
+               project && !problems.length ? el("p", {text: "Seçilebilen modül yok; nedenleri listede."}) : null,
                el("ul", null, problems.map((problem) => el("li", null,
-                 el("span", {text: PROBLEM_TEXT[problem.code] || `Sorun: ${problem.code}`}),
+                 el("span", {text: (project && PROJECT_PROBLEM_TEXT[problem.code]) || PROBLEM_TEXT[problem.code] || `Sorun: ${problem.code}`}),
                  problem.message && el("code", {class: "detail", text: problem.line
                    ? `satır ${problem.line}: ${problem.message.replace(/^line \d+: /, "")}` : problem.message})))));
   }
@@ -412,18 +450,36 @@ function showEvaluation(submission, code) {
   $("eval-metrics").hidden = unsupported; // unsupported code is not measured
   $("eval-empty").hidden = Boolean(metrics) || unsupported;
 
-  const marked = problems.filter((p) => isNumber(p.line)).map((p) => p.line);
-  renderCode($("eval-code"), code, marked);
   const hotspots = Array.isArray(submission.hotspots) ? submission.hotspots : [];
-  $("eval-code-note").textContent = code != null && hotspots.length ? "Seçilen fonksiyon kodda işaretlenir" : "";
+  $("eval-modules").hidden = !project || !modules.length;
+  $("order-panel").hidden = !project || !modules.length;
+  $("eval-grid").hidden = project && !modules.length; // a zip that could not be read: only its problems
+  if (project) {
+    renderProject(submission); // project.js: the module list, the selection, the order and a module's code
+  } else {
+    const marked = problems.filter((p) => isNumber(p.line)).map((p) => p.line);
+    $("eval-code-title").textContent = "Kod";
+    $("eval-code").setAttribute("aria-label", "Kod, satır numaralarıyla");
+    renderCode($("eval-code"), code, marked);
+    $("eval-code-note").textContent = code != null && hotspots.length ? "Seçilen fonksiyon kodda işaretlenir" : "";
+  }
   const notMeasured = unsupported ? "Desteklenmeyen kod ölçülmez." : "Ölçüm yok.";
   renderHotspots(hotspots, metrics ? "Fonksiyon bulunmadı." : notMeasured);
   renderSmells(submission, metrics ? "Kod kokusu bulunmadı." : notMeasured);
 
-  const refactor = $("refactor");
-  refactor.disabled = submission.supported === false;
-  refactor.title = refactor.disabled ? "Bu kod desteklenmiyor" : "";
+  updateRefactor();
   showChoice(); // compare.js: one approach, or the three of a comparison
+}
+
+/** "Refactor et" is on for supported code; in a project also only with 1 to 3.000 lines selected (project.js). */
+function updateRefactor() {
+  const submission = state.submission;
+  const refactor = $("refactor");
+  const blocked = !submission ? "Kod yok"
+    : submission.supported === false ? (isProject(submission) ? "Bu proje desteklenmiyor" : "Bu kod desteklenmiyor")
+    : isProject(submission) ? selectionProblem() : "";
+  refactor.disabled = Boolean(blocked);
+  refactor.title = blocked || "";
 }
 
 /** The line of a problem: its `line`, or for a syntax error the number in its message ("line 3: ..."). */
@@ -479,6 +535,7 @@ function renderHotspots(hotspots, emptyText) {
     button.addEventListener("click", () => {
       for (const other of list.querySelectorAll(".hotspot")) other.setAttribute("aria-pressed", "false");
       button.setAttribute("aria-pressed", "true");
+      if (isProject(state.submission)) openModule(spot.module, spot.path); // project.js: the hotspot's module first
       highlight($("eval-code"), spot.line, spot.end_line);
       showReason(spot);
     });
@@ -519,7 +576,10 @@ function renderSmells(submission, emptyText) {
       el("td", {text: smell.unit || smell.path || ""}),
       el("td", {class: "num", text: isNumber(smell.line) ? smell.line : ""}));
     if (isNumber(smell.line)) {
-      const mark = () => highlight($("eval-code"), smell.line, smell.line);
+      const mark = () => {
+        if (isProject(state.submission)) openModule(null, smell.path); // project.js: the smell's module first
+        highlight($("eval-code"), smell.line, smell.line);
+      };
       row.addEventListener("click", mark);
       row.addEventListener("keydown", (event) => { if (event.key === "Enter") mark(); });
     }
@@ -533,6 +593,8 @@ function renderSmells(submission, emptyText) {
 async function startJob() {
   const submission = state.submission;
   if (!submission || submission.supported === false) return;
+  const project = isProject(submission);
+  if (project && selectionProblem()) return; // project.js: none selected, or over 3.000 lines
   const button = $("refactor");
   button.disabled = true;
   hideNotice();
@@ -540,6 +602,8 @@ async function startJob() {
     const {status, data: job} = await api("POST", "/jobs", {
       submission_id: submission.submission_id, mode: compareChosen() ? "compare" : "quick", approach: selected("approach"),
       model: selected("model"),
+      // a zip: the selected modules in the engine's order (project.js); a file has one module, chosen by the service
+      ...(project ? {modules: selectedModules()} : {}),
     });
     state.job = job;
     trackJob(job); // history.js: notify when it finishes
@@ -547,9 +611,14 @@ async function startJob() {
     if (status === 200 || FINISHED.includes(job.status)) showResult(job);
     else showProgress(job);
   } catch (error) {
-    showNotice(errorText(error));
+    const details = error.details || {};
+    const unknown = Array.isArray(details.modules) ? details.modules.join(", ") : "";
+    showNotice(error.code === "too_large" && project
+      ? `Seçilen modüller ${isNumber(details.lines) ? INTEGER.format(details.lines) + " satır" : "çok uzun"}; sınır ${INTEGER.format(SELECTED_MAX_LINES)} satır.`
+      : error.code === "unknown_module" && project ? `Bu modül projede yok ya da seçilemez${unknown ? `: ${unknown}` : ""}.`
+      : errorText(error));
   } finally {
-    button.disabled = submission.supported === false;
+    updateRefactor();
   }
 }
 
@@ -573,10 +642,10 @@ function showProgress(job) {
   state.shownResult = null;
   state.progress = {status: job.status, resetsAt: null, tests: {}, step: null, attempt: 1, module: null,
                     outcome: null, finished: null, lost: false, reviewed: false, returned: false,
-                    lanes: {}}; // lanes: compare.js
+                    lanes: {}, modules: {}}; // lanes: compare.js; modules: project.js
   setHash("job", job.job_id);
   show("progress");
-  $("progress-meta").textContent = [job.filename, approachesOf(job).map(approachLabel).join(", "),
+  $("progress-meta").textContent = [job.filename, moduleCount(job), approachesOf(job).map(approachLabel).join(", "),
                                     MODEL_TEXT[job.model] || job.model].filter(Boolean).join(" · ");
   $("event-log").replaceChildren();
   $("preview").replaceChildren(); // preview.js
@@ -584,6 +653,7 @@ function showProgress(job) {
   startClock(job);
   renderProgress();
   openStream(job.job_id);
+  if (isProjectJob(job)) loadOrder(job); // project.js: the modules' order needs the evaluation's imports
 }
 
 function startClock(job) {
@@ -624,6 +694,7 @@ function openStream(jobId) {
     }
     if (takePreview(name, data)) return; // preview.js: an attempt's diff before the stopper decides
     trackLane(name, data); // compare.js: the lane of the event's approach
+    trackModule(name, data); // project.js: the row of the event's module
     handler(data);
   });
   on("status", onStatus);
@@ -711,9 +782,12 @@ function trackEvent(target, name, data) {
 function onStep(data) {
   trackEvent(state.progress, "step", data);
   const compared = isCompareJob(state.job) && typeof data.approach === "string";
-  const progress = compared ? laneOf(data.approach) : state.progress; // compare.js has tracked the lane already
+  const project = isProjectJob(state.job) && typeof data.module === "string";
+  // compare.js and project.js have tracked the lane and the module already
+  const progress = project ? moduleProgress(data.approach, data.module) : compared ? laneOf(data.approach) : state.progress;
   const attempt = `deneme ${progress.attempt}`;
-  const who = compared ? `${APPROACH_TEXT[data.approach] || data.approach}: ` : "";
+  const whose = [compared && (APPROACH_TEXT[data.approach] || data.approach), project && data.module].filter(Boolean);
+  const who = whose.length ? `${whose.join(", ")}: ` : "";
   const text = {
     refactor: progress.returned ? `İnceleme geri gönderdi, yeniden düzenleniyor (${attempt})` : `Claude düzenliyor (${attempt})`,
     review: `İnceleniyor (${attempt})`,
@@ -773,14 +847,17 @@ function renderProgress() {
     : tests.some((t) => t.status === "failed") ? "error"
     : tests.every((t) => t.status === "done") ? "done" : "active";
   const coverage = tests.map((t) => t.coverage).filter(isNumber);
+  const project = isProjectJob(state.job); // project.js: coverage and the steps per module are in the module rows
   const steps = [
     {label: testState === "done" ? "Testler hazır" : "Testler üretiliyor", state: testState,
-     detail: coverage.length ? `Satır kapsamı ${coverage.map((c) => number(c, {percent: true})).join(", ")}`
+     detail: project && tests.length ? testsReadyText()
+       : coverage.length ? `Satır kapsamı ${coverage.map((c) => number(c, {percent: true})).join(", ")}`
        : testState === "error" ? "Test üretimi başarısız"
        : testState === "pending" && finished ? "bilgi gelmedi" : ""},
   ];
   const compared = isCompareJob(state.job);
   if (compared) steps.push(compareSummaryStep(finished)); // compare.js: every approach has its own lane
+  else if (project) steps.push(modulesSummaryStep(finished, approachesOf(state.job)[0])); // project.js
   else steps.push(...approachSteps(progress, finished, approachesOf(state.job)[0]));
   steps.push({label: "Bitti", state: !finished ? "pending" : finished === "done" ? "done" : "error",
               detail: finished && finished !== "done" ? STATUS_TEXT[finished] : ""});
@@ -790,6 +867,8 @@ function renderProgress() {
   renderStepList($("steps"), steps);
   $("lanes").hidden = !compared;
   if (compared) renderLanes(finished);
+  $("module-progress").hidden = !project || compared; // in a comparison every lane has its module rows
+  if (project && !compared) renderModuleProgress(finished); // project.js
   $("cancel").hidden = Boolean(finished);
 }
 
@@ -883,7 +962,7 @@ async function showResult(job) {
   show("result");
 
   const started = Date.parse(job.started_at || job.created_at), finished = Date.parse(job.finished_at);
-  const meta = [job.filename, approachesOf(job).map(approachLabel).join(", "), MODEL_TEXT[job.model] || job.model,
+  const meta = [job.filename, moduleCount(job), approachesOf(job).map(approachLabel).join(", "), MODEL_TEXT[job.model] || job.model,
                 !Number.isNaN(started) && !Number.isNaN(finished) && !job.cached && `süre ${clock((finished - started) / 1000)}`];
   $("result-meta").textContent = meta.filter(Boolean).join(" · ");
   $("result-engine").textContent = job.engine_version ? `Motor sürümü: ${job.engine_version}` : "";
@@ -916,6 +995,10 @@ async function showResult(job) {
     } catch { /* the result is shown without it */ }
   }
   if (render !== state.renders || state.screen !== "result") return; // the screen changed while waiting
+  if (isProjectJob(job)) {
+    renderProjectResult(job, container, submission); // project.js: a list of modules, each opens its result
+    return;
+  }
   const original = (submission && typeof submission.original_code === "string") ? submission.original_code : storedCode(job.submission_id);
   if (isCompareJob(job)) {
     renderCompare(job, container, original); // compare.js: three cards side by side
@@ -946,7 +1029,7 @@ function hasModules(job) {
 function renderModule(job, run, module, original) {
   const outcome = module.outcome;
   const card = el("article", {class: "panel module"});
-  const file = module.path || ((job.modules || []).length <= 1 && job.filename) || `${module.module}.py`;
+  const file = module.path || ((job.modules || []).length <= 1 && !isProjectJob(job) && job.filename) || `${module.module}.py`;
   card.append(el("div", {class: "module-head"},
     el("h3", {text: file}),
     el("span", {class: `badge ${outcome === "accepted" ? "good" : outcome ? "bad" : ""}`, text: OUTCOME_TEXT[outcome] || outcome || "—"}),
@@ -1153,7 +1236,7 @@ function renderDiff(module, file, original) {
 
   let modified = typeof module.refactored_code === "string" ? module.refactored_code : null;
   let why = "";
-  if (original == null) why = "Orijinal kod bu sekmede yok";
+  if (original == null) why = isProjectJob(state.job) ? "Projenin orijinal kodu servisten gelmiyor" : "Orijinal kod bu sekmede yok";
   else if (modified == null && files) {
     modified = applyPatch(original, files);
     if (modified == null) why = "Fark orijinal koda uygulanamadı (satırlar eşleşmiyor)";
@@ -1469,7 +1552,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("new-code").addEventListener("click", () => {
     setHash(null);
     show("input");
-    $("code").focus();
+    if (!zipChosen()) $("code").focus(); // project.js: with a zip chosen the text box is hidden
   });
   $("notice-close").addEventListener("click", hideNotice);
   window.addEventListener("hashchange", route); // an address typed by hand; setHash uses replaceState, so no loop

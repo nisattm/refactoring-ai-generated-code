@@ -10,9 +10,10 @@
   <script src="history.js" defer></script>
   <script src="hunks.js" defer></script>
   <script src="preview.js" defer></script>
+  <script src="project.js" defer></script>
 </head>
 <body>
-  <!-- Screens of the refactoring tool, Stages 1 and 2 (Week 8). Contract: docs/tool-api.md. One screen is shown at a time. -->
+  <!-- Screens of the refactoring tool, Stages 1 to 3 (Week 8). Contract: docs/tool-api.md. One screen is shown at a time. -->
   <header class="topbar">
     <div class="brand">
       <h1>RefactorIt</h1>
@@ -40,26 +41,39 @@
       <div class="screen-head">
         <div>
           <h2 id="input-title">Kod</h2>
-          <p class="meta">Tek Python dosyası · yalnızca standart kütüphane · en fazla 1.000 satır</p>
+          <p class="meta">Python dosyası ya da proje zip'i · yalnızca standart kütüphane</p>
         </div>
       </div>
       <div class="input-grid">
-        <div class="panel editor-panel">
+        <div id="editor-panel" class="panel editor-panel">
           <div class="editor-toolbar">
-            <label class="filename">Dosya adı
+            <label id="filename-label" class="filename">Dosya adı
               <input id="filename" type="text" value="main.py" spellcheck="false" autocomplete="off">
             </label>
             <div class="toolbar-buttons">
               <button type="button" id="open-file">Dosya aç</button>
               <input type="file" id="file-input" accept=".py,text/x-python" hidden>
-              <button type="button" disabled title="Proje (zip) yükleme henüz yok">
-                Zip yükle <span class="soon">yakında</span>
-              </button>
+              <button type="button" id="open-zip">Zip yükle</button>
+              <input type="file" id="zip-input" accept=".zip,application/zip,application/x-zip-compressed" hidden>
             </div>
           </div>
           <textarea id="code" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"
                     aria-label="Python kodu" aria-describedby="line-count line-note"
-                    placeholder="Python kodunu yapıştırın"></textarea>
+                    placeholder="Python kodunu yapıştırın ya da .py / .zip dosyasını buraya bırakın"></textarea>
+          <!-- a chosen zip takes the text box's place (project.js) -->
+          <div id="zip-box" class="zip-box" hidden>
+            <div class="zip-file">
+              <span class="zip-tag">ZIP</span>
+              <span id="zip-name" class="zip-name"></span>
+              <span id="zip-size" class="muted"></span>
+              <button type="button" id="zip-clear" class="ghost small">Kaldır</button>
+            </div>
+            <ul class="plain hint">
+              <li>Yalnızca .py dosyaları açılır; her dosya bir modüldür. Test dosyaları ve <code>__init__.py</code> modül değildir.</li>
+              <li>Proje en fazla 10.000 satır; refactor için seçilen modüller toplam en fazla 3.000 satır.</li>
+              <li>Modülleri değerlendirmeden sonra seçersiniz.</li>
+            </ul>
+          </div>
           <div class="editor-foot">
             <span id="line-count" class="line-count" aria-live="polite">0 / 1.000 satır</span>
             <span id="line-note" class="line-note" hidden>Sınır 1.000 satır.</span>
@@ -135,15 +149,34 @@
       <div id="eval-problems" class="problems" hidden></div>
       <div id="eval-metrics" class="metric-row"></div>
       <p id="eval-empty" class="empty" hidden>Ölçüm sonucu yok: analizör sonuç vermedi.</p>
-      <div class="eval-grid">
+      <!-- a project (zip): its modules, to select for the refactoring (project.js) -->
+      <div id="eval-modules" class="panel modules-panel" hidden>
+        <div class="panel-head">
+          <h3>Modüller</h3>
+          <div class="selection">
+            <span id="selection-lines" class="selection-lines" aria-live="polite"></span>
+            <button type="button" id="select-suggested" class="ghost small">Önerilenleri seç</button>
+            <button type="button" id="select-none" class="ghost small">Seçimi temizle</button>
+          </div>
+        </div>
+        <p id="selection-note" class="line-note" hidden></p>
+        <div id="module-table" class="table-wrap"></div>
+        <p id="suggested-note" class="hint"></p>
+      </div>
+      <div id="eval-grid" class="eval-grid">
         <div class="panel code-panel">
           <div class="panel-head">
-            <h3>Kod</h3>
+            <h3 id="eval-code-title">Kod</h3>
             <span id="eval-code-note" class="muted"></span>
           </div>
           <div id="eval-code" class="code-view" tabindex="0" aria-label="Kod, satır numaralarıyla"></div>
         </div>
         <div class="side">
+          <div id="order-panel" class="panel" hidden>
+            <h3>Çalışma sırası</h3>
+            <ol id="order" class="order"></ol>
+            <p class="hint">Bir modül, onu import eden seçili modüllerden sonra düzenlenir; onların testleri de koşulur. Aynı adımdakiler birbirini import etmez, aynı anda çalışır.</p>
+          </div>
           <div class="panel">
             <h3>En sorunlu 5 fonksiyon</h3>
             <ol id="hotspots" class="hotspots"></ol>
@@ -183,6 +216,7 @@
         <ol id="steps" class="steps" aria-label="Adımlar"></ol>
       </div>
       <div id="preview"></div>
+      <div id="module-progress" class="panel" hidden></div>
       <p id="leave-note" class="hint">Sayfa kapansa da iş sürer; Geçmiş'ten açılır.</p>
       <div id="lanes" class="lanes" hidden></div>
       <details class="panel log">

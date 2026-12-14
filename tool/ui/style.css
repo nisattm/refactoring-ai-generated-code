@@ -775,3 +775,120 @@ table.history tbody tr:hover { background: var(--surface-2); }
   .hunk-item label { white-space: normal; }
   .screen-head .actions { width: 100%; }
 }
+
+/* ---------------------------------------------------------------- Stage 3: a project in a zip */
+
+/* input: a .py or .zip dropped on the editor; the chosen zip in the text box's place */
+.editor-panel.is-drop { outline: 1px dashed var(--accent-fg); outline-offset: -1px; background: var(--accent-bg); }
+.zip-box { display: flex; flex-direction: column; gap: 0.6rem; min-height: 62vh; padding: 0.75rem; background: var(--code-bg); }
+.zip-file { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; padding: 0.5rem 0.6rem; background: var(--surface-2); border: 1px solid var(--border-strong); }
+.zip-tag { padding: 0 0.35rem; border: 1px solid var(--accent-fg); color: var(--accent-fg); font: 600 10.5px/18px var(--mono); letter-spacing: 0.04em; }
+.zip-name { font: 12.5px var(--mono); color: var(--text-strong); overflow-wrap: anywhere; }
+.zip-file button { margin-left: auto; }
+.zip-box .plain li + li { margin-top: 0.2rem; }
+
+/* evaluation: the module list */
+.modules-panel { padding: 0; }
+.modules-panel > .panel-head { flex-wrap: wrap; margin: 0; padding: 0.45rem 0.75rem; border-bottom: 1px solid var(--border); align-items: center; }
+.modules-panel > .hint, .modules-panel > .line-note { padding: 0.4rem 0.75rem; }
+.modules-panel > .line-note { border-bottom: 1px solid var(--border); background: var(--bad-bg); font-size: 12px; }
+.selection { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem 0.6rem; }
+.selection-lines { font: 12px var(--mono); font-variant-numeric: tabular-nums; color: var(--text-strong); }
+.selection-lines.is-over { color: var(--bad); font-weight: 700; }
+.table-wrap { overflow-x: auto; }
+table.modules, table.result-modules, table.module-grid { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+table.modules th, table.result-modules thead th, table.module-grid thead th {
+  text-align: left; color: var(--muted); font-weight: 600; font-size: 11px; letter-spacing: 0.04em; padding: 0.35rem 0.6rem;
+  border-bottom: 1px solid var(--border); white-space: nowrap;
+}
+table.modules td, table.result-modules td, table.result-modules tbody th, table.module-grid td, table.module-grid tbody th, table.module-grid tfoot th {
+  padding: 0.35rem 0.6rem; border-bottom: 1px solid var(--border); vertical-align: top; text-align: left; font-weight: 400;
+}
+table.modules .num, table.result-modules .num { text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+table.modules td.pick { width: 1.5rem; padding-right: 0; }
+table.modules td.pick input { margin-top: 0.2rem; }
+table.modules tr.is-chosen { background: rgba(47, 111, 222, 0.06); }
+table.modules tr.is-open, table.result-modules tr.is-open, table.module-grid tr.is-open { box-shadow: inset 2px 0 0 var(--accent-fg); background: var(--accent-bg); }
+table.modules tr.is-unsupported .module-name, table.modules tr.is-unsupported td.num { color: var(--muted); }
+.module-name { font-size: 12.5px; color: var(--text-strong); overflow-wrap: anywhere; }
+.module-path { display: block; font: 11px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.tag.suggested { border-color: #24406b; color: var(--accent-fg); }
+table.modules td.imports { font-size: 12px; }
+code.import { color: var(--muted); }
+code.import.is-chosen { color: var(--text); }
+table.modules td.state { min-width: 9rem; font-size: 12px; }
+
+/* evaluation: the order of the selected modules, and a module's facts in the code panel */
+.order { list-style: none; margin: 0 0 0.5rem; padding: 0; border: 1px solid var(--border); }
+.order li { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr); gap: 0.5rem; padding: 0.35rem 0.5rem; }
+.order li + li { border-top: 1px solid var(--border); }
+.order li.empty { display: block; border: none; padding: 0; }
+.order:has(> li.empty) { border: none; }
+.order-step { font: 600 12px/20px var(--mono); color: var(--accent-fg); text-align: center; border: 1px solid #24406b; height: 20px; }
+.order-modules { overflow-wrap: anywhere; line-height: 20px; }
+.order-modules code { color: var(--text-strong); }
+.module-info { padding: 0.75rem; font-family: var(--sans); font-size: 12.5px; }
+.module-info dl { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: 0.35rem 0.75rem; margin: 0 0 0.75rem; }
+.module-info dt { color: var(--muted); }
+.module-info dd { margin: 0; overflow-wrap: anywhere; }
+
+/* progress: a row per module (in a comparison inside each lane) */
+#module-progress .panel-head { align-items: baseline; }
+.module-rows { list-style: none; margin: 0; padding: 0; }
+.module-row {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, auto) minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 0.6rem;
+  padding: 0.35rem 0;
+}
+.module-row + .module-row { border-top: 1px solid var(--border); }
+.module-row .step-dot { justify-self: center; width: 9px; height: 9px; border: 1px solid #555; background: var(--surface); }
+.module-row.is-active .step-dot { border-color: var(--accent-fg); background: var(--accent-fg); animation: pulse 1.4s ease-in-out infinite; }
+.module-row.is-done .step-dot { border-color: var(--good); background: var(--good); }
+.module-row.is-error .step-dot { border-color: var(--bad); background: var(--bad); }
+.module-row-name { color: var(--text-strong); overflow-wrap: anywhere; }
+.module-row-status { color: var(--muted); font-size: 12px; }
+.module-row.is-done .module-row-status { color: var(--good); }
+.module-row.is-error .module-row-status { color: var(--bad); }
+.module-row-wave { color: #6a6a6a; font: 11px var(--mono); white-space: nowrap; }
+.module-row .preview { grid-column: 2 / -1; margin-top: 0.4rem; font-size: 12px; }
+.lane .module-row { grid-template-columns: 1.25rem minmax(0, 1fr) auto; }
+.lane .module-row-status { grid-column: 2 / -1; grid-row: 2; }
+@media (prefers-reduced-motion: reduce) { .module-row.is-active .step-dot { animation: none; } }
+
+/* result: modules of one approach; modules × approaches in a comparison */
+table.result-modules tr.is-empty { color: var(--muted); }
+table.result-modules tr.is-clickable:hover, table.module-grid tbody tr:hover { background: var(--surface-2); }
+.project-detail { display: flex; flex-direction: column; gap: 0.75rem; }
+table.module-grid thead th .tech { margin-left: 0.4rem; }
+table.module-grid tfoot th, table.module-grid tfoot td { border-bottom: none; border-top: 1px solid var(--border-strong); color: var(--text-strong); }
+.module-open, .cell-open { display: flex; flex-direction: column; align-items: flex-start; gap: 0.15rem; width: 100%; min-height: 0; padding: 0.2rem 0.3rem;
+                           border: 1px solid transparent; background: transparent; text-align: left; white-space: normal; }
+.module-open:hover:not(:disabled), .cell-open:hover:not(:disabled) { background: var(--surface-3); border-color: var(--border-strong); }
+.cell-open[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent-fg); }
+
+@media (max-width: 640px) {
+  /* module tables become one block per module, as the history */
+  table.modules, table.modules tbody, table.modules tr, table.modules td,
+  table.result-modules, table.result-modules tbody, table.result-modules tr, table.result-modules td, table.result-modules tbody th,
+  table.module-grid, table.module-grid tbody, table.module-grid tfoot, table.module-grid tr, table.module-grid td, table.module-grid th { display: block; }
+  table.modules thead, table.result-modules thead, table.module-grid thead { display: none; }
+  table.modules tr, table.result-modules tr, table.module-grid tr { border-bottom: 1px solid var(--border); padding: 0.35rem 0; position: relative; }
+  table.modules td, table.result-modules td, table.result-modules tbody th, table.module-grid td, table.module-grid th { border: none; padding: 0.12rem 0.75rem; }
+  table.modules td[data-label], table.result-modules td[data-label], table.module-grid td[data-label] {
+    display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: 0.5rem; text-align: left;
+  }
+  table.modules td[data-label]::before, table.result-modules td[data-label]::before, table.module-grid td[data-label]::before {
+    content: attr(data-label); color: var(--muted); font-size: 11px; font-family: var(--sans);
+  }
+  table.modules td.pick { position: absolute; left: 0.75rem; top: 0.5rem; padding: 0; }
+  table.modules td.name { padding-left: 2.1rem; }
+  table.modules td.metric-cell { display: none; } /* shown on wider screens; a module's facts panel has them all */
+  table.modules td.state { min-width: 0; }
+  .module-row { grid-template-columns: 1.25rem minmax(0, 1fr) auto; }
+  .module-row-status { grid-column: 2 / -1; grid-row: 2; }
+  .module-info dl { grid-template-columns: minmax(0, 1fr); gap: 0.1rem; }
+  .module-info dd { margin-bottom: 0.35rem; }
+  .zip-box { min-height: 45vh; }
+}
