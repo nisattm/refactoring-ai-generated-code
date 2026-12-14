@@ -121,17 +121,21 @@ def run(job_id: str) -> None:
             continue
         out = folder / "runs" / approach
         out.mkdir(parents=True, exist_ok=True)
-        if tests_folder is None:
-            for module in job["modules"]:
-                svc.emit(job_id, "tests", module=module, status="running")
+        # the first approach generates the tests: each module's "tests ready" goes out as soon as its summary is
+        # written, not when the whole approach ends (first real run, 15 Dec: 30-45 s of "Testler üretiliyor" after
+        # the tests were there; in a compare job it would last the whole first approach)
+        pending = set(job["modules"]) if tests_folder is None else set()
+        for module in sorted(pending):
+            svc.emit(job_id, "tests", module=module, status="running")
         result, code = run_engine(svc, job_id, command(source, approach, job["model"], job["modules"], out,
-                                                       tests_folder, job_id, findings), out)
+                                                       tests_folder, job_id, findings), out, pending)
         if tests_folder is None:
             tests_folder = out / "tests"
             tests = tests_of(tests_folder, job["modules"])
             svc.update_job(job_id, tests=tests)
-            for module, entry in tests.items():
-                svc.emit(job_id, "tests", module=module, status=entry["status"], line_coverage=entry["line_coverage"])
+            for module in [m for m in job["modules"] if m in pending]:   # the ones not reported while it ran
+                svc.emit(job_id, "tests", module=module, status=tests[module]["status"],
+                         line_coverage=tests[module]["line_coverage"])
         if result is None:
             raise RuntimeError(f"the engine wrote no run_result.json (exit code {code}); see {out}")
         runs.append(result)
@@ -156,15 +160,18 @@ def run(job_id: str) -> None:
             return
 
 
-def run_engine(svc, job_id: str, cmd: list[str], out: Path) -> tuple[dict | None, int]:
-    """Start the engine, forward its events, pass a cancel on; returns its ``run_result.json`` and exit code."""
+def run_engine(svc, job_id: str, cmd: list[str], out: Path, pending: set[str] | None = None) -> tuple[dict | None, int]:
+    """Start the engine, forward its events, pass a cancel on; returns its ``run_result.json`` and exit code.
+    ``pending``: modules whose generated tests are awaited; each is reported (and removed) once its summary is there."""
     events = out / "events.jsonl"
+    pending = pending if pending is not None else set()
     with (out / "engine.out").open("w", encoding="utf-8") as log:
         process = subprocess.Popen(cmd, cwd=REPO, env=environment(), stdout=log, stderr=subprocess.STDOUT)
         forwarded, cancel_sent = 0, False
         while True:
             finished = process.poll() is not None
             forwarded = forward(svc, job_id, events, forwarded)
+            report_tests(svc, job_id, out / "tests", pending)
             if finished:
                 break
             if not cancel_sent and (svc.STOP.is_set() or svc.load_job(job_id)["status"] == "cancelled"):
@@ -175,6 +182,19 @@ def run_engine(svc, job_id: str, cmd: list[str], out: Path) -> tuple[dict | None
         return json.loads((out / "run_result.json").read_text(encoding="utf-8")), process.returncode
     except (OSError, ValueError):
         return None, process.returncode
+
+
+def report_tests(svc, job_id: str, folder: Path, pending: set[str]) -> None:
+    """The modules of ``pending`` whose ``summary.json`` is complete: into the job's ``tests`` and out as events."""
+    for module in sorted(pending):
+        try:   # written at the end of the module's generation; a half-written file is read at the next poll
+            json.loads((folder / module / "summary.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        entry = tests_of(folder, [module])[module]
+        svc.update_job(job_id, tests={**(svc.load_job(job_id).get("tests") or {}), module: entry})
+        svc.emit(job_id, "tests", module=module, status=entry["status"], line_coverage=entry["line_coverage"])
+        pending.discard(module)
 
 
 def forward(svc, job_id: str, events: Path, done: int) -> int:
