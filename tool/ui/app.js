@@ -537,10 +537,12 @@ function renderHotspots(hotspots, emptyText) {
   }
   for (const spot of hotspots.slice(0, 5)) {
     const lines = isNumber(spot.line) ? `satır ${spot.line}${isNumber(spot.end_line) ? "–" + spot.end_line : ""}` : "";
+    // in a zip the same function name can be in any module: say which file it is in
+    const file = isProject(state.submission) ? spot.path || spot.module : null;
     const button = el("button", {type: "button", class: "hotspot", "aria-pressed": "false"},
       el("span", {class: "hotspot-name", text: spot.unit || "?"}),
       el("span", {class: "hotspot-score", text: `puan ${number(spot.problem_score)}`}),
-      el("span", {class: "hotspot-meta", text: [lines, isNumber(spot.cc) && `CC ${spot.cc}`,
+      el("span", {class: "hotspot-meta", text: [file, lines, isNumber(spot.cc) && `CC ${spot.cc}`,
                                                 isNumber(spot.cognitive) && `bilişsel ${spot.cognitive}`].filter(Boolean).join(" · ")}));
     button.addEventListener("click", () => {
       for (const other of list.querySelectorAll(".hotspot")) other.setAttribute("aria-pressed", "false");
@@ -571,7 +573,8 @@ function showReason(spot) {
 function renderSmells(submission, emptyText) {
   const smells = (Array.isArray(submission.modules) ? submission.modules : [])
     .flatMap((module) => (Array.isArray(module.smells) ? module.smells : []))
-    .sort((a, b) => (a.line || 0) - (b.line || 0));
+    .sort((a, b) => String(a.path || "").localeCompare(String(b.path || "")) || (a.line || 0) - (b.line || 0));
+  const project = isProject(submission); // in a zip, the file of each smell (a module's smells stay together)
   const box = $("smells");
   box.replaceChildren();
   if (!smells.length) {
@@ -583,7 +586,8 @@ function renderSmells(submission, emptyText) {
       el("td", null, el("code", {text: smell.id || ""})),
       el("td", {text: smell.name_tr || smell.name || ""}),  // name_tr: İlay's Turkish names; name stays English
       el("td", {text: smell.rule || ""}),
-      el("td", {text: smell.unit || smell.path || ""}),
+      el("td", null, project && smell.path ? el("span", {class: "module-path", text: smell.path}) : null,
+         smell.unit || (project ? "" : smell.path) || ""),
       el("td", {class: "num", text: isNumber(smell.line) ? smell.line : ""}));
     if (isNumber(smell.line)) {
       const mark = () => {
