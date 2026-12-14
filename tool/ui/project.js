@@ -264,9 +264,14 @@ function renderModuleTable() {
     el("tbody", null, rows)));
 }
 
+/** A module that does not parse imports nothing for the service (codemap.import_edges): its imports are unknown. */
+function importsUnknown(module) {
+  return Array.isArray(module.problems) && module.problems.some((p) => p.code === "syntax_error" || p.code === "not_text");
+}
+
 function importList(module) {
   const imports = Array.isArray(module.imports) ? module.imports : [];
-  if (!imports.length) return el("span", {class: "muted", text: "—"});
+  if (!imports.length) return el("span", {class: "muted", text: importsUnknown(module) ? "bilinmiyor" : "—"});
   return imports.flatMap((name, i) => [i ? ", " : null, el("code", {class: "import", "data-import": name, text: name})]);
 }
 
@@ -324,7 +329,7 @@ function renderModuleInfo(submission, module) {
     ["Satır", isNumber(module.lines) ? INTEGER.format(module.lines) : "—"],
     ["Durum", problems.length ? problems.map((p) => el("span", {class: "bad-text block", text: moduleProblemText(p)}))
                               : el("span", {class: usable ? null : "muted", text: usable ? "Seçilebilir" : "Seçilemez"})],
-    ["Import ettikleri", names(imports, "projeden import yok")],
+    ["Import ettikleri", names(imports, importsUnknown(module) ? "bilinmiyor (kod okunamadı)" : "projeden import yok")],
     ["Onu import edenler", names(importers, "yok")],
     ["Sorun puanı", number(module.problem_score)],
     ["Metrikler", metrics ? METRICS.map((m) => `${m.name} ${number(metrics[m.key], m)}`).join(" · ") : el("span", {class: "muted", text: "Ölçüm yok."})],
