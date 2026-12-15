@@ -63,6 +63,13 @@ docker run --rm --network none -v "$PWD/tool/testgen:/tool:ro" -w /tmp refactori
 - At most `CLAUDE_MAX` Claude calls run at once over the **whole job** (default 3, Işıl): `generate_many.sh` gives all modules one set of slots.
 - `summary.json` starts with the fields of `docs/tool-api.md` 3.3 (`status`, `plan`, `kept`, `dropped`, `line_coverage`, `coverage_warning`, `seconds`); `coverage_warning` is true below `COVERAGE_WARNING` % line coverage (default 60). `claude.calls` gives every call's seconds, exit code, tokens and USD, `claude.usd` their sum. The file is written at once at the end (the engine waits for it to parse). If `generate.sh` stops early (or is stopped), it still writes a `summary.json` with `"status": "failed"` and an `error` text, so the engine does not wait for it.
 
+### Robustness (review of #260, 15 December)
+
+- **Stopping.** Every container carries the labels `testgen.job` and `testgen.module`. On SIGTERM (the engine) or Ctrl+C, `generate.sh` stops its background steps, removes its containers with `docker rm -f` and frees its Claude slots at once; the long steps run in the background so the stop does not wait for them. `generate_many.sh` starts no new module, writes a stop file the running modules check between their steps, and removes every container of the job. Exit code 143 (SIGTERM) or 130 (Ctrl+C); the failed `summary.json` says `"error": "stopped (signal) after N s"`.
+- **Cost of a call that did not finish.** `claude.calls[].usd_complete` is false when Claude Code gave no cost (time limit, stop); `claude.usd_complete` is false if any started call is missing its cost, so `claude.usd` is then a lower bound. Costs are rounded to 4 decimals.
+- **Waiting for a slot** is limited to `SLOT_WAIT_MAX` seconds (default 600); then the batch is given up (`"exit": "slot_timeout"`).
+- The scripts print their usage line when arguments are missing.
+
 ## Several modules at once (`generate_many.sh`)
 
 For a zip or a folder with several modules (task 5): `generate.sh` runs for each module in its own process, at most `PARALLEL` at once (default 3).

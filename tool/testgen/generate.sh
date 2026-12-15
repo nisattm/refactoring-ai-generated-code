@@ -10,7 +10,13 @@
 # the tests always run without network.
 #
 # Output: <out>/stable/ (Pynguin), <out>/claude/stable/ (Claude), <out>/summary.json
+# Stopping (SIGTERM from the engine, Ctrl+C): the containers of this module are removed at once, the
+# Claude calls waiting for a slot give up, and a failed summary.json is written (Nisa, review of #260).
 set -eu
+if [ $# -lt 3 ]; then
+  echo "usage: sh tool/testgen/generate.sh <code folder> <module name> <output folder> [pynguin seconds]" >&2
+  exit 2
+fi
 # Windows (Git's sh): pwd -W gives C:/Users/... for the Docker mounts; /c/Users/... mounts an empty folder
 # with MSYS_NO_PATHCONV=1 on some machines (13 December). Elsewhere pwd -W fails and pwd is used.
 export MSYS_NO_PATHCONV=1
@@ -31,9 +37,15 @@ MAX_TESTS=${MAX_TESTS:-4}             # tests per function asked of Claude (outp
 CLAUDE_MAX=${CLAUDE_MAX:-3}           # Claude calls of the whole job at once (Işıl, 13 December)
 CLAUDE_TIMEOUT=${CLAUDE_TIMEOUT:-150} # seconds per call
 COVERAGE_WARNING=${COVERAGE_WARNING:-60}  # line coverage below this: coverage_warning (docs/tool-api.md 3.3)
+SLOT_WAIT_MAX=${SLOT_WAIT_MAX:-600}   # seconds a Claude call waits for a free slot, then it gives up
+# Every container of this script carries these labels, so that a stop can remove exactly them.
+# generate_many.sh gives all modules of a job the same TESTGEN_JOB.
+TESTGEN_JOB=${TESTGEN_JOB:-tg-$$-$(date +%s)}
+export TESTGEN_JOB
+LABELS="--label testgen.job=$TESTGEN_JOB --label testgen.module=$MODULE"
 NAME=$(echo "$MODULE" | tr . _)
 nonet() {   # helper scripts and tests: no network, read-only code; a function, so paths with spaces stay whole
-  docker run --rm -i --network none --read-only --tmpfs /tmp --tmpfs /home/gen:rw,mode=1777 \
+  docker run --rm -i $LABELS --network none --read-only --tmpfs /tmp --tmpfs /home/gen:rw,mode=1777 \
     -v "$TOOL:/tool:ro" -v "$CODE:/code:ro" -v "$OUT:/out" -w /tmp "$TEST_IMAGE" "$@"
 }
 
@@ -42,11 +54,34 @@ start=$(date +%s)
 # Whatever happens, there is a summary at the end: a failed one if the script stops early (Fatima, 13 Dec)
 finish() {
   [ -s "$OUT/summary.json" ] && return 0
-  printf '{"status": "failed", "plan": null, "kept": {"pynguin": 0, "claude": 0}, "dropped": 0, "line_coverage": null, "coverage_warning": true, "seconds": %s, "total_seconds": %s, "error": "generate.sh stopped before the end; see the log of %s"}\n' \
-    "$(( $(date +%s) - start ))" "$(( $(date +%s) - start ))" "$MODULE" > "$OUT/summary.json"
+  printf '{"status": "failed", "plan": null, "kept": {"pynguin": 0, "claude": 0}, "dropped": 0, "line_coverage": null, "coverage_warning": true, "seconds": %s, "total_seconds": %s, "error": "%s"}\n' \
+    "$(( $(date +%s) - start ))" "$(( $(date +%s) - start ))" \
+    "${stopped:-generate.sh stopped before the end; see the log of $MODULE}" > "$OUT/summary.json"
 }
 trap finish EXIT
-trap 'exit 143' TERM INT   # stopped by the engine or Ctrl+C: still write the failed summary
+pids=""   # background processes of this script (Pynguin step, Claude calls)
+stop() {  # $1: exit code. Stop what still runs, then exit (the EXIT trap writes the failed summary)
+  trap - TERM INT
+  stopped="stopped (signal) after $(( $(date +%s) - start )) s"
+  : > "$OUT/.stop"
+  [ -n "$pids" ] && kill $pids 2>/dev/null
+  ids=$(docker ps -q --filter "label=testgen.job=$TESTGEN_JOB" --filter "label=testgen.module=$MODULE" 2>/dev/null)
+  [ -n "$ids" ] && docker rm -f $ids > /dev/null 2>&1
+  for d in "${CLAUDE_SLOTS:-/nonexistent}"/*; do   # slots held by the calls of this module
+    [ -f "$d/owner" ] && [ "$(cat "$d/owner")" = "$OUT" ] && rm -rf "$d"
+  done
+  exit "$1"
+}
+trap 'stop 143' TERM
+trap 'stop 130' INT
+rm -f "$OUT/.stop"
+# A long step runs in the background and the script waits for it: a stop is then handled at once, not after
+# the step (a stop in the Pynguin step used to wait for the end of Pynguin).
+background() { "$@" & pids="$pids $!"; wait $!; }
+# between the steps: stopped from outside (generate_many.sh writes TESTGEN_STOP for the whole job)?
+check_stop() {
+  if [ -n "${TESTGEN_STOP:-}" ] && [ -e "$TESTGEN_STOP" ]; then stop 143; fi
+}
 [ -f "$ENV_FILE" ] || { echo "token file $ENV_FILE not found (docs/environment.md, 4a)"; exit 2; }
 if [ -z "${CLAUDE_SLOTS:-}" ]; then   # run alone: own slots, cleared from an earlier interrupted run
   CLAUDE_SLOTS=$OUT/.claude-slots
@@ -54,8 +89,9 @@ if [ -z "${CLAUDE_SLOTS:-}" ]; then   # run alone: own slots, cleared from an ea
 fi
 
 # 1. Pynguin + stable tests
-sh "$TOOL/run_pynguin.sh" "$CODE" "$MODULE" "$OUT" "$SECONDS_MAX" > "$OUT/run_pynguin.out" 2>&1 || true
+background sh "$TOOL/run_pynguin.sh" "$CODE" "$MODULE" "$OUT" "$SECONDS_MAX" > "$OUT/run_pynguin.out" 2>&1 || true
 t1=$(date +%s)
+check_stop
 
 # 2. Targets for Claude (uncovered functions, or all of them: plan B)
 rm -rf "$OUT/claude"
@@ -73,22 +109,34 @@ fi
 #    BATCH functions, in parallel, but at most CLAUDE_MAX calls of the whole job at once. The slots are
 #    folders in CLAUDE_SLOTS (mkdir is atomic); generate_many.sh gives all modules the same folder.
 claude_call() {
+  waited=0
   while :; do
+    # a stop of this module or of the whole job (generate_many.sh writes <job out>/.stop)
+    if [ -e "$OUT/.stop" ] || { [ -n "${TESTGEN_STOP:-}" ] && [ -e "$TESTGEN_STOP" ]; }; then
+      echo stopped > "$OUT/claude/status_$1"
+      return 0
+    fi
     slot=1
     while [ "$slot" -le "$CLAUDE_MAX" ]; do
       if mkdir "$CLAUDE_SLOTS/$slot" 2>/dev/null; then
-        docker run --rm --env-file "$ENV_FILE" -e DISABLE_AUTOUPDATER=1 \
+        echo "$OUT" > "$CLAUDE_SLOTS/$slot/owner"   # so that a stop of this module frees its slots
+        docker run --rm $LABELS --env-file "$ENV_FILE" -e DISABLE_AUTOUPDATER=1 \
           -v "$CODE:/work/code:ro" -v "$OUT/claude:/work/out" -w /work "$CLAUDE_IMAGE" \
           timeout "$CLAUDE_TIMEOUT" claude -p "$(cat "$OUT/claude/prompt_$1.txt")" --model "$MODEL" \
             --tools Read,Write --allowedTools Read,Write --permission-mode dontAsk --output-format json \
           > "$OUT/claude/claude_$1.json" 2> "$OUT/claude/claude_$1.err"
         echo $? > "$OUT/claude/status_$1"
-        rmdir "$CLAUDE_SLOTS/$slot"
+        rm -rf "$CLAUDE_SLOTS/$slot"
         return 0
       fi
       slot=$((slot + 1))
     done
+    if [ "$waited" -ge "$SLOT_WAIT_MAX" ]; then
+      echo slot_timeout > "$OUT/claude/status_$1"
+      return 0
+    fi
     sleep 1
+    waited=$((waited + 1))
   done
 }
 
@@ -96,8 +144,9 @@ if [ "$n" -gt 0 ]; then
   set +e
   mkdir -p "$CLAUDE_SLOTS"
   i=1
-  while [ "$i" -le "$n" ]; do claude_call "$i" & i=$((i + 1)); done
+  while [ "$i" -le "$n" ]; do claude_call "$i" & pids="$pids $!"; i=$((i + 1)); done
   wait
+  check_stop
   nonet python /tool/claude_tests.py --code /code --module "$MODULE" --out /out/claude --merge > /dev/null
   set -e
   if [ -s "$OUT/claude/test_${NAME}_claude.py" ]; then
@@ -106,6 +155,7 @@ if [ "$n" -gt 0 ]; then
   fi
 fi
 t2=$(date +%s)
+check_stop
 
 # 4. Combined coverage of the stable tests and the summary
 dirs=""
@@ -138,7 +188,10 @@ for i in range(1, int(batches) + 1):
         "batch": i, "exit": int(status) if status and status.lstrip("-").isdigit() else status,
         "timed_out": status == "124", "is_error": answer.get("is_error"),
         "seconds": round(answer["duration_ms"] / 1000, 1) if answer.get("duration_ms") else None,
-        "usd": answer.get("total_cost_usd"),
+        # the cost of a call is only known when Claude Code answered; a call stopped by its time limit or by a
+        # stop has cost something that is not known (usd null, usd_complete false; Nisa, review of #260)
+        "usd": round(answer["total_cost_usd"], 4) if answer.get("total_cost_usd") is not None else None,
+        "usd_complete": answer.get("total_cost_usd") is not None and status == "0",
         "tokens": {k: usage.get(k) for k in ("input_tokens", "output_tokens", "cache_creation_input_tokens",
                                              "cache_read_input_tokens")},
     })
@@ -157,6 +210,7 @@ print(json.dumps({
     "pynguin": {"tests_kept": pyn and pyn["tests_kept"], "line_coverage": pyn and pyn["line_coverage"], "seconds": int(pyn_s)},
     "claude": {"targets": len(load("claude/targets.json") or []), "batches": int(batches), "calls": calls,
                "usd": round(sum(c["usd"] or 0 for c in calls), 4),
+               "usd_complete": all(c["usd_complete"] or c["exit"] in ("stopped", "slot_timeout") for c in calls),
                "tests_generated": cl and cl["tests_generated"], "tests_kept": cl and cl["tests_kept"],
                "tests_dropped": cl and cl["tests_dropped"], "seconds": int(claude_s),
                # batches left out of the joined file: they did not parse or an import failed (claude_tests.merge)
