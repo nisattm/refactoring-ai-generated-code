@@ -163,7 +163,11 @@ Doldurulan yer: analizör (İlay). Servis yalnızca saklar ve döner.
 
 ### 3.3 `tests` (üretilen testler)
 
-Doldurulan yer: test üretimi (Şevval), modül başına `summary.json`'dan. Testler bir kez üretilir ve aynı işteki bütün yaklaşımlar tarafından kullanılır.
+Doldurulan yer: test üretimi (Şevval), modül başına `summary.json`'dan. Testler bir kez üretilir ve aynı işteki bütün yaklaşımlar tarafından kullanılır. Üretilen testler kod ve motor sürümü başına saklanır (`TOOL_DATA/tests/`); aynı kodla gelen sonraki iş (başka bir yaklaşım ya da model) bu testleri yeniden kullanır, test üretimi atlanır (15 Aralık).
+
+Gerçek motorda test üretimi kod değerlendirilirken başlar (önerilen modüller için; `TOOL_PREGENERATE_TESTS=0` kapatır): kullanıcı değerlendirme ekranını okurken testler hazırlanır. Bu sırada başlatılan iş refactor'a hemen başlar, stopper testleri bekler (motorun `--tests-wait` seçeneği). Kod hiç refactor edilmese de test üretiminin Claude çağrıları harcanmış olur (`gradebook.py` için yaklaşık 0,55 USD). Erken üretim yarıda biterse iş testsiz devam eder (modülün `status` alanı `failed`).
+
+Test üretiminin servis ayarları: `TOOL_PYNGUIN_SECONDS` (Pynguin'in modül başına arama süresi, varsayılan 30), `TOOL_TESTGEN_BATCH` (bir Claude test çağrısındaki fonksiyon sayısı, varsayılan 3), `TOOL_TESTGEN_CLAUDE_MAX` (bir işin aynı anda en fazla Claude test çağrısı, varsayılan 6). Bu ayarlar önbellek anahtarına girmez.
 
 ```json
 {
@@ -260,7 +264,7 @@ data: {"approach": "single", "module": "inventory", "step": "stopper", "attempt"
 | `event` | `data` | Arayüzde |
 |---|---|---|
 | `status` | `{"status": "waiting_quota", "resets_at": "…"}` | İşin durumu değişti |
-| `tests` | `{"module": "inventory", "status": "done", "line_coverage": 91.0}` | "Testler üretiliyor / hazır" |
+| `tests` | `{"module": "inventory", "status": "done", "line_coverage": 91.0}`; yeniden kullanılan testlerde ayrıca `"reused": true` (o zaman `running` gelmez) | "Testler üretiliyor / hazır" |
 | `step` | `{"approach", "module", "step", "attempt"}`; `step`: `refactor`, `review` (yalnızca Multi-Agent), `waiting_tests`, `stopper`, `retry` | "refactor / inceleme / stopper / deneme 2" |
 | `candidate` | `{"approach", "module", "attempt", "round", "diff", "lines_changed", "signature_check"}`; `round`: Single'da `null`, Iterative'de kod turu, Multi-Agent'ta stopper'ın denediği tur; `diff` orijinal modüle göre; `signature_check` hemen karşılaştırılır | Doğrulanmamış ön sonuç: refactor bitti, stopper henüz çalışmadı |
 | `candidate_metrics` | `{"approach", "module", "attempt", "round", "before", "after", "smells_before", "smells_after", "warnings", "worse_metrics"}`; anahtarları aynı `candidate`'i tamamlar | Ön sonucun metrikleri: analizör stopper'la birlikte çalışır (~10 sn), modülün `module_done`'ından önce gelir |

@@ -32,6 +32,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--modules", help="comma-separated module names (default: every module); see result.json "
                                      "input.modules_found for the names")
     p.add_argument("--tests", help="folder of tests generated before (tool/testgen layout: <module>/stable/...)")
+    p.add_argument("--tests-wait", action="store_true", help="the --tests folder is still being generated: wait for "
+                                                            "each module's summary.json (at most 10 min)")
     p.add_argument("--no-tests", action="store_true", help="no test generation: the stopper checks only the "
                                                           "public interface")
     p.add_argument("--findings", help="Multi-Agent only: the evaluation of the code (Submission of docs/tool-api.md, "
@@ -59,7 +61,8 @@ def main(argv: list[str] | None = None, toolkit: engine.Toolkit | None = None) -
                      tests=Path(args.tests) if args.tests else None, generate=not args.no_tests,
                      effort=args.effort, parallel=args.parallel, job_id=job_id,
                      toolkit=toolkit or engine.DockerToolkit(args.image, args.env_file, args.pynguin_seconds),
-                     findings_file=Path(args.findings) if args.findings and args.approach == "multiagent" else None)
+                     findings_file=Path(args.findings) if args.findings and args.approach == "multiagent" else None,
+                     tests_wait=args.tests_wait)
     record = job.run()
     if record["status"] == "error":
         print("error: " + "; ".join(record["reasons"]), file=sys.stderr)

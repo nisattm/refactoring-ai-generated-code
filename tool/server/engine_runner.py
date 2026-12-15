@@ -20,10 +20,17 @@ Needs Docker, the images ``refactoring-env`` and ``refactoring-pynguin``, the to
 ``.env``) and, on Windows, Git for Windows (its ``usr\bin`` is put on the engine's PATH here).
 
 A job stopped by a usage limit is ``waiting_quota``; the service puts it back in the queue when the window opens.
+
+Generated tests are kept per code and engine version (``<TOOL_DATA>/tests/<key>/<module>``, ``tests_store``): a later
+job on the same code gets them with ``--tests`` and skips the generation (2-3 min of a run; 15 December). The
+generation of the suggested modules already starts when the code is evaluated (``pregenerate``,
+``TOOL_PREGENERATE_TESTS``, default on): a job that comes while it runs gets the folder with ``--tests-wait`` and
+starts refactoring at once; the stopper waits for each module's tests as for its own generation.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -36,11 +43,22 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 ENGINE = REPO / "tool" / "refactor" / "refactor.py"
+GENERATOR = ["sh", str(REPO / "tool" / "testgen" / "generate_many.sh")]   # <code> <modules> <out> <pynguin s>
 ENV_FILE = os.environ.get("TOOL_ENV_FILE", ".env")
 POLL_S = 0.5
 TIMEOUT_S = float(os.environ.get("TOOL_ENGINE_TIMEOUT_S", str(60 * 60)))   # one approach of one job
 KILL_AFTER_S = 60.0                   # after the cancel file of a timeout, before the engine is killed
 PARALLEL = max(1, int(os.environ.get("TOOL_PARALLEL_APPROACHES", "2")))   # approaches after the first, at once
+# the test generation (tool/testgen/generate.sh), the critical path of a run: settings of the service, passed on
+# to the engine (15 December, measured in docs/tool-demo.md section 3: gradebook.py's tests 176 s -> 128 s, coverage
+# 100 %; Pynguin's budget gives most of it, Claude adds the tests Pynguin misses)
+PYNGUIN_SECONDS = int(os.environ.get("TOOL_PYNGUIN_SECONDS", "30"))      # Pynguin's search budget per module
+TESTGEN = {"BATCH": os.environ.get("TOOL_TESTGEN_BATCH", "3"),           # functions per Claude test call
+           "CLAUDE_MAX": os.environ.get("TOOL_TESTGEN_CLAUDE_MAX", "6")}  # Claude test calls of a job at once
+# the generation starts on the evaluation screen (costs Claude tests even if the code is never refactored)
+PREGENERATE = os.environ.get("TOOL_PREGENERATE_TESTS", "1") == "1"
+GENERATIONS: dict[Path, tuple[subprocess.Popen, set[str]]] = {}   # store folder -> (generate_many.sh, its modules)
+GENERATIONS_LOCK = threading.Lock()
 COVERAGE_WARNING_BELOW = 60.0         # docs/tool-api.md, 3.3: proposal 60 %, open point of Şevval
 AVAILABLE = ("single", "iterative", "multiagent")    # Multi-Agent: light mode (#256)
 GIT_SH = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "usr" / "bin"
@@ -57,20 +75,20 @@ def versions() -> dict:
 
 def environment() -> dict:
     """The engine's environment: on Windows Git's ``sh`` and ``xargs`` for the test generation."""
-    env = dict(os.environ)
+    env = dict(os.environ) | TESTGEN
     if os.name == "nt" and GIT_SH.is_dir() and str(GIT_SH).lower() not in env.get("PATH", "").lower():
         env["PATH"] = str(GIT_SH) + os.pathsep + env.get("PATH", "")
     return env
 
 
 def command(source: Path, approach: str, model: str, modules: list[str], out: Path, tests: Path | None,
-            job_id: str, findings: Path | None = None) -> list[str]:
+            job_id: str, findings: Path | None = None, tests_wait: bool = False) -> list[str]:
     cmd = [sys.executable, str(ENGINE), str(source), "--approach", approach, "--model", model, "--out", str(out),
-           "--env-file", ENV_FILE, "--job-id", f"{job_id}-{approach}"]
+           "--env-file", ENV_FILE, "--job-id", f"{job_id}-{approach}", "--pynguin-seconds", str(PYNGUIN_SECONDS)]
     if modules:
         cmd += ["--modules", ",".join(modules)]
     if tests is not None:
-        cmd += ["--tests", str(tests)]
+        cmd += ["--tests", str(tests)] + (["--tests-wait"] if tests_wait else [])
     if approach == "multiagent" and findings is not None and findings.is_file():
         cmd += ["--findings", str(findings)]
     return cmd
@@ -99,6 +117,89 @@ def tests_of(folder: Path, modules: list[str]) -> dict:
             "seconds": summary.get("total_seconds"),
         }
     return tests
+
+
+def tests_store(svc, submission: dict) -> Path | None:
+    """The folder of the tests generated for this code by this engine version (None without a code hash). The engine
+    version covers tool/testgen: tests of an older generation are not reused."""
+    code_hash = submission.get("code_hash")
+    if not code_hash:
+        return None
+    key = hashlib.sha256(f"{code_hash}|{svc.ENGINE_VERSION}".encode()).hexdigest()[:24]
+    return svc.DATA / "tests" / key
+
+
+def ready(folder: Path | None, modules: list[str]) -> bool:
+    """True when ``folder`` has successfully generated tests for every module of ``modules``."""
+    return folder is not None and bool(modules) and all(
+        entry["status"] == "done" for entry in tests_of(folder, modules).values())
+
+
+def keep_tests(generated: Path, store: Path | None, modules: list[str]) -> None:
+    """Copy the modules generated successfully into the store, each in one step (a copy, then a rename), so a job
+    reading the store never sees half a module."""
+    if store is None or generating(store, []) is not None:   # the early generation is writing there
+        return
+    for module, entry in tests_of(generated, modules).items():
+        if entry["status"] != "done" or ready(store, [module]):
+            continue
+        part = store / f".{module}.{os.getpid()}.{threading.get_ident()}"
+        try:
+            shutil.rmtree(part, ignore_errors=True)
+            shutil.copytree(generated / module, part, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            shutil.rmtree(store / module, ignore_errors=True)
+            part.rename(store / module)
+        except OSError:
+            shutil.rmtree(part, ignore_errors=True)   # the store is only a shortcut: the job has its own tests
+
+
+def pregenerate(svc, submission: dict, code: Path, modules: list[str]) -> bool:
+    """Start generating the tests of ``modules`` into the store, unless they are there or already being made.
+    ``code``: the submitted file or the folder of a zip. True when a generation was started."""
+    store = tests_store(svc, submission)
+    if not PREGENERATE or store is None or not modules or ready(store, modules):
+        return False
+    with GENERATIONS_LOCK:
+        running = GENERATIONS.get(store)
+        if running is not None and running[0].poll() is None:
+            return False
+        source = store.with_name(store.name + ".code")   # the code as the generation sees it: a folder
+        shutil.rmtree(source, ignore_errors=True)
+        if code.is_dir():
+            shutil.copytree(code, source, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        else:
+            source.mkdir(parents=True)
+            shutil.copy2(code, source / code.name)
+        store.mkdir(parents=True, exist_ok=True)
+        # MSYS_NO_PATHCONV: as in the engine (tool/refactor/engine.py, generate_tests), for Git's sh on Windows;
+        # the token file relative to the repository, as for the engine (it runs there)
+        env = environment() | {"ENV_FILE": str((REPO / ENV_FILE).resolve()), "MSYS_NO_PATHCONV": "1"}
+        # Windows looks the program up in the service's own PATH, which may not have Git's sh: found in env's
+        program = shutil.which(GENERATOR[0], path=env.get("PATH")) or GENERATOR[0]
+        with (store / "generate_many.out").open("w", encoding="utf-8") as log:   # the child keeps its own handle
+            process = subprocess.Popen([program, *GENERATOR[1:], str(source), ",".join(modules), str(store),
+                                        str(PYNGUIN_SECONDS)],
+                                       cwd=REPO, env=env, stdout=log, stderr=subprocess.STDOUT)
+        GENERATIONS[store] = (process, set(modules))
+    return True
+
+
+def generating(store: Path | None, modules: list[str]) -> subprocess.Popen | None:
+    """The generation started here that is still making tests for all of ``modules``, or None."""
+    with GENERATIONS_LOCK:
+        running = GENERATIONS.get(store) if store is not None else None
+    if running is None or running[0].poll() is not None or not set(modules) <= running[1]:
+        return None
+    return running[0]
+
+
+def stop_generations() -> None:
+    """At shutdown: the generations started on the evaluation screen end with the service."""
+    with GENERATIONS_LOCK:
+        for process, _ in GENERATIONS.values():
+            if process.poll() is None:
+                process.terminate()
+        GENERATIONS.clear()
 
 
 def not_available(approach: str) -> dict:
@@ -136,11 +237,13 @@ def run(job_id: str) -> None:
     if not runnable:
         return
 
-    def one(approach: str, tests: Path | None, pending: set[str] | None = None) -> tuple[str, dict | None, int, bool]:
+    def one(approach: str, tests: Path | None, pending: set[str] | None = None,
+            generation: subprocess.Popen | None = None) -> tuple[str, dict | None, int, bool]:
         out = folder / "runs" / approach
         out.mkdir(parents=True, exist_ok=True)
-        cmd = command(source, approach, job["model"], job["modules"], out, tests, job_id, findings)
-        result, code, timed_out = run_engine(svc, job_id, cmd, out, pending)
+        cmd = command(source, approach, job["model"], job["modules"], out, tests, job_id, findings,
+                      tests_wait=generation is not None)
+        result, code, timed_out = run_engine(svc, job_id, cmd, out, pending, tests, generation)
         if result is not None:
             keep(approach, result)
         return approach, result, code, timed_out
@@ -148,16 +251,41 @@ def run(job_id: str) -> None:
     # the first approach alone: it generates the tests for all. Each module's "tests ready" goes out as soon as its
     # summary is written, not when the whole approach ends (first real run, 15 Dec: 30-45 s of "Testler üretiliyor"
     # after the tests were there; in a compare job it would last the whole first approach)
-    pending = set(job["modules"])
-    for module in sorted(pending):
-        svc.emit(job_id, "tests", module=module, status="running")
-    first = one(runnable[0], None, pending)
-    tests_folder = folder / "runs" / runnable[0] / "tests"
-    tests = tests_of(tests_folder, job["modules"])
-    svc.update_job(job_id, tests=tests)
-    for module in [m for m in job["modules"] if m in pending]:   # the ones not reported while it ran
-        svc.emit(job_id, "tests", module=module, status=tests[module]["status"],
-                 line_coverage=tests[module]["line_coverage"])
+    store = tests_store(svc, submission)
+    if ready(store, job["modules"]):
+        # the same code ran before with this engine: its tests, no generation (the first approach starts at once)
+        tests_folder = store
+        tests = tests_of(store, job["modules"])
+        svc.update_job(job_id, tests=tests)
+        for module in job["modules"]:
+            svc.emit(job_id, "tests", module=module, status="done", line_coverage=tests[module]["line_coverage"],
+                     reused=True)
+        first = one(runnable[0], store)
+    elif (generation := generating(store, job["modules"])) is not None:
+        # started on the evaluation screen and still running: the first approach refactors at once and its stopper
+        # waits for the tests as they come (--tests-wait)
+        tests_folder = store
+        pending = set(job["modules"])
+        for module in sorted(pending):
+            svc.emit(job_id, "tests", module=module, status="running")
+        first = one(runnable[0], store, pending, generation)
+        tests = tests_of(store, job["modules"])
+        svc.update_job(job_id, tests=tests)
+        for module in [m for m in job["modules"] if m in pending]:
+            svc.emit(job_id, "tests", module=module, status=tests[module]["status"],
+                     line_coverage=tests[module]["line_coverage"])
+    else:
+        pending = set(job["modules"])
+        for module in sorted(pending):
+            svc.emit(job_id, "tests", module=module, status="running")
+        first = one(runnable[0], None, pending)
+        tests_folder = folder / "runs" / runnable[0] / "tests"
+        tests = tests_of(tests_folder, job["modules"])
+        svc.update_job(job_id, tests=tests)
+        for module in [m for m in job["modules"] if m in pending]:   # the ones not reported while it ran
+            svc.emit(job_id, "tests", module=module, status=tests[module]["status"],
+                     line_coverage=tests[module]["line_coverage"])
+        keep_tests(tests_folder, store, job["modules"])
     if settle(svc, job_id, [first]) or len(runnable) == 1:
         return
     # the others side by side, with the same tests
@@ -200,11 +328,12 @@ def settle(svc, job_id: str, finished: list[tuple[str, dict | None, int, bool]])
     return False
 
 
-def run_engine(svc, job_id: str, cmd: list[str], out: Path,
-               pending: set[str] | None = None) -> tuple[dict | None, int, bool]:
+def run_engine(svc, job_id: str, cmd: list[str], out: Path, pending: set[str] | None = None,
+               tests: Path | None = None, generation: subprocess.Popen | None = None) -> tuple[dict | None, int, bool]:
     """Start the engine, forward its events, pass a cancel on, stop it after ``TIMEOUT_S``; returns its
     ``run_result.json``, its exit code and whether it timed out. ``pending``: modules whose generated tests are
-    awaited; each is reported (and removed) once its summary is there."""
+    awaited (in ``tests``, default the engine's own ``out/tests``); each is reported (and removed) once its summary
+    is there. ``generation``: the generation filling ``tests`` outside the engine (``pregenerate``)."""
     events = out / "events.jsonl"
     pending = pending if pending is not None else set()
     deadline = time.monotonic() + TIMEOUT_S
@@ -214,7 +343,7 @@ def run_engine(svc, job_id: str, cmd: list[str], out: Path,
         while True:
             finished = process.poll() is not None
             forwarded = forward(svc, job_id, events, forwarded)
-            report_tests(svc, job_id, out / "tests", pending)
+            report_tests(svc, job_id, tests or out / "tests", pending, generation)
             if finished:
                 break
             if not timed_out and time.monotonic() > deadline:
@@ -236,8 +365,21 @@ def run_engine(svc, job_id: str, cmd: list[str], out: Path,
         return None, process.returncode, False
 
 
-def report_tests(svc, job_id: str, folder: Path, pending: set[str]) -> None:
-    """The modules of ``pending`` whose ``summary.json`` is complete: into the job's ``tests`` and out as events."""
+def report_tests(svc, job_id: str, folder: Path, pending: set[str],
+                 generation: subprocess.Popen | None = None) -> None:
+    """The modules of ``pending`` whose ``summary.json`` is complete: into the job's ``tests`` and out as events.
+    A ``generation`` outside the engine that ended without a module's summary gets a failed one written for it, so
+    the engine waiting for it (--tests-wait) goes on without tests instead of waiting 10 minutes."""
+    if generation is not None and generation.poll() is not None:
+        for module in pending:
+            summary = folder / module / "summary.json"
+            if not summary.is_file():
+                summary.parent.mkdir(parents=True, exist_ok=True)
+                part = summary.with_name("summary.tmp")
+                part.write_text(json.dumps({"status": "failed", "plan": None,
+                                            "reason": "the generation ended without tests for this module"}),
+                                encoding="utf-8")
+                part.replace(summary)
     for module in sorted(pending):
         try:   # written at the end of the module's generation; a half-written file is read at the next poll
             json.loads((folder / module / "summary.json").read_text(encoding="utf-8"))

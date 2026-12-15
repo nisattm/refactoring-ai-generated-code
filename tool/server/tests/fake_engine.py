@@ -11,8 +11,10 @@ from pathlib import Path
 
 p = argparse.ArgumentParser()
 p.add_argument("source")
-for name in ("--approach", "--model", "--out", "--env-file", "--modules", "--tests", "--job-id", "--findings"):
+for name in ("--approach", "--model", "--out", "--env-file", "--modules", "--tests", "--job-id", "--findings",
+             "--pynguin-seconds"):
     p.add_argument(name)
+p.add_argument("--tests-wait", action="store_true")
 args = p.parse_args()
 out, mode = Path(args.out), os.environ.get("FAKE_ENGINE", "done")
 modules = args.modules.split(",") if args.modules else [Path(args.source).stem]
@@ -30,6 +32,11 @@ def emit(event, **data):
         f.write(json.dumps({"id": number, "event": event, "at": "2026-12-13T22:00:00+03:00", **data}) + "\n")
 
 
+if args.tests_wait:  # like the engine's stopper: waits for each module's summary in the given folder
+    end = time.time() + 10
+    while time.time() < end and not all((Path(args.tests) / m / "summary.json").is_file() for m in modules):
+        time.sleep(0.05)
+    (out / "waited.json").write_text(json.dumps({"seconds": time.time() - started}))
 if args.tests is None:
     for m in modules:
         (out / "tests" / m).mkdir(parents=True, exist_ok=True)

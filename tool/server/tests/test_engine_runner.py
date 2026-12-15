@@ -4,12 +4,14 @@ the engine's files (events.jsonl, run_result.json, the tests' summaries). No Doc
 Run: docker run --rm -v "$PWD:/work" -w /work refactoring-env python -m pytest tool/server/tests -q -p no:cacheprovider
 """
 import json
+import sys
 import time
 from pathlib import Path
 
 import pytest
 
 FAKE = Path(__file__).resolve().parent / "fake_engine.py"
+FAKE_GENERATE = Path(__file__).resolve().parent / "fake_generate.py"
 
 
 @pytest.fixture
@@ -23,6 +25,8 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "RUNNER", engine_runner.run)
     monkeypatch.setattr(engine_runner, "ENGINE", FAKE)
     monkeypatch.setattr(engine_runner, "POLL_S", 0.02)
+    monkeypatch.setattr(engine_runner, "PREGENERATE", False)   # on in test_the_tests_start_on_the_evaluation_screen
+    monkeypatch.setattr(engine_runner, "GENERATOR", [sys.executable, str(FAKE_GENERATE)])
     with TestClient(service.app) as test_client:
         yield test_client
 
@@ -78,6 +82,70 @@ def test_compare_generates_the_tests_once(client, tmp_path):
     assert "--findings" not in second
     third = json.loads((tmp_path / "jobs" / job["job_id"] / "runs" / "multiagent" / "args.json").read_text())
     assert third[third.index("--findings") + 1].endswith("submission.json")  # the evaluation's places
+
+
+def test_a_later_job_on_the_same_code_reuses_the_tests(client, tmp_path):
+    first = wait(client, start(client, approach="iterative"))
+    (store,) = (tmp_path / "tests").iterdir()             # kept per code and engine version
+    assert (store / "calc" / "summary.json").is_file()
+    second = wait(client, start(client, approach="single"))   # another approach: not the result cache
+    assert second["status"] == "done" and second["job_id"] != first["job_id"]
+    args = json.loads((tmp_path / "jobs" / second["job_id"] / "runs" / "single" / "args.json").read_text())
+    assert Path(args[args.index("--tests") + 1]) == store      # no generation
+    assert not (tmp_path / "jobs" / second["job_id"] / "runs" / "single" / "tests").exists()
+    assert second["tests"]["calc"]["status"] == "done" and second["tests"]["calc"]["kept"] == {"pynguin": 24, "claude": 9}
+    tests_events = [e for e in events(tmp_path, second["job_id"]) if e["event"] == "tests"]
+    assert [(e["status"], e.get("reused")) for e in tests_events] == [("done", True)]   # no "running"
+
+    other = client.post("/api/submissions", json={"code": "def sub(a, b):\n    return a - b\n", "filename": "calc.py"})
+    third = client.post("/api/jobs", json={"submission_id": other.json()["submission_id"], "approach": "single"})
+    third = wait(client, third.json()["job_id"])
+    args = json.loads((tmp_path / "jobs" / third["job_id"] / "runs" / "single" / "args.json").read_text())
+    assert "--tests" not in args and len(list((tmp_path / "tests").iterdir())) == 2   # other code: generated
+
+
+def test_the_tests_start_on_the_evaluation_screen(client, tmp_path, monkeypatch):
+    from tool.server import engine_runner
+
+    monkeypatch.setattr(engine_runner, "PREGENERATE", True)
+    monkeypatch.setenv("FAKE_GENERATE_S", "1.0")
+    job_id = start(client, approach="single")                 # the generation started with the submission
+    (store,) = [p for p in (tmp_path / "tests").iterdir() if p.is_dir() and not p.name.endswith(".code")]
+    job = wait(client, job_id)
+    assert job["status"] == "done" and job["tests"]["calc"]["kept"] == {"pynguin": 30, "claude": 12}
+    args = json.loads((tmp_path / "jobs" / job_id / "runs" / "single" / "args.json").read_text())
+    assert Path(args[args.index("--tests") + 1]) == store and "--tests-wait" in args
+    assert json.loads((tmp_path / "jobs" / job_id / "runs" / "single" / "waited.json").read_text())["seconds"] > 0.2
+    generated = json.loads((store / "generate_args.json").read_text())
+    assert generated[1:4] == ["calc", str(store), "30"] and generated[4:] == ["calc.py"]
+    tests_events = [e for e in events(tmp_path, job_id) if e["event"] == "tests"]
+    assert [e["status"] for e in tests_events] == ["running", "done"]
+
+    again = wait(client, start(client, approach="iterative"))   # the same code again: ready, nothing started
+    args = json.loads((tmp_path / "jobs" / again["job_id"] / "runs" / "iterative" / "args.json").read_text())
+    assert Path(args[args.index("--tests") + 1]) == store and "--tests-wait" not in args
+
+
+def test_an_early_generation_that_fails_does_not_stop_the_job(client, tmp_path, monkeypatch):
+    from tool.server import engine_runner
+
+    monkeypatch.setattr(engine_runner, "PREGENERATE", True)
+    monkeypatch.setenv("FAKE_GENERATE", "fail")
+    job = wait(client, start(client, approach="single"))
+    assert job["status"] == "done" and job["tests"]["calc"]["status"] == "failed"   # refactored without tests
+    waited = json.loads((tmp_path / "jobs" / job["job_id"] / "runs" / "single" / "waited.json").read_text())
+    assert waited["seconds"] < 5                       # the runner wrote a failed summary; no 10 min wait
+
+
+def test_failed_tests_are_not_kept(tmp_path):
+    from tool.server import engine_runner
+
+    store = tmp_path / "tests" / "x"
+    (tmp_path / "gen" / "calc").mkdir(parents=True)
+    (tmp_path / "gen" / "calc" / "summary.json").write_text(json.dumps({"status": "failed", "plan": "none"}))
+    engine_runner.keep_tests(tmp_path / "gen", store, ["calc"])
+    assert not (store / "calc").exists() and not engine_runner.ready(store, ["calc"])
+    assert not engine_runner.ready(None, ["calc"]) and not engine_runner.ready(store, [])
 
 
 def test_compare_without_multiagent_in_the_engine(client, monkeypatch):

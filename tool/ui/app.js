@@ -767,7 +767,9 @@ function onTests(data) {
   const progress = state.progress;
   progress.tests[data.module || ""] = {status: data.status, coverage: data.line_coverage};
   const coverage = isNumber(data.line_coverage) ? `, kapsam ${number(data.line_coverage, {percent: true})}` : "";
-  const text = {running: "Testler üretiliyor", done: `Testler hazır${coverage}`, failed: "Test üretimi başarısız"};
+  const text = {running: "Testler üretiliyor",
+                done: data.reused ? `Testler hazır (bu kod için daha önce üretilmişti)${coverage}` : `Testler hazır${coverage}`,
+                failed: "Test üretimi başarısız"};
   log(data.at, `${text[data.status] || `Testler: ${data.status}`}${data.module ? ` (${data.module})` : ""}`,
       data.status === "failed" ? "bad" : null);
   renderProgress();
