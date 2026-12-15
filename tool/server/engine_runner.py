@@ -6,7 +6,9 @@ passed on as the file ``<out>/cancel``. At the end its ``run_result.json`` (docs
 of ``job["runs"]`` as it is, and the generation summaries of the tests become ``job["tests"]`` (3.3).
 
 The tests are generated once, by the first approach; the next approaches of a ``compare`` job get them with
-``--tests`` (3.3: "Testler bir kez üretilir").
+``--tests`` (3.3: "Testler bir kez üretilir") and run side by side, at most ``TOOL_PARALLEL_APPROACHES`` (default 2)
+at once. An engine that runs longer than ``TOOL_ENGINE_TIMEOUT_S`` (default 60 min) gets a cancel file, and is
+stopped a minute later if it has not ended; the job fails with ``timeout``.
 
 Chosen in ``app.py`` with ``TOOL_ENGINE=real``; the fake runner stays the default for the screens and the tests.
 On the computer (not in a container: the engine runs ``docker run`` itself), from the repository root, in cmd::
@@ -17,7 +19,7 @@ On the computer (not in a container: the engine runs ``docker run`` itself), fro
 Needs Docker, the images ``refactoring-env`` and ``refactoring-pynguin``, the token file (``TOOL_ENV_FILE``, default
 ``.env``) and, on Windows, Git for Windows (its ``usr\bin`` is put on the engine's PATH here).
 
-Not yet: a job stopped by a usage limit stays ``waiting_quota`` and is resumed only at the next start of the service.
+A job stopped by a usage limit is ``waiting_quota``; the service puts it back in the queue when the window opens.
 """
 
 from __future__ import annotations
@@ -27,13 +29,18 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 ENGINE = REPO / "tool" / "refactor" / "refactor.py"
 ENV_FILE = os.environ.get("TOOL_ENV_FILE", ".env")
 POLL_S = 0.5
+TIMEOUT_S = float(os.environ.get("TOOL_ENGINE_TIMEOUT_S", str(60 * 60)))   # one approach of one job
+KILL_AFTER_S = 60.0                   # after the cancel file of a timeout, before the engine is killed
+PARALLEL = max(1, int(os.environ.get("TOOL_PARALLEL_APPROACHES", "2")))   # approaches after the first, at once
 COVERAGE_WARNING_BELOW = 60.0         # docs/tool-api.md, 3.3: proposal 60 %, open point of Şevval
 AVAILABLE = ("single", "iterative", "multiagent")    # Multi-Agent: light mode (#256)
 GIT_SH = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "usr" / "bin"
@@ -112,76 +119,121 @@ def run(job_id: str) -> None:
     # A job that runs again (after a shutdown or a usage limit) starts clean: an old cancel file would stop the
     # engine at once, and old events.jsonl, run_result.json and tests would be read again (Nisa, review of #258).
     shutil.rmtree(folder / "runs", ignore_errors=True)
-    runs, tests_folder = [], None
-    for approach in job["approaches"]:
+    order = job["approaches"]
+    results: dict[str, dict] = {}
+    keeping = threading.Lock()   # approaches end in parallel: each update must see the others' results
+
+    def keep(approach: str, result: dict) -> None:
+        with keeping:
+            results[approach] = result
+            svc.update_job(job_id, runs=[results[a] for a in order if a in results])
+
+    for approach in order:
         if approach not in AVAILABLE:
-            runs.append(not_available(approach))
-            svc.update_job(job_id, runs=runs)
+            keep(approach, not_available(approach))
             svc.emit(job_id, "run_done", approach=approach, status="failed")
-            continue
+    runnable = [a for a in order if a in AVAILABLE]
+    if not runnable:
+        return
+
+    def one(approach: str, tests: Path | None, pending: set[str] | None = None) -> tuple[str, dict | None, int, bool]:
         out = folder / "runs" / approach
         out.mkdir(parents=True, exist_ok=True)
-        # the first approach generates the tests: each module's "tests ready" goes out as soon as its summary is
-        # written, not when the whole approach ends (first real run, 15 Dec: 30-45 s of "Testler üretiliyor" after
-        # the tests were there; in a compare job it would last the whole first approach)
-        pending = set(job["modules"]) if tests_folder is None else set()
-        for module in sorted(pending):
-            svc.emit(job_id, "tests", module=module, status="running")
-        result, code = run_engine(svc, job_id, command(source, approach, job["model"], job["modules"], out,
-                                                       tests_folder, job_id, findings), out, pending)
-        if tests_folder is None:
-            tests_folder = out / "tests"
-            tests = tests_of(tests_folder, job["modules"])
-            svc.update_job(job_id, tests=tests)
-            for module in [m for m in job["modules"] if m in pending]:   # the ones not reported while it ran
-                svc.emit(job_id, "tests", module=module, status=tests[module]["status"],
-                         line_coverage=tests[module]["line_coverage"])
+        cmd = command(source, approach, job["model"], job["modules"], out, tests, job_id, findings)
+        result, code, timed_out = run_engine(svc, job_id, cmd, out, pending)
+        if result is not None:
+            keep(approach, result)
+        return approach, result, code, timed_out
+
+    # the first approach alone: it generates the tests for all. Each module's "tests ready" goes out as soon as its
+    # summary is written, not when the whole approach ends (first real run, 15 Dec: 30-45 s of "Testler üretiliyor"
+    # after the tests were there; in a compare job it would last the whole first approach)
+    pending = set(job["modules"])
+    for module in sorted(pending):
+        svc.emit(job_id, "tests", module=module, status="running")
+    first = one(runnable[0], None, pending)
+    tests_folder = folder / "runs" / runnable[0] / "tests"
+    tests = tests_of(tests_folder, job["modules"])
+    svc.update_job(job_id, tests=tests)
+    for module in [m for m in job["modules"] if m in pending]:   # the ones not reported while it ran
+        svc.emit(job_id, "tests", module=module, status=tests[module]["status"],
+                 line_coverage=tests[module]["line_coverage"])
+    if settle(svc, job_id, [first]) or len(runnable) == 1:
+        return
+    # the others side by side, with the same tests
+    with ThreadPoolExecutor(max_workers=PARALLEL, thread_name_prefix=f"{job_id}-engine") as pool:
+        others = list(pool.map(lambda approach: one(approach, tests_folder), runnable[1:]))
+    settle(svc, job_id, others)
+
+
+def settle(svc, job_id: str, finished: list[tuple[str, dict | None, int, bool]]) -> bool:
+    """Turn the engines' endings into the job's status; True when the job must stop here (it is no longer running:
+    shutdown, cancel, usage limit, failure or timeout)."""
+    if svc.STOP.is_set() or svc.load_job(job_id)["status"] == "cancelled":
+        return True  # shutting down (the job runs again at the next start) or cancelled by the user
+
+    def fail(error: dict) -> bool:
+        svc.update_job(job_id, status="failed", finished_at=svc.now(), error=error)
+        svc.emit(job_id, "error", **error)
+        svc.emit(job_id, "job_done", status="failed")
+        return True
+
+    for approach, result, code, timed_out in finished:
+        if timed_out:
+            return fail({"code": "timeout", "message": f"{approach} ran longer than {TIMEOUT_S / 60:.0f} min",
+                         "approach": approach})
         if result is None:
-            raise RuntimeError(f"the engine wrote no run_result.json (exit code {code}); see {out}")
-        runs.append(result)
-        svc.update_job(job_id, runs=runs)
-        if svc.STOP.is_set() or svc.load_job(job_id)["status"] == "cancelled":
-            return  # shutting down (the job runs again at the next start) or cancelled by the user
+            return fail({"code": "engine_failed", "approach": approach,
+                         "message": f"the engine wrote no run_result.json (exit code {code})"})
+    limited = [result for _, result, _, _ in finished if result["status"] == "waiting_quota"]
+    if limited:
+        resets = max((r.get("resets_at") or "" for r in limited), default="") or None
+        svc.update_job(job_id, status="waiting_quota", resets_at=resets)
+        svc.emit(job_id, "status", status="waiting_quota", resets_at=resets)
+        return True
+    for approach, result, code, _ in finished:
         if result["status"] == "cancelled":
-            error = {"code": "engine_cancelled", "message": "The engine stopped without a cancel of the job"}
-            svc.update_job(job_id, status="failed", finished_at=svc.now(), error=error)
-            svc.emit(job_id, "error", **error)
-            svc.emit(job_id, "job_done", status="failed")
-            return
-        if result["status"] == "waiting_quota":
-            svc.update_job(job_id, status="waiting_quota", resets_at=result.get("resets_at"))
-            svc.emit(job_id, "status", status="waiting_quota", resets_at=result.get("resets_at"))
-            return
+            return fail({"code": "engine_cancelled", "approach": approach,
+                         "message": "The engine stopped without a cancel of the job"})
         if result["status"] == "failed":
-            error = (result.get("errors") or [{"code": "engine_failed", "message": f"exit code {code}"}])[0]
-            svc.update_job(job_id, status="failed", finished_at=svc.now(), error=error)
-            svc.emit(job_id, "error", **error)
-            svc.emit(job_id, "job_done", status="failed")
-            return
+            return fail((result.get("errors") or [{"code": "engine_failed", "message": f"exit code {code}"}])[0])
+    return False
 
 
-def run_engine(svc, job_id: str, cmd: list[str], out: Path, pending: set[str] | None = None) -> tuple[dict | None, int]:
-    """Start the engine, forward its events, pass a cancel on; returns its ``run_result.json`` and exit code.
-    ``pending``: modules whose generated tests are awaited; each is reported (and removed) once its summary is there."""
+def run_engine(svc, job_id: str, cmd: list[str], out: Path,
+               pending: set[str] | None = None) -> tuple[dict | None, int, bool]:
+    """Start the engine, forward its events, pass a cancel on, stop it after ``TIMEOUT_S``; returns its
+    ``run_result.json``, its exit code and whether it timed out. ``pending``: modules whose generated tests are
+    awaited; each is reported (and removed) once its summary is there."""
     events = out / "events.jsonl"
     pending = pending if pending is not None else set()
+    deadline = time.monotonic() + TIMEOUT_S
     with (out / "engine.out").open("w", encoding="utf-8") as log:
         process = subprocess.Popen(cmd, cwd=REPO, env=environment(), stdout=log, stderr=subprocess.STDOUT)
-        forwarded, cancel_sent = 0, False
+        forwarded, cancel_sent, timed_out = 0, False, False
         while True:
             finished = process.poll() is not None
             forwarded = forward(svc, job_id, events, forwarded)
             report_tests(svc, job_id, out / "tests", pending)
             if finished:
                 break
-            if not cancel_sent and (svc.STOP.is_set() or svc.load_job(job_id)["status"] == "cancelled"):
-                (out / "cancel").write_text("", encoding="utf-8")
+            if not timed_out and time.monotonic() > deadline:
+                timed_out = True
+            if not cancel_sent and (timed_out or svc.STOP.is_set() or svc.load_job(job_id)["status"] == "cancelled"):
+                (out / "cancel").write_text("", encoding="utf-8")  # the engine stops its containers itself
                 cancel_sent = True
+            if timed_out and time.monotonic() > deadline + KILL_AFTER_S:
+                process.kill()  # it did not end after the cancel file
+                process.wait()
+                forward(svc, job_id, events, forwarded)
+                break
             time.sleep(POLL_S)
+    if timed_out:
+        return None, process.returncode, True
     try:
-        return json.loads((out / "run_result.json").read_text(encoding="utf-8")), process.returncode
+        return json.loads((out / "run_result.json").read_text(encoding="utf-8")), process.returncode, False
     except (OSError, ValueError):
-        return None, process.returncode
+        return None, process.returncode, False
 
 
 def report_tests(svc, job_id: str, folder: Path, pending: set[str]) -> None:

@@ -7,6 +7,7 @@ import json
 import os
 import queue
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -108,12 +109,38 @@ def now() -> str:
 
 @app.get("/api/health")
 def health() -> dict:
+    """docs/tool-api.md, 3.6: can jobs run, and how busy is the service."""
+    jobs = [read_json(file) for file in (DATA / "jobs").glob("job_*/job.json")]
+    waiting = sorted(job.get("resets_at") or "" for job in jobs if job["status"] == "waiting_quota")
     return {
-        "docker": shutil.which("docker") is not None,
+        "docker": docker_running(),
         # the file the engine is given (engine_runner.ENV_FILE), not the .env of the folder the service started in
         "token_file": Path(os.environ.get("TOOL_ENV_FILE", ".env")).is_file(),
+        "engine": ENGINE,
+        "approaches": list(available_approaches()),
+        "quota": {"state": "exhausted" if waiting else "ok", "resets_at": (waiting[0] or None) if waiting else None},
+        "running_jobs": sum(job["status"] == "running" for job in jobs),
+        "queued_jobs": sum(job["status"] == "queued" for job in jobs),
+        "max_jobs": MAX_CONTAINERS,
         "schema_version": SCHEMA_VERSION,
     }
+
+
+DOCKER_CHECK: dict[str, float | bool] = {"at": 0.0, "ok": False}
+
+
+def docker_running() -> bool:
+    """Is the Docker engine answering (not only installed)? Asked at most every 30 s; ``docker info`` is slow."""
+    if time.monotonic() - DOCKER_CHECK["at"] > 30:
+        ok = False
+        if shutil.which("docker"):
+            try:
+                ok = subprocess.run(["docker", "info", "--format", "{{.ServerVersion}}"], capture_output=True,
+                                    timeout=10).returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                ok = False
+        DOCKER_CHECK.update(at=time.monotonic(), ok=ok)
+    return bool(DOCKER_CHECK["ok"])
 
 
 UPLOAD_BODY = {
@@ -204,8 +231,13 @@ def save_file(code: str, filename: str, source: str, problems: list[dict] | None
 
 
 def evaluated(submission: dict, code: Path) -> dict:
-    """The analyzer's fields: metrics, smells, problem scores, hotspots, suggested modules (docs/tool-api.md, 3.1)."""
-    return analyzer.merge(submission, code, ANALYZER, intake.SELECTED_MAX_LINES)
+    """The analyzer's fields: metrics, smells, problem scores, hotspots, suggested modules (docs/tool-api.md, 3.1).
+    Whatever goes wrong in the evaluation (also outside ``EvaluationError``, e.g. in local mode or with an
+    unexpected result), the submission is kept without it and ``evaluation_error`` says why."""
+    try:
+        return analyzer.merge(submission, code, ANALYZER, intake.SELECTED_MAX_LINES)
+    except Exception as error:  # noqa: BLE001 - the submission must not fail because of the evaluation
+        return {**submission, "evaluation_error": f"{type(error).__name__}: {error}"[:500]}
 
 
 def save_project(data: bytes, filename: str) -> dict:
@@ -276,6 +308,18 @@ def save_job(job: dict) -> None:
 def update_job(job_id: str, **fields: object) -> dict:
     with LOCK:
         job = load_job(job_id)
+        job.update(fields)
+        save_job(job)
+        return job
+
+
+def transition(job_id: str, allowed: tuple[str, ...], **fields: object) -> dict | None:
+    """Change the job only if its status is one of ``allowed``, in one step: a worker taking a queued job and a
+    cancel arriving at the same moment cannot both win (seen on Windows, where file writes are slower)."""
+    with LOCK:
+        job = load_job(job_id)
+        if job["status"] not in allowed:
+            return None
         job.update(fields)
         save_job(job)
         return job
@@ -434,10 +478,10 @@ async def job_events(job_id: str, request: Request) -> StreamingResponse:
 
 @app.post("/api/jobs/{job_id}/cancel")
 def cancel_job(job_id: str) -> dict:
-    job = load_job(job_id)
-    if job["status"] in ("done", "failed", "cancelled"):
-        raise ApiError(409, "job_finished", "The job has already finished", status=job["status"])
-    job = update_job(job_id, status="cancelled", finished_at=now())
+    job = transition(job_id, ("queued", "running", "waiting_quota"), status="cancelled", finished_at=now())
+    if job is None:
+        status = load_job(job_id)["status"]
+        raise ApiError(409, "job_finished", "The job has already finished", status=status)
     emit(job_id, "status", status="cancelled")
     emit(job_id, "job_done", status="cancelled")
     return job
@@ -493,26 +537,24 @@ def worker() -> None:
         except queue.Empty:
             continue
         try:
-            if load_job(job_id)["status"] != "queued":
+            if transition(job_id, ("queued",), status="running", started_at=now()) is None:
                 continue  # cancelled while waiting
-            update_job(job_id, status="running", started_at=now())
             emit(job_id, "status", status="running")
             RUNNER(job_id)
-            status = load_job(job_id)["status"]
-            if STOP.is_set() and status == "running":
+            if STOP.is_set():
                 # the service is shutting down and the runner stopped early: not done; run again at the next start
-                update_job(job_id, status="queued", started_at=None, runs=[], tests=None)
-                emit(job_id, "status", status="queued")
-            elif status == "running":
-                remember(update_job(job_id, status="done", finished_at=now()))
+                if transition(job_id, ("running",), status="queued", started_at=None, runs=[], tests=None):
+                    emit(job_id, "status", status="queued")
+            elif done := transition(job_id, ("running",), status="done", finished_at=now()):
+                remember(done)
                 emit(job_id, "job_done", status="done")
-            elif status == "waiting_quota":
+            elif load_job(job_id)["status"] == "waiting_quota":
                 resume_later(load_job(job_id))
         except Exception as error:  # noqa: BLE001 - a broken job must not stop the worker
-            update_job(job_id, status="failed", finished_at=now(),
-                       error={"code": "internal", "message": f"{type(error).__name__}: {error}"})
-            emit(job_id, "error", code="internal", message=str(error))
-            emit(job_id, "job_done", status="failed")
+            error_ = {"code": "internal", "message": f"{type(error).__name__}: {error}"}
+            if transition(job_id, ("queued", "running"), status="failed", finished_at=now(), error=error_):
+                emit(job_id, "error", **error_)
+                emit(job_id, "job_done", status="failed")
         finally:
             JOBS.task_done()
 

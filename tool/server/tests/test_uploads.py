@@ -244,3 +244,15 @@ def test_names_windows_refuses_are_skipped_not_fatal(client, bad):
 def test_such_names_in_a_paste_or_upload_become_main_py(client, bad):
     assert client.post("/api/submissions", json={"code": "x = 1\n", "filename": bad}).json()["filename"] == "main.py"
     assert upload(client, bad, b"x = 1\n").json()["filename"] == "main.py"
+
+
+def test_an_evaluation_that_breaks_does_not_break_the_submission(client, monkeypatch):
+    from tool.server import app as service
+
+    def broken(*_args, **_kwargs):
+        raise KeyError("module")  # e.g. an unexpected result of the analyzer
+
+    monkeypatch.setattr(service.analyzer, "merge", broken)
+    response = client.post("/api/submissions", json={"code": "x = 1\n", "filename": "a.py"})
+    assert response.status_code == 201 and response.json()["supported"]
+    assert response.json()["evaluation_error"].startswith("KeyError")
