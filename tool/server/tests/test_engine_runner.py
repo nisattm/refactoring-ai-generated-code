@@ -80,6 +80,37 @@ def test_compare_generates_the_tests_once(client, tmp_path):
     assert third[third.index("--findings") + 1].endswith("submission.json")  # the evaluation's places
 
 
+def test_a_later_job_on_the_same_code_reuses_the_tests(client, tmp_path):
+    first = wait(client, start(client, approach="iterative"))
+    (store,) = (tmp_path / "tests").iterdir()             # kept per code and engine version
+    assert (store / "calc" / "summary.json").is_file()
+    second = wait(client, start(client, approach="single"))   # another approach: not the result cache
+    assert second["status"] == "done" and second["job_id"] != first["job_id"]
+    args = json.loads((tmp_path / "jobs" / second["job_id"] / "runs" / "single" / "args.json").read_text())
+    assert Path(args[args.index("--tests") + 1]) == store      # no generation
+    assert not (tmp_path / "jobs" / second["job_id"] / "runs" / "single" / "tests").exists()
+    assert second["tests"]["calc"]["status"] == "done" and second["tests"]["calc"]["kept"] == {"pynguin": 24, "claude": 9}
+    tests_events = [e for e in events(tmp_path, second["job_id"]) if e["event"] == "tests"]
+    assert [(e["status"], e.get("reused")) for e in tests_events] == [("done", True)]   # no "running"
+
+    other = client.post("/api/submissions", json={"code": "def sub(a, b):\n    return a - b\n", "filename": "calc.py"})
+    third = client.post("/api/jobs", json={"submission_id": other.json()["submission_id"], "approach": "single"})
+    third = wait(client, third.json()["job_id"])
+    args = json.loads((tmp_path / "jobs" / third["job_id"] / "runs" / "single" / "args.json").read_text())
+    assert "--tests" not in args and len(list((tmp_path / "tests").iterdir())) == 2   # other code: generated
+
+
+def test_failed_tests_are_not_kept(tmp_path):
+    from tool.server import engine_runner
+
+    store = tmp_path / "tests" / "x"
+    (tmp_path / "gen" / "calc").mkdir(parents=True)
+    (tmp_path / "gen" / "calc" / "summary.json").write_text(json.dumps({"status": "failed", "plan": "none"}))
+    engine_runner.keep_tests(tmp_path / "gen", store, ["calc"])
+    assert not (store / "calc").exists() and not engine_runner.ready(store, ["calc"])
+    assert not engine_runner.ready(None, ["calc"]) and not engine_runner.ready(store, [])
+
+
 def test_compare_without_multiagent_in_the_engine(client, monkeypatch):
     from tool.server import engine_runner
 

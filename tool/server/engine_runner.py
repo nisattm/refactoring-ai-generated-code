@@ -20,10 +20,14 @@ Needs Docker, the images ``refactoring-env`` and ``refactoring-pynguin``, the to
 ``.env``) and, on Windows, Git for Windows (its ``usr\bin`` is put on the engine's PATH here).
 
 A job stopped by a usage limit is ``waiting_quota``; the service puts it back in the queue when the window opens.
+
+Generated tests are kept per code and engine version (``<TOOL_DATA>/tests/<key>/<module>``, ``tests_store``): a later
+job on the same code gets them with ``--tests`` and skips the generation (2-3 min of a run; 16 December).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -101,6 +105,40 @@ def tests_of(folder: Path, modules: list[str]) -> dict:
     return tests
 
 
+def tests_store(svc, submission: dict) -> Path | None:
+    """The folder of the tests generated for this code by this engine version (None without a code hash). The engine
+    version covers tool/testgen: tests of an older generation are not reused."""
+    code_hash = submission.get("code_hash")
+    if not code_hash:
+        return None
+    key = hashlib.sha256(f"{code_hash}|{svc.ENGINE_VERSION}".encode()).hexdigest()[:24]
+    return svc.DATA / "tests" / key
+
+
+def ready(folder: Path | None, modules: list[str]) -> bool:
+    """True when ``folder`` has successfully generated tests for every module of ``modules``."""
+    return folder is not None and bool(modules) and all(
+        entry["status"] == "done" for entry in tests_of(folder, modules).values())
+
+
+def keep_tests(generated: Path, store: Path | None, modules: list[str]) -> None:
+    """Copy the modules generated successfully into the store, each in one step (a copy, then a rename), so a job
+    reading the store never sees half a module."""
+    if store is None:
+        return
+    for module, entry in tests_of(generated, modules).items():
+        if entry["status"] != "done" or ready(store, [module]):
+            continue
+        part = store / f".{module}.{os.getpid()}.{threading.get_ident()}"
+        try:
+            shutil.rmtree(part, ignore_errors=True)
+            shutil.copytree(generated / module, part, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            shutil.rmtree(store / module, ignore_errors=True)
+            part.rename(store / module)
+        except OSError:
+            shutil.rmtree(part, ignore_errors=True)   # the store is only a shortcut: the job has its own tests
+
+
 def not_available(approach: str) -> dict:
     return {"schema_version": 1, "approach": approach, "status": "failed", "modules": [],
             "cost": {"usd": 0.0, "input_tokens": 0, "output_tokens": 0}, "seconds": 0.0,
@@ -148,16 +186,28 @@ def run(job_id: str) -> None:
     # the first approach alone: it generates the tests for all. Each module's "tests ready" goes out as soon as its
     # summary is written, not when the whole approach ends (first real run, 15 Dec: 30-45 s of "Testler üretiliyor"
     # after the tests were there; in a compare job it would last the whole first approach)
-    pending = set(job["modules"])
-    for module in sorted(pending):
-        svc.emit(job_id, "tests", module=module, status="running")
-    first = one(runnable[0], None, pending)
-    tests_folder = folder / "runs" / runnable[0] / "tests"
-    tests = tests_of(tests_folder, job["modules"])
-    svc.update_job(job_id, tests=tests)
-    for module in [m for m in job["modules"] if m in pending]:   # the ones not reported while it ran
-        svc.emit(job_id, "tests", module=module, status=tests[module]["status"],
-                 line_coverage=tests[module]["line_coverage"])
+    store = tests_store(svc, submission)
+    if ready(store, job["modules"]):
+        # the same code ran before with this engine: its tests, no generation (the first approach starts at once)
+        tests_folder = store
+        tests = tests_of(store, job["modules"])
+        svc.update_job(job_id, tests=tests)
+        for module in job["modules"]:
+            svc.emit(job_id, "tests", module=module, status="done", line_coverage=tests[module]["line_coverage"],
+                     reused=True)
+        first = one(runnable[0], store)
+    else:
+        pending = set(job["modules"])
+        for module in sorted(pending):
+            svc.emit(job_id, "tests", module=module, status="running")
+        first = one(runnable[0], None, pending)
+        tests_folder = folder / "runs" / runnable[0] / "tests"
+        tests = tests_of(tests_folder, job["modules"])
+        svc.update_job(job_id, tests=tests)
+        for module in [m for m in job["modules"] if m in pending]:   # the ones not reported while it ran
+            svc.emit(job_id, "tests", module=module, status=tests[module]["status"],
+                     line_coverage=tests[module]["line_coverage"])
+        keep_tests(tests_folder, store, job["modules"])
     if settle(svc, job_id, [first]) or len(runnable) == 1:
         return
     # the others side by side, with the same tests
