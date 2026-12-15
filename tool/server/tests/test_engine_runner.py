@@ -156,3 +156,31 @@ def test_a_job_cut_by_a_shutdown_runs_again_clean(tmp_path, monkeypatch):
     names = [e["event"] for e in events(tmp_path, job_id)]
     assert names.count("step") == 2  # once per start: the first start's events are not sent again
     assert names.count("module_done") == 1 and names[-1] == "job_done"
+
+
+def test_compare_runs_the_other_approaches_side_by_side(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("FAKE_ENGINE_SLEEP", "1.0")
+    job = wait(client, start(client, mode="compare"))
+    assert job["status"] == "done" and [r["approach"] for r in job["runs"]] == ["single", "iterative", "multiagent"]
+    times = {a: json.loads((tmp_path / "jobs" / job["job_id"] / "runs" / a / "times.json").read_text())
+             for a in ("single", "iterative", "multiagent")}
+    assert times["iterative"]["start"] >= times["single"]["end"] - 0.1          # the tests come first
+    assert times["multiagent"]["start"] < times["iterative"]["end"]              # the other two at the same time
+    assert times["iterative"]["start"] < times["multiagent"]["end"]
+
+
+def test_an_engine_that_runs_too_long_is_stopped(client, monkeypatch):
+    from tool.server import engine_runner
+
+    monkeypatch.setenv("FAKE_ENGINE", "hang")  # ignores the cancel file
+    monkeypatch.setattr(engine_runner, "TIMEOUT_S", 0.5)
+    monkeypatch.setattr(engine_runner, "KILL_AFTER_S", 0.5)
+    job = wait(client, start(client))
+    assert job["status"] == "failed" and job["error"]["code"] == "timeout"
+
+
+def test_health_tells_what_can_run(client):
+    health = client.get("/api/health").json()
+    assert health["approaches"] == ["single", "iterative", "multiagent"]
+    assert health["quota"]["state"] == "ok" and health["max_jobs"] >= 1
+    assert isinstance(health["docker"], bool)
