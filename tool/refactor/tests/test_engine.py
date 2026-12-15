@@ -372,6 +372,22 @@ def test_the_stopper_waits_for_the_generated_tests(tmp_path):
     assert record["tests"]["modules"]["shop.prices"]["summary"]["plan"] == "pynguin+claude"
 
 
+def test_the_stopper_waits_for_given_tests_still_being_generated(tmp_path):
+    """--tests-wait: the service started the generation on the evaluation screen; the folder fills while the engine
+    runs (15 December)."""
+    src = make_project(tmp_path)
+    kit = FakeToolkit([{"write": {"shop/prices.py": PRICES_BROKEN}}, {"write": {"shop/prices.py": PRICES_BETTER}}])
+    given = tmp_path / "pregenerated"
+    given.mkdir()
+    threading.Timer(0.3, make_tests, args=(given, ("shop.prices",))).start()
+    code = refactor.main([str(src), "--modules", "shop.prices", "--out", str(tmp_path / "out"),
+                          "--tests", str(given), "--tests-wait"], toolkit=kit)
+    record = json.loads((tmp_path / "out" / "result.json").read_text())
+    assert code == 0 and record["tests"]["source"] == "given"
+    # without waiting, the broken first attempt would have passed on no tests
+    assert [a["status"] for a in record["modules"]["shop.prices"]["attempts"]] == ["failed", "passed"]
+
+
 def test_without_tests_only_the_interface_is_checked(tmp_path):
     code, record, kit = run(tmp_path, [{"write": {"shop/prices.py": PRICES_BROKEN}}], tests=False)
     attempt = record["modules"]["shop.prices"]["attempts"][0]

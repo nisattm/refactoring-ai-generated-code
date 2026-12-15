@@ -533,7 +533,7 @@ class Job:
     def __init__(self, source: Path, out: Path, approach: str = "single", model: str = "sonnet",
                  selected: list[str] | None = None, tests: Path | None = None, generate: bool = True,
                  effort: str = common.DEFAULT_EFFORT, parallel: int = 3, toolkit: Toolkit | None = None,
-                 job_id: str | None = None, log=print, findings_file: Path | None = None):
+                 job_id: str | None = None, log=print, findings_file: Path | None = None, tests_wait: bool = False):
         if approach not in APPROACHES:
             raise ToolError(f"approach must be one of {', '.join(APPROACHES)}")
         if model not in MODELS and model not in MODELS.values():
@@ -543,6 +543,9 @@ class Job:
         self.selected, self.effort, self.parallel = selected, effort, max(1, parallel)
         self.tests_root = Path(tests).resolve() if tests else self.out / "tests"
         self.generate = generate and tests is None
+        # the given folder is still being filled (the service starts the generation on the evaluation screen,
+        # 15 December): the stopper waits for each module's summary.json as for its own generation
+        self.tests_wait = tests_wait and tests is not None
         self.toolkit = toolkit or DockerToolkit()
         self.job_id = job_id or time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
         self.log, self.lock = log, threading.Lock()
@@ -789,7 +792,7 @@ class Job:
         started, told = time.monotonic(), False
         while True:
             pending = [n for n in names if n in self.record["modules"] and self.tests_of(n)[1] is None]
-            if not pending or not self.generate:
+            if not pending or not (self.generate or self.tests_wait):
                 return time.monotonic() - started
             if not told:
                 self.step(names[0], "waiting_tests")

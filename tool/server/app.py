@@ -54,6 +54,7 @@ async def lifespan(_: FastAPI):
         thread.start()
     yield
     STOP.set()  # running jobs stop at their next step and are marked failed at the next start
+    engine_runner.stop_generations()
     for thread in workers:
         thread.join(timeout=5)
 
@@ -227,7 +228,18 @@ def save_file(code: str, filename: str, source: str, problems: list[dict] | None
     folder.mkdir(parents=True, exist_ok=True)
     # bytes as they came: write_text would turn every "\n" into "\r\n" on Windows, and "\r\n" into "\r\r\n"
     (folder / filename).write_bytes(code.encode("utf-8"))
-    return store(evaluated(submission, folder / filename))
+    return pregenerated(store(evaluated(submission, folder / filename)), folder / filename)
+
+
+def pregenerated(submission: dict, code: Path) -> dict:
+    """With the real engine, the tests of the suggested modules start being generated now, while the user reads the
+    evaluation (engine_runner.pregenerate, 15 December); never a reason for the submission to fail."""
+    if RUNNER is engine_runner.run and submission.get("supported"):
+        try:
+            engine_runner.pregenerate(sys.modules[__name__], submission, code, submission.get("suggested_modules") or [])
+        except Exception as error:  # noqa: BLE001 - only a head start: the job generates its tests itself
+            print(f"tests not started early for {submission['submission_id']}: {error}", file=sys.stderr)
+    return submission
 
 
 def evaluated(submission: dict, code: Path) -> dict:
@@ -249,7 +261,8 @@ def save_project(data: bytes, filename: str) -> dict:
     if problems:
         return store(submission | {"code_hash": None, "lines": 0, "supported": False, "problems": problems,
                                    "modules": [], "suggested_modules": []})
-    return store(evaluated(submission | {"code_hash": intake.project_hash(code)} | intake.describe_project(code), code))
+    return pregenerated(store(evaluated(submission | {"code_hash": intake.project_hash(code)}
+                                        | intake.describe_project(code), code)), code)
 
 
 @app.get("/api/submissions/{submission_id}")

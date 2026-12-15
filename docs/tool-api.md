@@ -163,7 +163,11 @@ Doldurulan yer: analizör (İlay). Servis yalnızca saklar ve döner.
 
 ### 3.3 `tests` (üretilen testler)
 
-Doldurulan yer: test üretimi (Şevval), modül başına `summary.json`'dan. Testler bir kez üretilir ve aynı işteki bütün yaklaşımlar tarafından kullanılır. Üretilen testler kod ve motor sürümü başına saklanır (`TOOL_DATA/tests/`); aynı kodla gelen sonraki iş (başka bir yaklaşım ya da model) bu testleri yeniden kullanır, test üretimi atlanır (16 Aralık).
+Doldurulan yer: test üretimi (Şevval), modül başına `summary.json`'dan. Testler bir kez üretilir ve aynı işteki bütün yaklaşımlar tarafından kullanılır. Üretilen testler kod ve motor sürümü başına saklanır (`TOOL_DATA/tests/`); aynı kodla gelen sonraki iş (başka bir yaklaşım ya da model) bu testleri yeniden kullanır, test üretimi atlanır (15 Aralık).
+
+Gerçek motorda test üretimi kod değerlendirilirken başlar (önerilen modüller için; `TOOL_PREGENERATE_TESTS=0` kapatır): kullanıcı değerlendirme ekranını okurken testler hazırlanır. Bu sırada başlatılan iş refactor'a hemen başlar, stopper testleri bekler (motorun `--tests-wait` seçeneği). Kod hiç refactor edilmese de test üretiminin Claude çağrıları harcanmış olur (`gradebook.py` için yaklaşık 0,55 USD). Erken üretim yarıda biterse iş testsiz devam eder (modülün `status` alanı `failed`).
+
+Test üretiminin servis ayarları: `TOOL_PYNGUIN_SECONDS` (Pynguin'in modül başına arama süresi, varsayılan 30), `TOOL_TESTGEN_BATCH` (bir Claude test çağrısındaki fonksiyon sayısı, varsayılan 3), `TOOL_TESTGEN_CLAUDE_MAX` (bir işin aynı anda en fazla Claude test çağrısı, varsayılan 6). Bu ayarlar önbellek anahtarına girmez.
 
 ```json
 {

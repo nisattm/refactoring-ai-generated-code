@@ -58,7 +58,21 @@ Maliyet yalnızca refactor çağrılarıdır; test üretiminin Claude çağrıla
 
 Sürenin yarıdan fazlası test üretimi. 13 Aralık'taki ilk koşuda (`order_pricing.py`, #260'tan önce) toplam 3 dk 30 sn'ydi ve Pynguin süre sınırına takıldığı için yalnızca Claude testleri vardı.
 
-Her biri tek ölçüm; sunumda "yaklaşık 3 dakika" diye verilir. Iterative ve Multi-Agent bu bilgisayarda servis üzerinden henüz ölçülmedi (Multi-Agent'ın motor üzerinden ilk koşusunda Claude çağrısı 2 dk 27 sn; #256).
+### Hızlandırma (15 Aralık)
+
+`gradebook.py`, Single, Sonnet; servis üzerinden, her satır tek ölçüm. "İş süresi": iş başlatıldığından sonuç gelene kadar.
+
+| | Test üretimi | Testler, kapsam | İş süresi |
+|---|---|---|---|
+| Önceki ayarlar (14 Aralık; Pynguin 60 sn, 5 fonksiyonluk Claude çağrısı, aynı anda 3) | 171-176 sn | Pynguin 43 + Claude 63; %100 | 3 dk 10 sn |
+| 3 fonksiyonluk Claude çağrısı, aynı anda 6 | 171 sn (Claude 83 sn) | 43 + 48; %99,5 | 3 dk 11 sn |
+| + Pynguin 30 sn (yeni varsayılanlar) | 128 sn | 36 + 54; %100 | 2 dk 27 sn |
+| + testler değerlendirme ekranında başlar; kullanıcı ekranda 30 sn kalır | 123 sn | 34 + 55; %98,8 | **1 dk 51 sn** |
+| Aynı kod yeniden (başka yaklaşım ya da model): testler yeniden kullanılır | yok (0 sn bekleme) | önceki testler | yalnızca refactor + stopper |
+
+Kazancın çoğu Pynguin'in kısa süresinden (Pynguin'in kapsamı %43 → %36, eksik kalan satırları Claude testleri kapatıyor) ve değerlendirme ekranındaki süreden geliyor; Claude çağrılarını küçültmek tek başına az kazandırdı. Test üretiminin Claude maliyeti 0,51-0,60 USD.
+
+Her biri tek ölçüm; sunumda "yaklaşık 2 dakika" diye verilir. Iterative ve Multi-Agent bu bilgisayarda servis üzerinden henüz ölçülmedi (Multi-Agent'ın motor üzerinden ilk koşusunda Claude çağrısı 2 dk 27 sn; #256).
 
 ## 4. Demo akışı (yaklaşık 10 dakika)
 
