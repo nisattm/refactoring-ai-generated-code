@@ -506,7 +506,7 @@ function projectLane(approach, lane, finished) {
   const n = (state.job.modules || []).length;
   const accepted = Object.values((state.progress.modules || {})[approach] || {}).filter((m) => m.outcome === "accepted").length;
   const badge = lane.finished ? el("span", {class: `badge ${lane.finished === "done" ? "" : "bad"}`,
-                                            text: lane.finished === "done" ? `${accepted} / ${n} kabul` : STATUS_TEXT[lane.finished] || lane.finished})
+                                            text: lane.finished === "done" ? `${accepted} / ${n} geçti` : STATUS_TEXT[lane.finished] || lane.finished})
     : finished ? el("span", {class: "badge bad", text: "durdu"})
     : el("span", {class: "badge", text: lane.step ? "sürüyor" : "sırada"});
   return el("section", {class: "panel lane", "aria-label": approachLabel(approach)},
@@ -574,7 +574,7 @@ function renderProjectResult(job, container, submission) {
   else for (const run of runs) renderProjectRun(view, run, container);
 }
 
-/** "3 / 4 modül kabul edildi · 1 testsiz · süre … · tahmini maliyet …"; short: "3 / 4 kabul · …" (comparison). An
+/** "3 / 4 modül kontrolden geçti · 1 testsiz · süre … · tahmini maliyet …"; short: "3 / 4 geçti · …" (comparison). An
     accepted module on which no generated test ran is counted (app.js, testsRan). In a comparison only the first
     approach waits for the generated tests: its time is shown without the wait and the wait on its own, as on the
     cards (compare.js, secondsOf; 16 December, clinic.zip: Single 2:20 of which 1:15 was the wait). */
@@ -584,7 +584,7 @@ function totalsText(run, n, short = false) {
   const cost = run.cost && isNumber(run.cost.usd) ? USD.format(run.cost.usd) : "—";
   const wait = short ? Math.max(0, ...(run.modules || []).map(testWaitSeconds)) : 0;
   const time = isNumber(run.seconds) ? Math.max(0, run.seconds - wait) : run.seconds;
-  return [`${accepted.length} / ${n} ${short ? "kabul" : "modül kabul edildi"}`, untested && `${untested} testsiz`,
+  return [`${accepted.length} / ${n} ${short ? "geçti" : "modül kontrolden geçti"}`, untested && `${untested} testsiz`,
           `süre ${duration(time)}`, wait > 0 && `ayrıca ${duration(wait)} test üretimi bekledi`,
           `tahmini maliyet ${cost}`].filter(Boolean).join(" · ");
 }

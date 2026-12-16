@@ -12,20 +12,28 @@ let hunkWidgetCount = 0; // Monaco content widget ids must be unique per page
 // What the version with every change accepted passed: the stopper with tests, or (no test ran: 0 of 0 or the
 // engine's no_tests) only the signature check. Any other choice passed nothing.
 const PICK_TEXT = {
-  tested: {default: "Varsayılan: hepsi kabul. Testlerden ve imza kontrolünden geçen hal budur.",
+  tested: {default: "Karar vermediğiniz değişiklik kabul sayılır: hepsi kabul edilmiş hal, testlerden ve imza kontrolünden geçen haldir.",
            warning: "Bu seçim test edilmedi. Yalnızca hepsi kabul edilmiş hal testlerden geçti."},
-  untested: {default: "Varsayılan: hepsi kabul. Test koşulmadı; bu hal yalnızca imza kontrolünden geçti.",
+  untested: {default: "Karar vermediğiniz değişiklik kabul sayılır. Test koşulmadı; hepsi kabul edilmiş hal yalnızca imza kontrolünden geçti.",
              warning: "Bu seçim hiç kontrol edilmedi. Yalnızca hepsi kabul edilmiş hal imza kontrolünden geçti."},
 };
+const DECISION_TEXT = {true: "kabul edildi", false: "reddedildi"};
 
 /** The controls of one diff. renderDiff (app.js) calls exactly one of useMonaco, useUnified or disable. tested:
-    whether a generated test ran on the accepted code (app.js, testsRan). */
+    whether a generated test ran on the accepted code (app.js, testsRan).
+
+    As in Cursor (16 December, the user's request): every change starts undecided, with ✓ Kabul / ✗ Reddet above
+    it; a decided change shows its decision and "Geri al" instead of the two buttons. An undecided change counts
+    as accepted (the default file is the one the stopper tested). The "sonra" side shows the file as chosen: a
+    rejected change shows its old lines there, as in the download. */
 function hunkPicker(file, original, modified, tested) {
   const texts = tested ? PICK_TEXT.tested : PICK_TEXT.untested;
   const name = String(file || "main.py").split("/").pop();
   const plain = (text) => text.replace(/\r\n?/g, "\n");
   const crlf = typeof original === "string" && original.includes("\r\n"); // the download keeps the original's line ends
-  let changes = [], accepted = [], merge = null, reveal = null, paint = () => {};
+  // decided[i]: undefined (undecided), true (accepted) or false (rejected); choice(): what the file takes
+  let changes = [], decided = [], merge = null, reveal = null, paint = () => {};
+  const choice = () => decided.map((value) => value !== false);
 
   const count = el("span", {class: "hunk-count", "aria-live": "polite"});
   const acceptAll = el("button", {type: "button", class: "ghost small", text: "Tümünü kabul et"});
@@ -65,7 +73,7 @@ function hunkPicker(file, original, modified, tested) {
       return disable("değişiklikler ayrı ayrı birleştirilemedi");
     }
     changes = found;
-    accepted = found.map(() => true);
+    decided = found.map(() => undefined);
     merge = mergeWith;
     reveal = revealWith;
     paint = paintWith || (() => {});
@@ -91,37 +99,60 @@ function hunkPicker(file, original, modified, tested) {
         el("label", null, box, el("span", null, `Değişiklik ${i + 1} · ${where} `,
           el("span", {class: "good-text", text: `+${added}`}), " ", el("span", {class: "bad-text", text: `−${removed}`}))),
         el("code", {class: "hunk-first", text: first.trim().slice(0, 80) || " "}),
+        el("span", {class: "hunk-state"}),
         show);
     }));
   }
 
+  /** value: true, false, or undefined (undecided again: "Geri al"). */
   function set(i, value) {
-    accepted[i] = value;
-    update();
+    decided[i] = value;
+    update(i);
   }
 
-  function update() {
-    const taken = accepted.filter(Boolean).length;
-    count.textContent = `${taken} / ${changes.length} değişiklik kabul`;
-    warning.hidden = taken === changes.length;
-    list.querySelectorAll("input[type=checkbox]").forEach((box, i) => {
-      box.checked = accepted[i];
-      box.closest("li").classList.toggle("is-rejected", !accepted[i]);
+  /** at: the change the user acted on (the code view keeps it where it was on the screen). */
+  function update(at) {
+    const taken = decided.filter((value) => value === true).length;
+    const dropped = decided.filter((value) => value === false).length;
+    const open = changes.length - taken - dropped;
+    count.textContent = [`${changes.length} değişiklik`, `${taken} kabul`, `${dropped} red`, open && `${open} karar bekliyor`]
+      .filter(Boolean).join(" · ");
+    warning.hidden = dropped === 0;
+    list.querySelectorAll("li").forEach((item, i) => {
+      item.querySelector("input[type=checkbox]").checked = decided[i] !== false;
+      item.classList.toggle("is-rejected", decided[i] === false);
+      item.querySelector(".hunk-state").textContent = decided[i] === undefined ? "" : DECISION_TEXT[decided[i]];
     });
-    paint(accepted);
+    paint(decided, at);
+  }
+
+  /** The controls above one change: undecided, ✓ Kabul and ✗ Reddet; decided, the decision and "Geri al". */
+  function controls(i, value, focusable) {
+    const button = (cls, text, to) => {
+      const b = el("button", {type: "button", class: `zone-button ${cls}`, text});
+      if (!focusable) b.tabIndex = -1; // in Monaco the list above is the keyboard's way
+      b.addEventListener("click", () => set(i, to));
+      return b;
+    };
+    const label = el("span", {class: "zone-label", text: `Değişiklik ${i + 1}`});
+    if (value === undefined) return [label, button("take", "✓ Kabul", true), button("drop", "✗ Reddet", false)];
+    return [label, el("span", {class: `zone-state ${value ? "good-text" : "bad-text"}`, text: DECISION_TEXT[value]}),
+            button("undo", "↶ Geri al", undefined)];
   }
 
   acceptAll.addEventListener("click", () => {
-    accepted = accepted.map(() => true);
+    decided = decided.map(() => true);
     update();
+    toast(`${changes.length} değişikliğin hepsi kabul edildi.`);
   });
   rejectAll.addEventListener("click", () => {
-    accepted = accepted.map(() => false);
+    decided = decided.map(() => false);
     update();
+    toast(`${changes.length} değişikliğin hepsi reddedildi; dosya orijinal haliyle kalır.`);
   });
   download.addEventListener("click", () => {
     if (!merge) return;
-    const text = merge(accepted);
+    const text = merge(choice());
     if (text === null) return; // checked in offer(); never a half-merged file
     saveFile(name, crlf ? text.replace(/\n/g, "\r\n") : text);
   });
@@ -129,83 +160,87 @@ function hunkPicker(file, original, modified, tested) {
   return {
     node,
     disable,
-    /** Monaco: the diff editor's line changes; buttons in the new text above every change, rejected lines struck. */
+    /** Monaco: the changes are those of the first diff (refactored text against the original). The right side then
+        shows the file as chosen (a rejected change has its old lines there) and the diff shows only what is taken;
+        the controls stand in an empty view zone above every change. */
     useMonaco(editor) {
       const oldLines = plain(original).split("\n"), newLines = plain(modified).split("\n");
       const left = editor.getOriginalEditor(), right = editor.getModifiedEditor();
-      const struck = right.createDecorationsCollection(), kept = left.createDecorationsCollection();
       const {ABOVE, BELOW} = window.monaco.editor.ContentWidgetPositionPreference;
-      let zones = [], widgets = [], zoneButtons = [], shown = "";
-      const load = () => {
-        const lineChanges = editor.getLineChanges();
-        if (!lineChanges) return; // not computed yet
-        const found = lineChanges.map(fromLineChange).sort((a, b) => a.oFrom - b.oFrom);
-        const key = JSON.stringify(found);
-        if (key === shown) return; // the same diff again (an option changed)
-        shown = key;
+      let found = null, zones = [], widgets = [], spots = [], keep = null;
+      const topOf = (spot) => right.getTopForLineNumber(Math.max(1, spot.start + (spot.length ? 1 : 0)));
+      const restore = () => { // after the text or the diff's alignment changed: the change acted on stays in place
+        if (!keep) return;
+        right.setScrollTop(keep.at === undefined ? keep.top : topOf(spots[keep.at]) - keep.offset);
+      };
+      const place = (states) => {
         // An empty view zone makes room above every change (the diff editor keeps both sides aligned with it); the
         // buttons are a content widget on that room, because Monaco's text layer lies above view zones and takes
-        // their clicks. The list above is the keyboard's way.
+        // their clicks.
         right.changeViewZones((zone) => {
           for (const id of zones) zone.removeZone(id);
-          zones = found.map((change) => zone.addZone({afterLineNumber: change.mFrom, heightInPx: 28, domNode: el("div")}));
+          zones = spots.map((spot) => zone.addZone({afterLineNumber: spot.start, heightInPx: 28, domNode: el("div")}));
         });
         for (const widget of widgets) right.removeContentWidget(widget);
         const lastLine = right.getModel().getLineCount();
-        zoneButtons = [];
-        widgets = found.map((change, i) => {
-          const take = el("button", {type: "button", class: "zone-button take", text: "✓ Kabul", tabindex: "-1"});
-          const drop = el("button", {type: "button", class: "zone-button drop", text: "✗ Reddet", tabindex: "-1"});
-          take.addEventListener("click", () => set(i, true));
-          drop.addEventListener("click", () => set(i, false));
-          zoneButtons.push({take, drop});
-          const domNode = el("div", {class: "hunk-zone"}, el("span", {class: "zone-label", text: `Değişiklik ${i + 1}`}), take, drop);
-          const below = change.mFrom + 1 > lastLine; // room after the last line: the widget goes below it
+        widgets = spots.map((spot, i) => {
+          // Monaco sets display: block on the widget's own node, so the row of controls is a box inside it
+          const domNode = el("div", null, el("div", {class: `hunk-zone${states[i] === undefined ? "" : " is-decided"}`}, controls(i, states[i], false)));
+          const below = spot.start + 1 > lastLine; // room after the last line: the widget goes below it
           const id = `hunk-widget-${++hunkWidgetCount}`;
           const widget = {
             getId: () => id,
             getDomNode: () => domNode,
-            getPosition: () => ({position: {lineNumber: below ? Math.max(1, change.mFrom) : change.mFrom + 1, column: 1},
+            getPosition: () => ({position: {lineNumber: below ? Math.max(1, spot.start) : spot.start + 1, column: 1},
                                  preference: [below ? BELOW : ABOVE]}),
           };
           right.addContentWidget(widget);
           return widget;
         });
-        offer(found, (choice) => mergeLines(oldLines, newLines, found, choice),
+      };
+      const show = (states, at) => {
+        keep = at === undefined ? {top: right.getScrollTop()} : {at, offset: topOf(spots[at]) - right.getScrollTop()};
+        const merged = mergeLines(oldLines, newLines, found, states.map((value) => value !== false), true);
+        spots = merged.spots;
+        const model = right.getModel();
+        if (model.getValue() !== merged.text) model.setValue(merged.text);
+        place(states);
+        restore();
+      };
+      const load = () => {
+        if (found) { // the diff of the text as chosen: the changes stay those of the first diff
+          restore();
+          keep = null;
+          return;
+        }
+        const lineChanges = editor.getLineChanges();
+        if (!lineChanges) return; // not computed yet
+        found = lineChanges.map(fromLineChange).sort((a, b) => a.oFrom - b.oFrom);
+        spots = found.map((change) => ({start: change.mFrom, length: change.mTo - change.mFrom}));
+        offer(found, (states) => mergeLines(oldLines, newLines, found, states),
           (i) => {
-            const change = found[i];
-            right.revealLineInCenter(Math.max(1, change.mTo > change.mFrom ? change.mFrom + 1 : change.mFrom));
-            if (change.oTo > change.oFrom) left.revealLineInCenter(change.oFrom + 1);
+            keep = null;
+            right.revealLineInCenter(Math.max(1, spots[i].start + 1));
+            if (found[i].oTo > found[i].oFrom) left.revealLineInCenter(found[i].oFrom + 1);
           },
-          (choice) => {
-            const range = (from, to) => ({startLineNumber: from + 1, startColumn: 1, endLineNumber: to, endColumn: 1});
-            struck.set(found.flatMap((change, i) => choice[i] || change.mTo === change.mFrom ? []
-              : [{range: range(change.mFrom, change.mTo), options: {isWholeLine: true, className: "hunk-rejected", inlineClassName: "hunk-rejected-text"}}]));
-            kept.set(found.flatMap((change, i) => choice[i] || change.oTo === change.oFrom ? []
-              : [{range: range(change.oFrom, change.oTo), options: {isWholeLine: true, className: "hunk-kept"}}]));
-            zoneButtons.forEach(({take, drop}, i) => {
-              take.setAttribute("aria-pressed", String(choice[i]));
-              drop.setAttribute("aria-pressed", String(!choice[i]));
-            });
-          });
+          show);
+        keep = null; // app.js opens the view at the first change
       };
       editor.onDidUpdateDiff(load);
       load();
     },
-    /** The plain view: the hunks of the unified diff, with buttons on every hunk line. */
+    /** The plain view: the hunks of the unified diff, with the controls on every hunk line; a rejected hunk shows its
+        old lines as unchanged ones and hides its new ones. */
     useUnified(view, files) {
       if (original == null) return disable("orijinal kod bu sekmede yok");
       if (!files || files.length !== 1) return disable("fark okunamadı");
       const hunks = files[0].hunks;
       const heads = [...view.querySelectorAll(".ud-row.hunk")];
       if (heads.length !== hunks.length) return disable("fark okunamadı");
-      const buttons = heads.map((row, i) => {
-        const take = el("button", {type: "button", class: "zone-button take", text: "✓ Kabul"});
-        const drop = el("button", {type: "button", class: "zone-button drop", text: "✗ Reddet"});
-        take.addEventListener("click", () => set(i, true));
-        drop.addEventListener("click", () => set(i, false));
-        row.querySelector(".ud-src").append(el("span", {class: "ud-buttons"}, take, drop));
-        return {take, drop};
+      const boxes = heads.map((row) => {
+        const box = el("span", {class: "ud-buttons"});
+        row.querySelector(".ud-src").append(box);
+        return box;
       });
       const rowsOf = heads.map((row) => { // the rows of a hunk: up to the next hunk or file line
         const rows = [];
@@ -218,12 +253,11 @@ function hunkPicker(file, original, modified, tested) {
         const mFrom = hunk.newCount === 0 ? hunk.newStart : hunk.newStart - 1;
         return {oFrom, oTo: oFrom + hunk.oldCount, mFrom, mTo: mFrom + hunk.newCount};
       });
-      offer(found, (choice) => mergeHunks(original, hunks, choice),
+      offer(found, (states) => mergeHunks(original, hunks, states),
         (i) => heads[i].scrollIntoView({block: "center"}),
-        (choice) => buttons.forEach(({take, drop}, i) => {
-          take.setAttribute("aria-pressed", String(choice[i]));
-          drop.setAttribute("aria-pressed", String(!choice[i]));
-          for (const row of [heads[i], ...rowsOf[i]]) row.classList.toggle("is-rejected", !choice[i]);
+        (states) => boxes.forEach((box, i) => {
+          box.replaceChildren(...controls(i, states[i], true));
+          for (const row of rowsOf[i]) row.classList.toggle("is-rejected", states[i] === false);
         }));
     },
   };
@@ -242,18 +276,22 @@ function fromLineChange(change) {
   return {oFrom, oTo, mFrom, mTo};
 }
 
-/** The original lines with the accepted changes taken from the new lines (the lines of both texts split at "\n"). */
-function mergeLines(oldLines, newLines, changes, choice) {
-  const out = [];
+/** The original lines with the accepted changes taken from the new lines (the lines of both texts split at "\n").
+    withSpots: also where each change stands in the result ({start, length} in lines), for the code view. */
+function mergeLines(oldLines, newLines, changes, choice, withSpots = false) {
+  const out = [], spots = [];
   let position = 0;
   for (const [i, change] of changes.entries()) {
-    if (change.oFrom < position) return null; // overlapping changes: not mergeable
+    if (change.oFrom < position) return withSpots ? {text: null, spots: []} : null; // overlapping changes: not mergeable
     out.push(...oldLines.slice(position, change.oFrom));
-    out.push(...(choice[i] ? newLines.slice(change.mFrom, change.mTo) : oldLines.slice(change.oFrom, change.oTo)));
+    const lines = choice[i] ? newLines.slice(change.mFrom, change.mTo) : oldLines.slice(change.oFrom, change.oTo);
+    spots.push({start: out.length, length: lines.length});
+    out.push(...lines);
     position = change.oTo;
   }
   out.push(...oldLines.slice(position));
-  return out.join("\n");
+  const text = out.join("\n");
+  return withSpots ? {text, spots} : text;
 }
 
 /** The original with only the accepted hunks of a unified diff applied, or null on any mismatch. As applyPatch in

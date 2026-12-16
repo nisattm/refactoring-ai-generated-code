@@ -728,7 +728,7 @@ table.history tbody tr:hover { background: var(--surface-2); }
 .hunk-details summary { cursor: pointer; font-size: 12px; color: var(--muted); }
 .hunk-details summary:hover { color: var(--text); }
 .hunk-list { list-style: none; margin: 0.4rem 0 0; padding: 0; max-height: 16rem; overflow: auto; font-size: 12px; border: 1px solid var(--border); }
-.hunk-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0.5rem; padding: 0.2rem 0.4rem; }
+.hunk-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 0.5rem; padding: 0.2rem 0.4rem; }
 .hunk-item + .hunk-item { border-top: 1px solid var(--border); }
 .hunk-item label { display: flex; gap: 0.45rem; align-items: center; cursor: pointer; white-space: nowrap; }
 .hunk-first { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -740,10 +740,18 @@ table.history tbody tr:hover { background: var(--surface-2); }
 .zone-button.take[aria-pressed="true"] { background: var(--good-bg); color: var(--good); border-color: var(--good); }
 .zone-button.drop[aria-pressed="true"] { background: var(--bad-bg); color: var(--bad); border-color: var(--bad); }
 .ud-buttons { display: inline-flex; gap: 0.3rem; margin-left: 0.75rem; }
-.ud-row.is-rejected:not(.hunk) { opacity: 0.45; text-decoration: line-through; }
-.monaco-editor .hunk-rejected { background: rgba(255, 255, 255, 0.04); }
-.monaco-editor .hunk-rejected-text { text-decoration: line-through; opacity: 0.6; }
-.monaco-editor .hunk-kept { box-shadow: inset 3px 0 0 var(--accent-fg); outline: 1px dashed var(--accent-fg); outline-offset: -1px; }
+.hunk-state { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.hunk-item.is-rejected .hunk-state { color: var(--bad); }
+.hunk-zone.is-decided { background: var(--surface); border-color: var(--border); }
+.zone-state { font-size: 11.5px; }
+/* a rejected hunk of the plain view reads as the file keeps it: its old lines unchanged, its new lines gone */
+.ud-row.is-rejected.add { display: none; }
+.ud-row.is-rejected.del { background: none; }
+.ud-row.is-rejected.del .ud-sign { visibility: hidden; }
+.toast { position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 100; max-width: 26rem; padding: 0.6rem 0.9rem; font-size: 13px;
+         color: var(--text-strong); background: var(--surface-2); border: 1px solid var(--border-strong); border-left: 3px solid var(--good);
+         opacity: 0; transform: translateY(0.5rem); pointer-events: none; transition: opacity 0.15s, transform 0.15s; }
+.toast.is-shown { opacity: 1; transform: none; }
 
 /* "ön sonuç": an attempt's diff before the stopper decides (amber until then, never green) */
 .preview { display: flex; flex-direction: column; gap: 0.4rem; }
