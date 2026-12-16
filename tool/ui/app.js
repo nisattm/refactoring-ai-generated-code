@@ -103,6 +103,12 @@ const isNumber = (value) => typeof value === "number" && Number.isFinite(value);
 const lower = (text) => String(text).toLocaleLowerCase("tr-TR");
 
 /** A DOM element; children are nodes or text (never parsed as HTML). */
+/** A module name or path that may wrap only after "/", "_" or a "." that is not the one of ".py" (clinic. / billing),
+    never inside a word. */
+function breakable(text) {
+  return String(text).split(/(?<=[/_]|\.(?!py$))/).flatMap((part, i) => (i ? [document.createElement("wbr"), part] : [part]));
+}
+
 function el(tag, props, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props || {})) {
@@ -587,7 +593,7 @@ function renderSmells(submission, emptyText) {
       // name_tr: İlay's Turkish names; name stays English (data-en: shown by i18n.js in English)
       el("td", {text: smell.name_tr || smell.name || "", "data-en": smell.name_tr && smell.name ? smell.name : null}),
       el("td", {text: smell.rule || ""}),
-      el("td", null, project && smell.path ? el("span", {class: "module-path", text: smell.path}) : null,
+      el("td", null, project && smell.path ? el("span", {class: "module-path"}, breakable(smell.path)) : null,
          smell.unit || (project ? "" : smell.path) || ""),
       el("td", {class: "num", text: isNumber(smell.line) ? smell.line : ""}));
     if (isNumber(smell.line)) {
@@ -1043,7 +1049,7 @@ function projectDownloads(job) {
     const href = `${API}/jobs/${encodeURIComponent(job.job_id)}/runs/${encodeURIComponent(run.approach)}/code.zip`;
     box.append(el("a", {class: "button primary small", href, download: ""},
       el("span", {text: "Projeyi zip olarak indir"}),
-      runs.length > 1 ? el("span", {"data-no-i18n": "", text: ` · ${approachLabel(run.approach)}`}) : null));
+      runs.length > 1 ? el("span", {text: ` · ${approachLabel(run.approach)}`}) : null));
   }
   return box;
 }

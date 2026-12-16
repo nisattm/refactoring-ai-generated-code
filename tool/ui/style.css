@@ -810,8 +810,9 @@ table.modules td.pick input { margin-top: 0.2rem; }
 table.modules tr.is-chosen { background: rgba(47, 111, 222, 0.06); }
 table.modules tr.is-open, table.result-modules tr.is-open, table.module-grid tr.is-open { box-shadow: inset 2px 0 0 var(--accent-fg); background: var(--accent-bg); }
 table.modules tr.is-unsupported .module-name, table.modules tr.is-unsupported td.num { color: var(--muted); }
-.module-name { font-size: 12.5px; color: var(--text-strong); overflow-wrap: anywhere; }
-.module-path { display: block; font: 11px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+/* break only where breakable() put a <wbr> (after . / _), not inside a word; a part longer than the cell still wraps */
+.module-name { font-size: 12.5px; color: var(--text-strong); overflow-wrap: break-word; }
+.module-path { display: block; font: 11px var(--mono); color: var(--muted); overflow-wrap: break-word; }
 .tag.suggested { border-color: #24406b; color: var(--accent-fg); }
 table.modules td.imports { font-size: 12px; }
 code.import { color: var(--muted); }

@@ -253,9 +253,9 @@ function renderModuleTable() {
                           title: usable ? null : "Seçilemez"},
       el("td", {class: "pick"}, box),
       el("td", {class: "name"},
-        el("code", {class: "module-name", text: module.name}),
+        el("code", {class: "module-name"}, breakable(module.name)),
         suggested.has(module.name) ? el("span", {class: "tag suggested", text: "önerilen"}) : null,
-        el("span", {class: "module-path", text: module.path || ""})),
+        el("span", {class: "module-path"}, breakable(module.path || ""))),
       cell("Satır", "num", isNumber(module.lines) ? INTEGER.format(module.lines) : "—"),
       cell("Puan", "num metric-cell", number(module.problem_score)),
       MODULE_METRICS.map((column) => cell(column.head, "num metric-cell", number(metrics[column.key], column.metric))),
@@ -575,13 +575,24 @@ function renderProjectResult(job, container, submission) {
 }
 
 /** "3 / 4 modül kabul edildi · 1 testsiz · süre … · tahmini maliyet …"; short: "3 / 4 kabul · …" (comparison). An
-    accepted module on which no generated test ran is counted (app.js, testsRan). */
+    accepted module on which no generated test ran is counted (app.js, testsRan). In a comparison only the first
+    approach waits for the generated tests: its time is shown without the wait and the wait on its own, as on the
+    cards (compare.js, secondsOf; 16 December, clinic.zip: Single 2:20 of which 1:15 was the wait). */
 function totalsText(run, n, short = false) {
   const accepted = (run.modules || []).filter((m) => m.outcome === "accepted");
   const untested = accepted.filter((m) => !testsRan(m)).length;
   const cost = run.cost && isNumber(run.cost.usd) ? USD.format(run.cost.usd) : "—";
+  const wait = short ? Math.max(0, ...(run.modules || []).map(testWaitSeconds)) : 0;
+  const time = isNumber(run.seconds) ? Math.max(0, run.seconds - wait) : run.seconds;
   return [`${accepted.length} / ${n} ${short ? "kabul" : "modül kabul edildi"}`, untested && `${untested} testsiz`,
-          `süre ${duration(run.seconds)}`, `tahmini maliyet ${cost}`].filter(Boolean).join(" · ");
+          `süre ${duration(time)}`, wait > 0 && `ayrıca ${duration(wait)} test üretimi bekledi`,
+          `tahmini maliyet ${cost}`].filter(Boolean).join(" · ");
+}
+
+/** The seconds a module's check waited for the generated tests (0 when it did not wait). */
+function testWaitSeconds(module) {
+  const wait = module && module.seconds && module.seconds.waiting_tests;
+  return isNumber(wait) && wait > 0 ? wait : 0;
 }
 
 /** The outcome; accepted without any generated test run is amber, never green (as the Stage 1 card's banner). */
@@ -603,8 +614,8 @@ function renderProjectRun(view, run, container) {
     const module = results.get(name) || null;
     const cell = (label, className, ...children) => el("td", {"data-label": label, class: className}, el("span", null, ...children));
     const row = el("tr", {"data-module": name, class: module ? "is-clickable" : "is-empty", tabindex: module ? "0" : null},
-      el("th", {scope: "row"}, el("code", {class: "module-name", text: name}),
-         view.pathOf(name) ? el("span", {class: "module-path", text: view.pathOf(name)}) : null),
+      el("th", {scope: "row"}, el("code", {class: "module-name"}, breakable(name)),
+         view.pathOf(name) ? el("span", {class: "module-path"}, breakable(view.pathOf(name))) : null),
       cell("Sonuç", null, outcomeBadge(module)),
       cell("Deneme", "num", module && isNumber(module.attempts) ? `${module.attempts} / 3` : "—"),
       cell("Süre", "num", module && module.seconds ? duration(module.seconds.total) : "—"),
@@ -662,13 +673,15 @@ function renderProjectCompare(view, runs, container) {
   };
   const rows = view.names.map((name) => {
     const head = el("button", {type: "button", class: "module-open", "aria-label": `${name}: üç yöntemin kartları`},
-      el("code", {class: "module-name", text: name}));
+      el("code", {class: "module-name"}, breakable(name)));
     head.addEventListener("click", () => open(name, null));
     return el("tr", {"data-module": name},
       el("th", {scope: "row"}, head),
       approaches.map((approach) => {
         const module = resultOf(approach, name);
-        const facts = module ? [module.seconds && duration(module.seconds.total),
+        // without the wait for the generated tests, as the cards (compare.js, secondsOf)
+        const facts = module ? [module.seconds && isNumber(module.seconds.total)
+                                  && duration(Math.max(0, module.seconds.total - testWaitSeconds(module))),
                                 module.cost && isNumber(module.cost.usd) && USD.format(module.cost.usd)].filter(Boolean).join(" · ") : "";
         const button = el("button", {type: "button", class: "cell-open", "aria-pressed": "false", disabled: !module,
                                      "aria-label": `${name}, ${APPROACH_TEXT[approach] || approach}`},
