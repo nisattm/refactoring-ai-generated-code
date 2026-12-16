@@ -129,19 +129,30 @@ def tests_store(svc, submission: dict) -> Path | None:
     return svc.DATA / "tests" / key
 
 
+def complete(folder: Path, module: str) -> bool:
+    """The module's generation ended ``done`` and every Claude call of it answered. Tests made while a usage limit
+    refused every Claude call (15 December: only Pynguin's tests, line coverage 28-58 %) are used by their own job
+    but never kept for another one."""
+    try:
+        summary = json.loads((folder / module / "summary.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    calls = (summary.get("claude") or {}).get("calls") or []
+    return summary.get("status") != "failed" and not any(c.get("is_error") or c.get("timed_out") for c in calls)
+
+
 def ready(folder: Path | None, modules: list[str]) -> bool:
-    """True when ``folder`` has successfully generated tests for every module of ``modules``."""
-    return folder is not None and bool(modules) and all(
-        entry["status"] == "done" for entry in tests_of(folder, modules).values())
+    """True when ``folder`` has completely generated tests for every module of ``modules`` (``complete``)."""
+    return folder is not None and bool(modules) and all(complete(folder, module) for module in modules)
 
 
 def keep_tests(generated: Path, store: Path | None, modules: list[str]) -> None:
-    """Copy the modules generated successfully into the store, each in one step (a copy, then a rename), so a job
-    reading the store never sees half a module."""
+    """Copy the modules generated completely (``complete``) into the store, each in one step (a copy, then a
+    rename), so a job reading the store never sees half a module. A complete module replaces an incomplete one."""
     if store is None or generating(store, []) is not None:   # the early generation is writing there
         return
-    for module, entry in tests_of(generated, modules).items():
-        if entry["status"] != "done" or ready(store, [module]):
+    for module in modules:
+        if not complete(generated, module) or complete(store, module):
             continue
         part = store / f".{module}.{os.getpid()}.{threading.get_ident()}"
         try:

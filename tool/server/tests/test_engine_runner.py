@@ -161,6 +161,27 @@ def test_failed_tests_are_not_kept(tmp_path):
     assert not engine_runner.ready(None, ["calc"]) and not engine_runner.ready(store, [])
 
 
+def test_tests_whose_claude_calls_failed_are_not_kept(tmp_path):
+    """15 December: a usage limit refused every Claude call; the generation still ended "done" with Pynguin's tests
+    only. Its own job uses them; they are not kept, and complete tests replace them."""
+    from tool.server import engine_runner
+
+    def generated(folder, error):
+        (folder / "calc").mkdir(parents=True)
+        (folder / "calc" / "summary.json").write_text(json.dumps({
+            "status": "done", "plan": "pynguin+claude", "line_coverage": 29.4,
+            "claude": {"calls": [{"batch": 1, "is_error": error, "timed_out": False}]}}))
+        return folder
+
+    store = tmp_path / "tests" / "x"
+    engine_runner.keep_tests(generated(tmp_path / "limited", True), store, ["calc"])
+    assert not (store / "calc").exists() and not engine_runner.ready(store, ["calc"])
+    generated(store, True)                                    # e.g. an early generation that hit the limit
+    assert not engine_runner.ready(store, ["calc"])
+    engine_runner.keep_tests(generated(tmp_path / "full", False), store, ["calc"])
+    assert engine_runner.ready(store, ["calc"])               # the complete tests replaced the limited ones
+
+
 def test_compare_without_multiagent_in_the_engine(client, monkeypatch):
     from tool.server import engine_runner
 
