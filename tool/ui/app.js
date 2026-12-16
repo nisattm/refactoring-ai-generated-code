@@ -584,7 +584,8 @@ function renderSmells(submission, emptyText) {
   const rows = smells.map((smell) => {
     const row = el("tr", {class: isNumber(smell.line) ? "is-clickable" : null, tabindex: isNumber(smell.line) ? "0" : null},
       el("td", null, el("code", {text: smell.id || ""})),
-      el("td", {text: smell.name_tr || smell.name || ""}),  // name_tr: İlay's Turkish names; name stays English
+      // name_tr: İlay's Turkish names; name stays English (data-en: shown by i18n.js in English)
+      el("td", {text: smell.name_tr || smell.name || "", "data-en": smell.name_tr && smell.name ? smell.name : null}),
       el("td", {text: smell.rule || ""}),
       el("td", null, project && smell.path ? el("span", {class: "module-path", text: smell.path}) : null,
          smell.unit || (project ? "" : smell.path) || ""),
@@ -1301,16 +1302,20 @@ function renderDiff(module, file, original) {
     editor.setModel(models);
     state.editors.push({editor, models: [models.original, models.modified]});
     picker.useMonaco(editor);
+    // the state is kept here, not read back from the button's text (i18n.js may show that text in English)
+    let shownInline = false, unchangedHidden = false;
     const sideBySide = el("button", {type: "button", class: "ghost small side-toggle", text: "Satır içi göster"});
     sideBySide.addEventListener("click", () => {
-      const inline = sideBySide.textContent === "Satır içi göster";
+      const inline = !shownInline;
+      shownInline = inline;
       editor.updateOptions({renderSideBySide: !inline});
       labels.hidden = inline;
       sideBySide.textContent = inline ? "Yan yana göster" : "Satır içi göster";
     });
     const unchanged = el("button", {type: "button", class: "ghost small", text: "Değişmeyenleri gizle"});
     unchanged.addEventListener("click", () => {
-      const hide = unchanged.textContent === "Değişmeyenleri gizle";
+      const hide = !unchangedHidden;
+      unchangedHidden = hide;
       editor.updateOptions({hideUnchangedRegions: {enabled: hide}});
       unchanged.textContent = hide ? "Tümünü göster" : "Değişmeyenleri gizle";
     });

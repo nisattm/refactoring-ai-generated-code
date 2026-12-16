@@ -1,0 +1,918 @@
+"use strict";
+/* English for the screens, without touching their logic. The screens write Turkish (app.js and the other files);
+   in English this file replaces the text on the page: every text node and the attributes placeholder, title,
+   aria-label and data-label (the column label of a table cell on a phone), by (a) an exact dictionary keyed by the
+   Turkish text and (b) patterns for texts built with numbers and names; a text no rule knows is split at its
+   separators (" · ", ": ", ", " …) and the parts are translated one by one. A MutationObserver translates whatever
+   the screens render later. The Turkish original of each node is kept (WeakMap), so switching back restores it.
+   Code, diffs, file and module names are never translated (SKIP).
+
+   Language: ?lang=en or ?lang=tr in the address wins, then localStorage["refactorit.lang"], else Turkish.
+   window.i18n = {lang, t(text), translate(text), setLang(lang)}; t() is for texts that do not go to the page
+   (the browser notification). Loaded before the other scripts. Plain JavaScript, no build step. */
+
+(function () {
+  const STORAGE_KEY = "refactorit.lang";
+  const LANGS = ["tr", "en"];
+
+  // ---------------------------------------------------------------- the dictionary: Turkish text -> English
+
+  const DICT = {
+    // top bar, stepper, notice
+    "Adımlar": "Steps",
+    "Kod": "Code",
+    "Değerlendirme": "Evaluation",
+    "İlerleme": "Progress",
+    "Sonuç": "Result",
+    "Geçmiş": "History",
+    "Kapat": "Close",
+
+    // 1. input
+    "Python dosyası ya da proje zip'i · yalnızca standart kütüphane": "A Python file or a project zip · standard library only",
+    "Dosya adı": "File name",
+    "Dosya aç": "Open file",
+    "Zip yükle": "Upload zip",
+    "Python kodu": "Python code",
+    "Python kodunu yapıştırın ya da .py / .zip bırakın": "Paste Python code or drop a .py / .zip file",
+    "Kaldır": "Remove",
+    "Yalnızca .py dosyaları açılır; her dosya bir modüldür. Test dosyaları ve": "Only .py files are read; each file is a module. Test files and",
+    "modül değildir.": "are not modules.",
+    "Proje en fazla 10.000 satır; refactor için seçilen modüller toplam en fazla 3.000 satır.":
+      "A project can have at most 10,000 lines; the modules selected for refactoring at most 3,000 lines in total.",
+    "Modülleri değerlendirmeden sonra seçersiniz.": "You select the modules after the evaluation.",
+    "Sınır 1.000 satır.": "The limit is 1,000 lines.",
+    "Ayarlar": "Settings",
+    "Çalıştırma": "Run",
+    "Tek yöntem": "One method",
+    "Üç yöntemi karşılaştır": "Compare the three methods",
+    "Yöntem": "Method",
+    "Tek seferde": "One shot",
+    "Adım adım": "Step by step",
+    "İnceleme ile": "With review",
+    "Claude kodu tek çağrıda düzenler.": "Claude edits the code in one call.",
+    "Küçük turlarla düzenler; testten geçmeyen tur geri alınır.": "Edits in small rounds; a round that fails the tests is undone.",
+    "Bir ajan düzenler, ikincisi inceler; gerekirse bir kez geri gönderir.":
+      "One agent edits, a second one reviews; if needed, it sends the code back once.",
+    "Karşılaştırmada üç yöntem de aynı testlerle çalışır.": "In a comparison all three methods run with the same tests.",
+    "Model": "Model",
+    "Hızlı": "Fast",
+    "Dengeli": "Balanced",
+    "En güçlü": "Strongest",
+    "Testlerden ya da imza kontrolünden geçmeyen deneme geri alınır; en fazla 3 deneme.":
+      "An attempt that fails the tests or the signature check is undone; at most 3 attempts.",
+    "Ölçülen süre, Tek seferde: 502 satır ≈ 2 dk (çoğu test üretimi; aynı kod tekrar çalışınca testler yeniden kullanılır).":
+      "Measured time, One shot: 502 lines ≈ 2 min (mostly test generation; when the same code runs again, its tests are reused).",
+    "Değerlendir": "Evaluate",
+    "Değerlendiriliyor…": "Evaluating…",
+    "Değerlendirme kodu ölçer; testler bu sırada arka planda (Claude ile) hazırlanmaya başlar.":
+      "The evaluation measures the code; meanwhile the tests start being prepared in the background (with Claude).",
+    "Dosya okunamadı.": "The file could not be read.",
+    "Dosya 20 MB'den büyük.": "The file is larger than 20 MB.",
+    "Dosya adında ya da zip'teki yollarda < > : \" | ? * varsa adı değiştirip yeniden deneyin.":
+      "If the file name or a path in the zip contains < > : \" | ? *, rename it and try again.",
+    "Yeniden dene": "Try again",
+
+    // 2. evaluation
+    "← Kodu düzenle": "← Edit code",
+    "Refactor et": "Refactor",
+    "Karşılaştırmayı başlat": "Start comparison",
+    "Ölçüm sonucu yok: analizör sonuç vermedi.": "No measurements: the analyzer returned no result.",
+    "Modüller": "Modules",
+    "Önerilenleri seç": "Select suggested",
+    "Seçimi temizle": "Clear selection",
+    "Kod, satır numaralarıyla": "Code, with line numbers",
+    "Çalışma sırası": "Run order",
+    "Bir modül, onu import eden seçili modüllerden sonra düzenlenir; onların testleri de koşulur. Aynı adımdakiler birbirini import etmez, aynı anda çalışır.":
+      "A module is edited after the selected modules that import it, and their tests run too. Modules in the same step do not import each other and run at the same time.",
+    "En sorunlu 5 fonksiyon": "Top 5 problem functions",
+    "Kod kokuları": "Code smells",
+    "Bu proje refactor edilemez": "This project cannot be refactored",
+    "Bu kod refactor edilemez": "This code cannot be refactored",
+    "Seçilebilen modül yok; nedenleri listede.": "No module can be selected; the reasons are in the list.",
+    "Sorun": "Problem",
+    "yüksek daha iyi": "higher is better",
+    "düşük daha iyi": "lower is better",
+    "Seçilen fonksiyon kodda işaretlenir": "The selected function is marked in the code",
+    "Desteklenmeyen kod ölçülmez.": "Unsupported code is not measured.",
+    "Ölçüm yok.": "No measurements.",
+    "Fonksiyon bulunmadı.": "No functions found.",
+    "Kod kokusu bulunmadı.": "No code smells found.",
+    "Kod yok": "No code",
+    "Bu proje desteklenmiyor": "This project is not supported",
+    "Bu kod desteklenmiyor": "This code is not supported",
+    "Kod bu sekmede yok. Görmek için kodu yeniden yapıştırıp değerlendirin.":
+      "The code is not in this tab. To see it, paste the code again and evaluate it.",
+    "Sorun puanı": "Problem score",
+    "Puanın ayrıntısı yok.": "No breakdown of the score.",
+    "Ad": "Name",
+    "Kural": "Rule",
+    "Yer": "Location",
+    "Satır": "Lines",
+    "Üç yöntem": "Three methods",
+
+    // metrics (app.js METRICS, SCORE_PART_TEXT)
+    "Ortalama karmaşıklık": "Mean complexity",
+    "döngüsel (CC)": "cyclomatic (CC)",
+    "Bilişsel karmaşıklık": "Cognitive complexity",
+    "ortalama": "mean",
+    "Bakım kolaylığı": "Maintainability",
+    "Tekrarlanan kod": "Duplicated code",
+    "yüzde": "percent",
+    "Kod kokusu": "Code smells",
+    "sayı": "count",
+    "Döngüsel karmaşıklık (CC)": "Cyclomatic complexity (CC)",
+    "Bilişsel karmaşıklık ÷ 2": "Cognitive complexity ÷ 2",
+    "Kod kokusu × 3": "Code smells × 3",
+    "Tekrarlanan satır ÷ 5": "Duplicated lines ÷ 5",
+    "iyileşti": "improved",
+    "kötüleşti": "got worse",
+    "değişmedi": "unchanged",
+
+    // smells (tool/analyzer/names.py, name_tr); app.js also gives the English name (data-en)
+    "Uzun fonksiyon": "Long function",
+    "Büyük sınıf": "Large class",
+    "Uzun parametre listesi": "Long parameter list",
+    "Ölü kod (kullanılmayan import ya da değişken)": "Dead code (unused import or variable)",
+    "Karmaşık koşul": "Complex conditional",
+    "Derin iç içe yapı": "Deep nesting",
+    "Sihirli sayı": "Magic number",
+    "Döngüsel bağımlılık": "Cyclic dependency",
+    "Yutulan ya da fazla genel yakalanan hata": "Swallowed or broad exception",
+    "Değiştirilebilir varsayılan argüman": "Mutable default argument",
+    "Tutarsız ya da gereksiz return": "Inconsistent or redundant return",
+    "Atlatılmış tip güvenliği": "Bypassed type safety",
+
+    // problems of the code (app.js PROBLEM_TEXT)
+    "Yalnızca .py dosyaları desteklenir.": "Only .py files are supported.",
+    "Sözdizimi hatası: Python kodu ayrıştıramadı.": "Syntax error: Python could not parse the code.",
+    "Standart kütüphane dışında bir modül kullanılıyor. Konteynerlerde ağ olmadığı için yalnızca standart kütüphane desteklenir.":
+      "The code uses a module outside the standard library. The containers have no network, so only the standard library is supported.",
+    "1.000 satır sınırı aşıldı.": "The 1,000-line limit is exceeded.",
+    "Kod boş.": "The code is empty.",
+    "Dosya UTF-8 metin değil.": "The file is not UTF-8 text.",
+
+    // reasons (app.js REASON_TEXT)
+    "Hiçbir deneme kabul edilmedi; son deneme testlerden geçmedi. Kod değiştirilmedi.":
+      "No attempt was accepted; the last attempt failed the tests. The code was not changed.",
+    "Hiçbir deneme kabul edilmedi; son deneme public imzaları değiştirdi. Kod değiştirilmedi.":
+      "No attempt was accepted; the last attempt changed public signatures. The code was not changed.",
+    "Claude kodu değiştirmedi.": "Claude did not change the code.",
+    "Zaman aşımı: hiçbir denemenin Claude çağrısı süresinde bitmedi.": "Timeout: no attempt's Claude call finished in time.",
+    "Claude çağrısı hiçbir denemede başarılı olmadı.": "The Claude call failed in every attempt.",
+    "Kullanım sınırı doldu; iş bu modül bitmeden durdu. Daha sonra yeniden başlatılabilir.":
+      "The usage limit was reached; the job stopped before this module finished. It can be started again later.",
+    "İptal edildi; bu modül bitmeden durdu.": "Cancelled; the job stopped before this module finished.",
+
+    // errors (app.js ERROR_TEXT)
+    "Değerlendirme bulunamadı (servis verisi silinmiş olabilir).": "Evaluation not found (the service data may have been deleted).",
+    "Bu iş bulunamadı.": "This job was not found.",
+    "Bu kod desteklenmiyor; refactor başlatılamaz.": "This code is not supported; the refactoring cannot start.",
+    "Seçilen modül bu kodda yok.": "The selected module is not in this code.",
+    "Geçersiz istek.": "Invalid request.",
+    "Kod çok büyük.": "The code is too large.",
+    "Serviste dosya yükleme kapalı: python-multipart kurulu değil (python -m pip install python-multipart).":
+      "File upload is off in the service: python-multipart is not installed (python -m pip install python-multipart).",
+    "Docker çalışmıyor. Docker Desktop'ı açıp yeniden deneyin.": "Docker is not running. Open Docker Desktop and try again.",
+    "Claude token dosyası (.env) bulunamadı.": "Claude token file (.env) not found.",
+    "İş zaten bitmişti.": "The job had already finished.",
+    "Servis iş sırasında durdu; iş yarıda kaldı.": "The service stopped during the job; the job was left unfinished.",
+    "Beklenmeyen bir hata oluştu.": "An unexpected error occurred.",
+    "Servise ulaşılamadı.": "Could not reach the service.",
+    "Hata": "Error",
+
+    // statuses and outcomes
+    "Sırada": "Queued",
+    "Çalışıyor": "Running",
+    "Kota bekleniyor": "Waiting for quota",
+    "Bitti": "Done",
+    "Hatayla bitti": "Ended with an error",
+    "İptal edildi": "Cancelled",
+    "Kabul edildi": "Accepted",
+    "Değiştirilmedi": "Unchanged",
+    "Başarısız": "Failed",
+    "Dengeli (Sonnet)": "Balanced (Sonnet)",
+    "Hızlı (Haiku)": "Fast (Haiku)",
+    "En güçlü (Opus)": "Strongest (Opus)",
+    "Pynguin + Claude testleri": "Pynguin + Claude tests",
+    "yalnızca Claude testleri": "Claude tests only",
+
+    // 3. progress
+    "Geçen süre": "Elapsed time",
+    "Bitince bildir": "Notify when done",
+    "İptal": "Cancel",
+    "Yenile": "Refresh",
+    "Sayfa kapansa da iş sürer; Geçmiş'ten açılır.": "The job goes on if the page closes; open it again from History.",
+    "Günlük": "Log",
+    "Bağlantı kapandı.": "Connection closed.",
+    "Bağlantı koptu, yeniden bağlanılıyor…": "Connection lost, reconnecting…",
+    "Önbellekteki sonuç kullanıldı": "The cached result was used",
+    "Durum": "Status",
+    "İş": "Job",
+    "Testler üretiliyor": "Generating tests",
+    "Testler hazır": "Tests ready",
+    "Testler hazır (bu kod için daha önce üretilmişti)": "Tests ready (generated earlier for this code)",
+    "Test üretimi başarısız": "Test generation failed",
+    "Testler": "Tests",
+    "İnceleme geri gönderdi, yeniden düzenleniyor": "The review sent it back; editing again",
+    "Claude düzenliyor": "Claude is editing",
+    "İnceleniyor": "Reviewing",
+    "Kontrol, üretilen testleri bekliyor": "Check: waiting for the generated tests",
+    "Kontrol: testler ve imza": "Check: tests and signatures",
+    "Adım": "Step",
+    "Modül": "Module",
+    "bilgi gelmedi": "no information received",
+    "Düzenleme (inceleme geri gönderdi)": "Editing (sent back by the review)",
+    "Düzenleme": "Editing",
+    "İnceleme": "Review",
+    "ikinci ajan inceliyor": "the second agent is reviewing",
+    "geri gönderdi": "sent it back",
+    "Kontrol": "Check",
+    "üretilen testler bekleniyor": "waiting for the generated tests",
+    "testler ve imza": "tests and signatures",
+    "önceki deneme geri alındı": "the previous attempt was undone",
+    "Önceki deneme geri alındı": "The previous attempt was undone",
+    "bekliyor": "pending",
+    "sürüyor": "in progress",
+    "tamam": "done",
+    "sorun": "problem",
+    "Durdurmak için tekrar tıklayın": "Click again to stop",
+    "İptal ediliyor…": "Cancelling…",
+    "İş zaten bitmişti; sonucu açıldı.": "The job had already finished; its result is open.",
+    "aynı testler": "same tests",
+    "iş durdu": "job stopped",
+    "adımlar": "steps",
+    "durdu": "stopped",
+    "sırada": "queued",
+    "modüller": "modules",
+    "Çalışma sırasındaki adımı": "Its step in the run order",
+    "Bitmeden durdu": "Stopped before finishing",
+    "Başlamadı": "Not started",
+    "Test üretilemedi": "Tests could not be generated",
+
+    // 4. result
+    "← Değerlendirme": "← Evaluation",
+    "Yeni kod": "New code",
+    "Motor sürümü": "Engine version",
+    "Önbellekten: aynı kod, modüller, yöntem ve model daha önce çalıştırılmıştı.":
+      "From cache: the same code, modules, method and model were run before.",
+    "Önbellekten: aynı kod, yöntem ve model daha önce çalıştırılmıştı.": "From cache: the same code, method and model were run before.",
+    "Sistem hatası.": "System error.",
+    "İptal edildi.": "Cancelled.",
+    "İptalden önce biten sonuçlar aşağıda.": "The results finished before the cancellation are below.",
+    "Sonuç yok.": "No result.",
+    "Sonuçta modül yok.": "No modules in the result.",
+    "Motor notları": "Engine notes",
+    "Uyarı": "Warning",
+    "Neden": "Reason",
+    "Neden bildirilmedi.": "No reason given.",
+    "Hiçbir deneme kontrole ulaşmadı.": "No attempt reached the check.",
+    "Testler koşulamadı:": "Tests could not run:",
+    "Testler üretilemedi:": "Tests could not be generated:",
+    "davranış testlerle kontrol edilmedi, yalnızca imzalar karşılaştırıldı.": "the behaviour was not checked with tests; only the signatures were compared.",
+    "davranış testlerle kontrol edilmedi.": "the behaviour was not checked with tests.",
+    "Son deneme": "Last attempt",
+    "Üretilen test koşulmadı.": "The generated tests did not run.",
+    "Test koşulmadı (0 test dosyası).": "No tests ran (0 test files).",
+    "Test koşulmadı.": "No tests ran.",
+    "Test hatası": "Test error",
+    "Test üretilemedi.": "Tests could not be generated.",
+    "Plan": "Plan",
+    "Satır kapsamı": "Line coverage",
+    "Kapsam düşük: davranışın bir kısmı kontrol edildi.": "Low coverage: only part of the behaviour was checked.",
+    "Tutulan testler": "Kept tests",
+    "Test üretimi": "Test generation",
+    "Test bilgisi yok.": "No test information.",
+    "Testler (son deneme)": "Tests (last attempt)",
+    "İmza kontrolü (son deneme)": "Signature check (last attempt)",
+    "İmza kontrolü": "Signature check",
+    "Bilgi yok.": "No information.",
+    "Son denemede imzalar aynıydı.": "In the last attempt the signatures were the same.",
+    "Public fonksiyon ve sınıf imzaları aynı.": "Public function and class signatures are unchanged.",
+    "Son denemede imzalar değişti:": "In the last attempt the signatures changed:",
+    "İmzalar değişti:": "Signatures changed:",
+    "Claude çağrıları": "Claude calls",
+    "Test bekleme": "Waiting for tests",
+    "Test koşusu": "Test run",
+    "Toplam": "Total",
+    "Süre": "Time",
+    "Tahmini maliyet": "Estimated cost",
+    "API liste fiyatıyla tahmin; Max hesabında gerçek ödeme değil.": "Estimated at the API list price; not an actual charge on a Max account.",
+    "Kod kokuları: önce → sonra": "Code smells: before → after",
+    "önce": "before",
+    "sonra": "after",
+    "Projenin orijinal kodu servisten gelmiyor": "The service does not send the project's original code",
+    "Orijinal kod bu sekmede yok": "The original code is not in this tab",
+    "Fark orijinal koda uygulanamadı (satırlar eşleşmiyor)": "The diff could not be applied to the original code (the lines do not match)",
+    "Fark okunamadı": "The diff could not be read",
+    "Değişiklikler": "Changes",
+    "Sonuçta fark yok.": "No diff in the result.",
+    "Yükleniyor…": "Loading…",
+    "Satır içi göster": "Show inline",
+    "Yan yana göster": "Show side by side",
+    "Değişmeyenleri gizle": "Hide unchanged",
+    "Tümünü göster": "Show all",
+    "Fark görünümü yüklenemedi (internet bağlantısı yok olabilir); birleşik fark gösteriliyor.":
+      "The diff view could not load (there may be no internet connection); showing the unified diff.",
+    "Birleşik fark": "Unified diff",
+
+    // footer (service health)
+    "Servis": "Service",
+    "Docker var": "Docker available",
+    "Docker yok": "Docker not available",
+    "token dosyası var": "token file found",
+    "token dosyası yok": "no token file",
+    "kota uygun": "quota OK",
+    "kota azaldı": "quota low",
+    "kota doldu": "quota used up",
+    "kota": "quota",
+    "ulaşılamadı": "unreachable",
+
+    // compare.js
+    "onay": "approve",
+    "ret": "reject",
+    "belirsiz": "unclear",
+    "değerlendirme bulguları": "evaluation findings",
+    "ölçüm bulguları": "measurement findings",
+    "Farkı ve ayrıntıları görmek için bir kart seçin.": "Choose a card to see the diff and the details.",
+    "Aynı kod, aynı model, aynı testler; testler bir kez üretilir, süreler bu bekleme olmadan karşılaştırılır. Her satırın en iyi değeri işaretli.":
+      "Same code, same model, same tests; the tests are generated once, and times are compared without that wait. The best value of each row is marked.",
+    "Aynı kod, aynı model, aynı testler; testler bir kez üretilir, süreler bu bekleme olmadan karşılaştırılır. Her satırın en iyi değeri işaretli; testi koşulmayan sonuç sayılmaz.":
+      "Same code, same model, same tests; the tests are generated once, and times are compared without that wait. The best value of each row is marked; a result without a test run does not count.",
+    "Her satırın en iyi değeri işaretli.": "The best value of each row is marked.",
+    "Her satırın en iyi değeri işaretli; testi koşulmayan sonuç sayılmaz.": "The best value of each row is marked; a result without a test run does not count.",
+    "Sonuç yok": "No result",
+    "Sonuç gelmedi.": "No result received.",
+    "İş bu yöntem bitmeden durdu.": "The job stopped before this method finished.",
+    "Bu modülün sonucu yok.": "This module has no result.",
+    "Test koşulmadı: davranış testlerle kontrol edilmedi.": "No tests ran: the behaviour was not checked with tests.",
+    "Ayrıntıyı göster": "Show details",
+    "en iyi": "best",
+    "Metrikler: önce → sonra": "Metrics: before → after",
+    "hiçbir deneme ulaşmadı": "no attempt reached it",
+    "koşulmadı": "did not run",
+    "İmza (son deneme)": "Signatures (last attempt)",
+    "İmza": "Signatures",
+    "bilgi yok": "no information",
+    "korundu": "unchanged",
+    "Maliyet (tahmini)": "Cost (estimated)",
+    "geri göndermedi": "did not send it back",
+    "kararlar": "verdicts",
+    "cevap yok": "no answer",
+    "ikinci geri göndermede durduruldu": "stopped at the second send-back",
+
+    // history.js
+    "Son işler, en yeni üstte": "Recent jobs, newest first",
+    "çalışıyor": "running",
+    "kota bekliyor": "waiting for quota",
+    "Kota açılınca kaldığı yerden devam eder": "Resumes where it left off when the quota opens",
+    "bitti": "done",
+    "iptal": "cancelled",
+    "hata": "error",
+    "Karşılaştırma": "Comparison",
+    "bu tarayıcıda yok": "not available in this browser",
+    "tarayıcıda izin kapalı": "permission off in the browser",
+    "izin verilmedi": "permission not given",
+    "Refactor bitti": "Refactor done",
+    "Karşılaştırma bitti": "Comparison done",
+    "Refactor hata ile bitti": "Refactor ended with an error",
+    "Karşılaştırma hata ile bitti": "Comparison ended with an error",
+    "Refactor iptal edildi": "Refactor cancelled",
+    "Karşılaştırma iptal edildi": "Comparison cancelled",
+    "Servise ulaşılamadı; liste güncel olmayabilir.": "Could not reach the service; the list may be out of date.",
+    "Henüz iş yok.": "No jobs yet.",
+    "bu tarayıcıdan": "from this browser",
+    "Dosya": "File",
+    "Tarih": "Date",
+    "önbellekten": "from cache",
+    "Eski bir motor ya da prompt sürümüyle üretildi": "Made with an older engine or prompt version",
+    "eski sürüm": "old version",
+
+    // hunks.js
+    "Varsayılan: hepsi kabul. Testlerden ve imza kontrolünden geçen hal budur.":
+      "Default: all accepted. This is the version that passed the tests and the signature check.",
+    "Bu seçim test edilmedi. Yalnızca hepsi kabul edilmiş hal testlerden geçti.":
+      "This choice was not tested. Only the version with every change accepted passed the tests.",
+    "Varsayılan: hepsi kabul. Test koşulmadı; bu hal yalnızca imza kontrolünden geçti.":
+      "Default: all accepted. No tests ran; this version only passed the signature check.",
+    "Bu seçim hiç kontrol edilmedi. Yalnızca hepsi kabul edilmiş hal imza kontrolünden geçti.":
+      "This choice was not checked at all. Only the version with every change accepted passed the signature check.",
+    "Reddedilen değişiklik dosyada eski haliyle kalır.": "A rejected change stays as it was in the file.",
+    "Varsayılan: hepsi kabul. Testlerden ve imza kontrolünden geçen hal budur. Reddedilen değişiklik dosyada eski haliyle kalır.":
+      "Default: all accepted. This is the version that passed the tests and the signature check. A rejected change stays as it was in the file.",
+    "Varsayılan: hepsi kabul. Test koşulmadı; bu hal yalnızca imza kontrolünden geçti. Reddedilen değişiklik dosyada eski haliyle kalır.":
+      "Default: all accepted. No tests ran; this version only passed the signature check. A rejected change stays as it was in the file.",
+    "Tümünü kabul et": "Accept all",
+    "Tümünü reddet": "Reject all",
+    "Seçilenlerle indir": "Download with selected",
+    "Değişiklikler hazırlanıyor…": "Preparing the changes…",
+    "Değişiklikleri tek tek seç": "Choose changes one by one",
+    "Değişiklikleri kabul et ya da reddet": "Accept or reject the changes",
+    "fark yok": "no diff",
+    "değişiklikler ayrı ayrı birleştirilemedi": "the changes could not be merged one by one",
+    "orijinal kod bu sekmede yok": "the original code is not in this tab",
+    "fark okunamadı": "the diff could not be read",
+    "Göster": "Show",
+    "kodda göster": "show in the code",
+    "✓ Kabul": "✓ Accept",
+    "✗ Reddet": "✗ Reject",
+
+    // preview.js
+    "Ön sonuç · doğrulanmadı, testler sürüyor": "Preview · not verified, tests running",
+    "Ön sonuç · imzalar değişti, kabul edilmeyecek": "Preview · signatures changed, will not be accepted",
+    "Testlerden geçmedi, geri alındı": "Failed the tests, undone",
+    "İmzalar değiştiği için geri alındı": "Undone because the signatures changed",
+    "Bu tur kontrol edildi; tutulan tur sonuçta görünür": "This round was checked; the kept round appears in the result",
+    "Modül kabul edildi; kabul edilen kod sonuç ekranında": "Module accepted; the accepted code is on the result screen",
+    "Kod değiştirilmedi": "Code unchanged",
+    "Modül refactor edilemedi": "The module could not be refactored",
+    "İş durdu; ön sonuç doğrulanmadı": "Job stopped; the preview was not verified",
+    "deneme": "attempt",
+    "Fark": "Diff",
+    "Değişen imzalar:": "Changed signatures:",
+    "Metrikler ölçülüyor…": "Measuring metrics…",
+    "Metrikler (doğrulanmadı)": "Metrics (not verified)",
+    "Metrikler (doğrulanmadı): bazı metrikler kötüleşti": "Metrics (not verified): some metrics got worse",
+
+    // project.js
+    "Dosya geçerli bir zip değil.": "The file is not a valid zip.",
+    "Zip'te refactor edilecek modül yok (yalnızca .py dosyaları açılır; test dosyaları ve __init__.py modül değildir).":
+      "The zip has no module to refactor (only .py files are read; test files and __init__.py are not modules).",
+    "Zip çok büyük: en fazla 2.000 Python dosyası ve açılmış hâlde 50 MB.": "The zip is too large: at most 2,000 Python files and 50 MB unpacked.",
+    "Sözdizimi hatası": "Syntax error",
+    "Standart kütüphane dışı import": "Import outside the standard library",
+    "UTF-8 metin değil": "Not UTF-8 text",
+    "Boş dosya": "Empty file",
+    "Python dosyası değil": "Not a Python file",
+    "Çok uzun": "Too long",
+    "Bilişsel": "Cognitive",
+    "Tekrar": "Duplication",
+    "Koku": "Smells",
+    "Yalnızca .zip dosyası yüklenebilir.": "Only a .zip file can be uploaded.",
+    "Önerilen modül yok.": "No suggested modules.",
+    "Modül ekleyip çıkarabilirsiniz.": "You can add and remove modules.",
+    "Seçilemez": "Cannot be selected",
+    "önerilen": "suggested",
+    "Puan": "Score",
+    "Import ettikleri": "Imports",
+    "Seç": "Select",
+    "Projedeki modüllerden import ettikleri": "The project's modules it imports",
+    "bilinmiyor": "unknown",
+    "seçilebilir": "selectable",
+    "seçilemez": "not selectable",
+    "Seçilebilir": "Selectable",
+    "Yol": "Path",
+    "bilinmiyor (kod okunamadı)": "unknown (the code could not be read)",
+    "projeden import yok": "no imports from the project",
+    "Onu import edenler": "Imported by",
+    "yok": "none",
+    "Metrikler": "Metrics",
+    "Modülün bilgileri": "Module details",
+    "Projenin kodu servisten gelmiyor; burada modülün bilgileri var. Sonuç ekranında yalnızca değişikliklerin farkı görünür.":
+      "The service does not send the project's code; this shows the module's details. The result screen shows only the diff of the changes.",
+    "Modül seçilmedi.": "No module selected.",
+    "En az bir modül seçin.": "Select at least one module.",
+    "Seçilen": "Selected",
+    "aynı anda": "at the same time",
+    "Bu modüller birbirini import ediyor; en az import edilen önce alınır.": "These modules import each other; the least imported one goes first.",
+    "import döngüsü": "import cycle",
+    "Test üretilemedi · sırada": "Tests could not be generated · queued",
+    "Davranış testlerle kontrol edilmedi; yalnızca imzalar karşılaştırıldı.": "The behaviour was not checked with tests; only the signatures were compared.",
+    "test koşulmadı": "no tests ran",
+    "Deneme": "Attempts",
+    "Maliyet": "Cost",
+    "Bir modül seçin; sonucu aşağıda açılır.": "Choose a module; its result opens below.",
+    "üç yöntemin kartları": "cards of the three methods",
+    "Bu yöntem bitmeden durdu.": "This method stopped before finishing.",
+    "Aynı kod, aynı model, aynı testler. Bir modül seçin: üç yöntemin kartları açılır; en iyi değerler kartlarda işaretli.":
+      "Same code, same model, same tests. Choose a module to open the cards of the three methods; the best values are marked on the cards.",
+    "Yalnızca .py ya da .zip dosyası bırakılabilir.": "Only a .py or .zip file can be dropped.",
+  };
+
+  // the same Turkish word, another English one in a given place
+  const CONTEXT = [
+    ["table.smells", {"Kod": "ID", "Satır": "Line"}],
+  ];
+
+  const MONTHS = {Ocak: "January", Şubat: "February", Mart: "March", Nisan: "April", Mayıs: "May", Haziran: "June",
+                  Temmuz: "July", Ağustos: "August", Eylül: "September", Ekim: "October", Kasım: "November", Aralık: "December"};
+  const TOKEN_KIND = {"girdi": "input", "çıktı": "output", "önbellekten okunan": "cache read", "önbelleğe yazılan": "cache write"};
+
+  // ---------------------------------------------------------------- numbers and patterns
+
+  /** A number as the screens format it (tr-TR: "1.234,5", "%91", "$1.234,50") in English form; anything else as it is. */
+  function num(text) {
+    const match = /^([+\-−±]?)([$%]?)(\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:,\d+)?)$/.exec(text);
+    if (!match) return text;
+    const [, sign, unit, digits] = match;
+    const value = digits.replace(/[.,]/g, (c) => (c === "." ? "," : "."));
+    return unit === "%" ? `${sign}${value}%` : `${sign}${unit}${value}`;
+  }
+
+  /** "1 module", "3 modules"; `count` as shown (tr-TR digits). */
+  const plural = (count, one, many) => `${num(count)} ${count === "1" ? one : many}`;
+  const N = "(\\d[\\d.]*)"; // an integer as INTEGER (tr-TR) writes it
+  const re = (source) => new RegExp(`^${source}$`);
+
+  const PATTERNS = [
+    // numbers alone, also signed, percent and dollars
+    [/^[+\-−±]?[$%]?\d[\d.,]*$/, (m) => num(m[0])],
+    // durations (app.js duration, clock)
+    [/^(\d[\d.,]*) sn$/, (m) => `${num(m[1])} s`],
+    [/^(\d+) dk (\d+) sn$/, (m) => `${m[1]} min ${m[2]} s`],
+    [/^(\d+) sa (\d+) dk$/, (m) => `${m[1]} h ${m[2]} min`],
+    [/^süre (.+)$/, (m) => `time ${T(m[1])}`],
+    [/^değerlendirme (.+)$/, (m) => `evaluation ${T(m[1])}`],
+    [/^ayrıca (.+) test üretimi bekledi$/, (m) => `plus ${T(m[1])} waiting for test generation`],
+    [/^Testler için (.+) beklendi\.$/, (m) => `Waited ${T(m[1])} for the tests.`],
+    // lines, modules, counts
+    [re(`${N} / ${N} satır`), (m) => `${num(m[1])} / ${num(m[2])} lines`],
+    [re(`${N} satır`), (m) => plural(m[1], "line", "lines")],
+    [re(`${N} SLOC`), (m) => `${num(m[1])} SLOC`],
+    [/^satır (\d+)$/, (m) => `line ${m[1]}`],
+    [/^satır (\d+)[–-](\d+)$/, (m) => `lines ${m[1]}–${m[2]}`],
+    [/^satır (\d+): ([\s\S]*)$/, (m) => `line ${m[1]}: ${m[2]}`],
+    [/^orijinalde satır (\S+) silindi$/, (m) => `${T(`satır ${m[1]}`)} deleted in the original`],
+    [re(`${N} modül`), (m) => plural(m[1], "module", "modules")],
+    [re(`${N} / ${N} modül bitti`), (m) => `${num(m[1])} / ${num(m[2])} modules done`],
+    [re(`${N} / ${N} modül hazır`), (m) => `${num(m[1])} / ${num(m[2])} modules ready`],
+    [re(`${N} / ${N} modül kabul edildi`), (m) => `${num(m[1])} / ${num(m[2])} modules accepted`],
+    [re(`${N} / ${N} kabul`), (m) => `${num(m[1])} / ${num(m[2])} accepted`],
+    [re(`${N} / ${N} bitti`), (m) => `${num(m[1])} / ${num(m[2])} done`],
+    [re(`${N} / ${N} değişiklik kabul`), (m) => `${num(m[1])} / ${num(m[2])} changes accepted`],
+    [re(`${N} başarısız`), (m) => `${num(m[1])} failed`],
+    [re(`${N} testsiz`), (m) => `${num(m[1])} without tests`],
+    [re(`${N} geçti`), (m) => `${num(m[1])} passed`],
+    [re(`${N} kaldı`), (m) => `${num(m[1])} failed`],
+    [re(`${N} (girdi|çıktı|önbellekten okunan|önbelleğe yazılan)( token)?`),
+      (m) => `${num(m[1])} ${TOKEN_KIND[m[2]]}${m[3] ? " tokens" : ""}`],
+    [re(`${N} koku`), (m) => plural(m[1], "smell", "smells")],
+    [re(`${N} iş sürüyor`), (m) => `${plural(m[1], "job", "jobs")} running`],
+    [/^liste (\d+) sn'de bir yenilenir$/, (m) => `the list refreshes every ${m[1]} s`],
+    [/^Geçmiş, (\d+) iş sürüyor ya da bekliyor$/, (m) => `History, ${plural(m[1], "job", "jobs")} running or waiting`],
+    [/^(\d+) kez geri gönderdi$/, (m) => `sent it back ${m[1] === "1" ? "once" : `${m[1]} times`}`],
+    [/^tutulan tur (\d+)$/, (m) => `kept round ${m[1]}`],
+    [/^deneme (\d+)$/, (m) => `attempt ${m[1]}`],
+    [/^tur (\d+)$/, (m) => `round ${m[1]}`],
+    [/^Deneme (\d+)( ?)\/( ?)(\d+)$/, (m) => `Attempt ${m[1]}${m[2]}/${m[3]}${m[4]}`],
+    [/^Deneme (\d+)\/(\d+); önceki deneme geri alındı$/, (m) => `Attempt ${m[1]}/${m[2]}; the previous attempt was undone`],
+    [/^Değişiklik (\d+)$/, (m) => `Change ${m[1]}`],
+    [/^(\d+)\. adım$/, (m) => `step ${m[1]}`],
+    [/^değişti \((\d+)\)$/, (m) => `changed (${m[1]})`],
+    [/^atılan (\d+)$/, (m) => `dropped ${m[1]}`],
+    [/^puan (\S+)$/, (m) => `score ${num(m[1])}`],
+    [/^bilişsel (\S+)$/, (m) => `cognitive ${num(m[1])}`],
+    [/^kapsam (.+)$/, (m) => `coverage ${T(m[1])}`],
+    [/^Satır kapsamı (.+)$/, (m) => `Line coverage ${T(m[1])}`],
+    [/^konteyner (\d+)\/(\d+)$/, (m) => `containers ${m[1]}/${m[2]}`],
+    [/^şema sürümü (.+) \(arayüz 1 bekliyor\)$/, (m) => `schema version ${m[1]} (the UI expects 1)`],
+    [/^en fazla (\d+)'ü aynı anda$/, (m) => `at most ${m[1]} at the same time`],
+    [re(`bir modül en fazla ${N} satır`), (m) => `a module can have at most ${num(m[1])} lines`],
+    [/^tahmini maliyet (.+)$/, (m) => `estimated cost ${T(m[1])}`],
+    [/^(Ortalama karmaşıklık|Bilişsel karmaşıklık|Bakım kolaylığı|Tekrarlanan kod|Kod kokusu) (\S+)$/, (m) => `${T(m[1])} ${num(m[2])}`],
+    [/^([+\-−±]\d[\d.,]*) puan$/, (m) => `${num(m[1])} points`],
+    [/^(\d[\d.,]*) (B|KB|MB)$/, (m) => `${num(m[1])} ${m[2]}`],
+    [/^(\d[\d.,]*) (B|KB|MB) \/ 20 MB$/, (m) => `${num(m[1])} ${m[2]} / 20 MB`],
+    // suggestions and selection (project.js)
+    [/^Önerilen: sorun puanı en yüksek (\d+) modül\.$/,
+      (m) => `Suggested: the ${m[1] === "1" ? "module" : `${m[1]} modules`} with the highest problem score.`],
+    [/^Önerilen: şimdilik en uzun (\d+) modül; sorun puanı gelince en sorunlular önerilecek\.$/,
+      (m) => `Suggested: for now the ${m[1] === "1" ? "longest module" : `${m[1]} longest modules`}; once problem scores arrive, the most problematic ones will be suggested.`],
+    [/^(\d+) önerilen modül seçilemez; nedeni listede\.$/,
+      (m) => `${plural(m[1], "suggested module", "suggested modules")} cannot be selected; the reason is in the list.`],
+    [re(`(\\d+) önerilen modül ${N} satır sınırı yüzünden seçilmedi\\.`),
+      (m) => `${plural(m[1], "suggested module was", "suggested modules were")} not selected because of the ${num(m[2])}-line limit.`],
+    [re(`Seçilen modüller ${N} satır; sınır ${N}\\. Modül çıkarın\\.`),
+      (m) => `The selected modules have ${num(m[1])} lines; the limit is ${num(m[2])}. Remove some modules.`],
+    [re(`Seçilen modüller (.+); sınır ${N} satır\\.`),
+      (m) => (m[1] === "çok uzun" ? "The selected modules are too long" : `The selected modules have ${T(m[1])}`) + `; the limit is ${num(m[2])} lines.`],
+    [/^Bu modül projede yok ya da seçilemez(?:: (.*))?\.$/,
+      (m) => `This module is not in the project or cannot be selected${m[1] ? `: ${m[1]}` : ""}.`],
+    [/^Zip en fazla 20 MB olabilir; bu dosya (\d[\d.,]* (?:B|KB|MB))\.$/, (m) => `A zip can be at most 20 MB; this file is ${T(m[1])}.`],
+    [/^Önceki zip seçili kaldı: (.+)\.$/, (m) => `The previous zip is still selected: ${m[1]}.`],
+    [re(`Proje ${N} satır sınırını aşıyor\\.`), (m) => `The project is over the ${num(m[1])}-line limit.`],
+    [/^(.+) seç$/, (m) => `Select ${m[1]}`],
+    // errors and notices
+    [/^Serviste beklenmeyen bir hata oluştu \((\d+)\)\.$/, (m) => `An unexpected error occurred in the service (${m[1]}).`],
+    [/^Servis hatası \((\d+)\)\.$/, (m) => `Service error (${m[1]}).`],
+    [/^Servis hatası \((\d+)\): ([\s\S]*)$/, (m) => `Service error (${m[1]}): ${m[2]}`],
+    [/^Bazı metrikler kötüleşti(?:: (.+?))?\. Ret sebebi değil; değişiklik (testlerden ve imza kontrolünden|imza kontrolünden) geçti\.$/,
+      (m) => `Some metrics got worse${m[1] ? `: ${T(m[1])}` : ""}. Not a reason to reject; the change passed ${
+        m[2] === "imza kontrolünden" ? "the signature check" : "the tests and the signature check"}.`],
+    [/^(.+): birleşik fark gösteriliyor, değişiklikler tek tek seçilemez\.$/,
+      (m) => `${T(m[1])}: showing the unified diff; the changes cannot be chosen one by one.`],
+    [/^Değişiklikler tek tek seçilemiyor: (.+)\.$/, (m) => `The changes cannot be chosen one by one: ${T(m[1])}.`],
+    [/^Kota doldu; açılınca kaldığı yerden devam eder(?: \(tahmini saat (.+)\))?\.$/,
+      (m) => `Quota used up; the job resumes where it left off when the quota opens${m[1] ? ` (about ${m[1]})` : ""}.`],
+    [/^(?:(.+): )?Ön sonuç \((.+)\), doğrulanmadı$/, (m) => `${m[1] ? `${T(m[1])}: ` : ""}Preview (${T(m[2])}), not verified`],
+    // a date of the history list: "16 Aralık 2026 09:05"
+    [/^(\d{1,2}) (Ocak|Şubat|Mart|Nisan|Mayıs|Haziran|Temmuz|Ağustos|Eylül|Ekim|Kasım|Aralık) (\d{4}) (\d{1,2}:\d{2})$/,
+      (m) => `${m[1]} ${MONTHS[m[2]]} ${m[3]}, ${m[4]}`],
+  ];
+
+  // ---------------------------------------------------------------- the translator
+
+  const TURKISH_UPPER = (text) => text.slice(0, 1).toLocaleUpperCase("tr-TR") + text.slice(1);
+  const lowerFirst = (text) => text.slice(0, 1).toLowerCase() + text.slice(1);
+
+  function lookup(text, context) {
+    if (context) {
+      for (const [selector, map] of CONTEXT) {
+        if (Object.prototype.hasOwnProperty.call(map, text) && context.closest(selector)) return map[text];
+      }
+    }
+    return Object.prototype.hasOwnProperty.call(DICT, text) ? DICT[text] : null;
+  }
+
+  /** Splits at `separator`, translates the parts; null if no part changed. */
+  function splitAt(text, separator, context, depth) {
+    const parts = text.split(separator);
+    if (parts.length < 2 || parts.some((part) => !part.trim())) return null;
+    const done = parts.map((part) => translateCore(part, context, depth + 1));
+    return done.some((part, i) => part !== parts[i]) ? done.join(separator) : null;
+  }
+
+  /** The English of one trimmed text; the text itself if no rule knows it. */
+  function translateCore(text, context, depth = 0) {
+    if (!text || depth > 8) return text;
+    const found = lookup(text, context);
+    if (found !== null) return found;
+    for (const [pattern, replace] of PATTERNS) {
+      const match = pattern.exec(text);
+      if (match) return replace(match);
+    }
+    // a status written in lower case (app.js lower()): the dictionary has it with a capital
+    const upper = TURKISH_UPPER(text);
+    if (upper !== text) {
+      const capital = lookup(upper, context);
+      if (capital !== null) return lowerFirst(capital);
+    }
+    let match = /^· ([\s\S]+)$/.exec(text); // " · zip · 3 modül" after a file name
+    if (match) {
+      const rest = translateCore(match[1], context, depth + 1);
+      return rest === match[1] ? text : `· ${rest}`;
+    }
+    match = /^\(([^()]+)\)$/.exec(text);
+    if (match) {
+      const inner = translateCore(match[1], context, depth + 1);
+      return inner === match[1] ? text : `(${inner})`;
+    }
+    // sentences one by one, then the separators the screens join their parts with
+    const sentences = text.split(/(?<=[.!?…])\s+(?=[A-ZÇĞİÖŞÜ0-9])/);
+    if (sentences.length > 1) {
+      const done = sentences.map((s) => translateCore(s, context, depth + 1));
+      if (done.some((s, i) => s !== sentences[i])) return done.join(" ");
+    }
+    for (const separator of [" · ", ": ", " → "]) {
+      const done = splitAt(text, separator, context, depth);
+      if (done !== null) return done;
+    }
+    match = /^([\s\S]*\S) \(([^()]+)\)$/.exec(text); // "Dengeli (Sonnet)", "Claude düzenliyor (deneme 2)"
+    if (match) {
+      const head = translateCore(match[1], context, depth + 1), inner = translateCore(match[2], context, depth + 1);
+      if (head !== match[1] || inner !== match[2]) return `${head} (${inner})`;
+    }
+    for (const separator of [", ", "; "]) {
+      const done = splitAt(text, separator, context, depth);
+      if (done !== null) return done;
+    }
+    match = /^([\s\S]+?)([.:])$/.exec(text); // "Başarısız:", "Test üretimi: sürüyor."
+    if (match) {
+      const head = translateCore(match[1], context, depth + 1);
+      if (head !== match[1]) return head + match[2];
+    }
+    return text;
+  }
+
+  // for recursive use inside the patterns
+  const T = (text) => translateCore(text);
+
+  const cache = new Map();
+
+  /** The English of a text as it is on the page: its outer white space is kept, inner runs of it count as one space. */
+  function translate(text, context) {
+    if (typeof text !== "string" || !/[^\s\d:–—\-+/→·.,()%$]/.test(text) && !/\d[.,]\d|%\d|\$\d/.test(text)) return text;
+    const match = /^(\s*)([\s\S]*?)(\s*)$/.exec(text);
+    const core = match[2].replace(/\s+/g, " ");
+    const contextual = context && CONTEXT.some(([, map]) => Object.prototype.hasOwnProperty.call(map, core));
+    let done;
+    if (!contextual && cache.has(core)) {
+      done = cache.get(core);
+    } else {
+      done = translateCore(core, contextual ? context : null);
+      if (!contextual) {
+        if (cache.size > 5000) cache.clear();
+        cache.set(core, done);
+      }
+    }
+    return done === core ? text : match[1] + done + match[3];
+  }
+
+  // ---------------------------------------------------------------- the language
+
+  function readStored() {
+    try {
+      return localStorage.getItem(STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  function initialLang() {
+    let fromUrl = null;
+    try {
+      fromUrl = new URLSearchParams(location.search).get("lang");
+    } catch { /* no location (tests) */ }
+    if (LANGS.includes(fromUrl)) return fromUrl;
+    const stored = readStored();
+    return LANGS.includes(stored) ? stored : "tr";
+  }
+
+  let lang = typeof location === "undefined" ? "tr" : initialLang();
+
+  const i18n = {
+    get lang() { return lang; },
+    /** The English of a Turkish text while the page is in English; else the text. */
+    t: (text) => (lang === "en" ? translate(text) : text),
+    /** The English of a Turkish text, whatever the language (checks). */
+    translate: (text) => translate(text),
+    setLang: (next) => setLang(next),
+  };
+  if (typeof window !== "undefined") window.i18n = i18n;
+  if (typeof document === "undefined" || typeof MutationObserver === "undefined") return; // no page (tests)
+
+  // ---------------------------------------------------------------- the page
+
+  // never translated: code, diffs, Monaco, names of files, modules and functions. ALLOW inside them is translated
+  // (the accept and reject buttons that hunks.js puts into the plain diff and into Monaco).
+  const SKIP = "script, style, textarea, pre, code:not(.detail), .code-lines, .ud-row, [class*='monaco-'], .hotspot-name, " +
+               ".module-name, .module-path, .history-file, #zip-name, [data-no-i18n]";
+  const SKIP_ATTRIBUTES = "[class*='monaco-'], [data-no-i18n]";
+  const ALLOW = ".ud-buttons, .hunk-zone";
+  const ATTRIBUTES = ["placeholder", "title", "aria-label", "data-label", "value"];
+  const BUTTON_TYPES = ["button", "submit", "reset"];
+
+  const texts = new WeakMap(); // text node -> {tr, en}
+  const attributes = new WeakMap(); // element -> {name: {tr, en}}
+
+  /** Whether `element` is outside SKIP, or inside an ALLOW that is nearer than the SKIP around it. */
+  function open(element, skip = SKIP) {
+    if (!element) return false;
+    const skipped = element.closest(skip);
+    if (!skipped) return true;
+    const allowed = element.closest(ALLOW);
+    return Boolean(allowed) && allowed !== skipped && skipped.contains(allowed);
+  }
+
+  function englishOf(node, value) {
+    const parent = node.parentElement;
+    // a text the screens also have in English (the smells' names): data-en on its only parent
+    if (parent && parent.dataset.en && parent.childNodes.length === 1) return parent.dataset.en;
+    return translate(value, parent);
+  }
+
+  function doText(node) {
+    const value = node.data;
+    let known = texts.get(node);
+    if (lang === "en") {
+      if (known && value === known.en) return;
+      if (!known || value !== known.tr) { // a text the screens wrote
+        if (!open(node.parentElement)) return;
+        const en = englishOf(node, value);
+        if (en === value) {
+          texts.delete(node);
+          return;
+        }
+        known = {tr: value, en};
+        texts.set(node, known);
+      }
+      node.data = known.en;
+    } else if (known && value === known.en) {
+      node.data = known.tr;
+    }
+  }
+
+  function doAttribute(element, name) {
+    if (name === "value" && !(element.tagName === "INPUT" && BUTTON_TYPES.includes(element.type))) return;
+    const value = element.getAttribute(name);
+    let all = attributes.get(element);
+    let known = all && all[name];
+    if (lang === "en") {
+      if (value === null || (known && value === known.en)) return;
+      if (!known || value !== known.tr) {
+        if (!open(element, SKIP_ATTRIBUTES)) return;
+        const en = translate(value);
+        if (en === value) {
+          if (known) delete all[name];
+          return;
+        }
+        if (!all) attributes.set(element, all = {});
+        known = all[name] = {tr: value, en};
+      }
+      element.setAttribute(name, known.en);
+    } else if (known && value === known.en) {
+      element.setAttribute(name, known.tr);
+    }
+  }
+
+  function doElementAttributes(element) {
+    for (const name of ATTRIBUTES) if (element.hasAttribute(name)) doAttribute(element, name);
+  }
+
+  /** Translates (English) or restores (Turkish) a node and everything in it. */
+  function walk(root) {
+    if (root.nodeType === Node.TEXT_NODE) {
+      doText(root);
+      return;
+    }
+    if (root.nodeType !== Node.ELEMENT_NODE) return;
+    // inside a skipped part (Monaco renders its lines all the time): only an ALLOW in it is looked at
+    if (!open(root) && !root.matches(ALLOW) && !root.querySelector(ALLOW)) {
+      doElementAttributes(root); // a textarea's placeholder; doAttribute checks SKIP_ATTRIBUTES
+      return;
+    }
+    walkElement(root);
+  }
+
+  function walkElement(element) {
+    doElementAttributes(element);
+    for (let child = element.firstChild; child; child = child.nextSibling) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        doText(child); // doText checks SKIP itself
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        if (child.matches(SKIP) && !child.querySelector(ALLOW)) doElementAttributes(child); // not its code
+        else walkElement(child);
+      }
+    }
+  }
+
+  const observer = new MutationObserver((records) => {
+    for (const record of records) {
+      if (record.type === "childList") {
+        for (const node of record.addedNodes) walk(node);
+      } else if (record.type === "characterData") {
+        doText(record.target);
+      } else if (record.type === "attributes" && record.target.nodeType === Node.ELEMENT_NODE) {
+        doAttribute(record.target, record.attributeName);
+      }
+    }
+    observer.takeRecords(); // the records of this callback's own writes
+  });
+  let observing = false;
+
+  function observe() {
+    if (observing) return;
+    observing = true;
+    observer.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true,
+                                     attributeFilter: ATTRIBUTES});
+  }
+
+  const toggle = () => document.getElementById("lang-toggle");
+
+  function paintToggle() {
+    const button = toggle();
+    if (!button) return;
+    // the button names the other language, in that language
+    button.textContent = lang === "en" ? "TR" : "EN";
+    button.setAttribute("lang", lang === "en" ? "tr" : "en");
+    button.title = lang === "en" ? "Türkçe" : "English";
+    button.setAttribute("aria-label", lang === "en" ? "Türkçeye geç" : "Switch to English");
+  }
+
+  function apply() {
+    document.documentElement.lang = lang;
+    paintToggle();
+    if (lang === "en") observe(); // in Turkish from the start nothing is watched; after English, restores
+    walk(document.body);
+    observer.takeRecords();
+  }
+
+  function setLang(next) {
+    if (!LANGS.includes(next) || next === lang) return;
+    lang = next;
+    try {
+      localStorage.setItem(STORAGE_KEY, lang);
+    } catch { /* blocked: this page only */ }
+    try { // an address with ?lang= keeps saying the language on a reload
+      const url = new URL(location.href);
+      if (url.searchParams.has("lang")) {
+        url.searchParams.set("lang", lang);
+        history.replaceState(history.state, "", url);
+      }
+    } catch { /* the address stays */ }
+    apply();
+  }
+
+  let started = false;
+
+  function start() {
+    if (started) return;
+    started = true;
+    const button = toggle();
+    if (button) button.addEventListener("click", () => setLang(lang === "en" ? "tr" : "en"));
+    apply();
+  }
+
+  // deferred, so the page is parsed; this runs before the other scripts' DOMContentLoaded handlers
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+  else start();
+})();

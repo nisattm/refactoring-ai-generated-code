@@ -137,8 +137,9 @@ function notify(job, status) {
   const title = {done: `${what} bitti`, failed: `${what} hata ile bitti`, cancelled: `${what} iptal edildi`}[status] || `${what}: ${status}`;
   const body = [job.filename, approachesOf(job).map(approachLabel).join(", "), MODEL_TEXT[job.model] || job.model]
     .filter(Boolean).join(" · ");
+  const t = (text) => (window.i18n ? window.i18n.t(text) : text); // i18n.js: in English while the page is
   try {
-    const notification = new api(title, {body, tag: job.job_id}); // one notification per job, also with several tabs
+    const notification = new api(t(title), {body: t(body), tag: job.job_id}); // one notification per job, also with several tabs
     notification.onclick = () => {
       window.focus();
       notification.close();
