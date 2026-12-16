@@ -270,7 +270,17 @@ def save_project(data: bytes, filename: str) -> dict:
 
 @app.get("/api/submissions/{submission_id}")
 def get_submission(submission_id: str) -> dict:
-    return load_submission(submission_id)
+    """The stored evaluation; for one file also ``original_code``, the file as it was sent. The result screen needs it
+    to offer the changes one by one; without it only the tab that sent the code had it (16 December: after a reload
+    in another tab, "Orijinal kod bu sekmede yok" and no change could be accepted or rejected)."""
+    submission = load_submission(submission_id)
+    if submission.get("kind") == "file":
+        file = DATA / "submissions" / submission_id / safe_filename(submission.get("filename"))
+        try:
+            submission["original_code"] = retry(lambda: file.read_bytes()).decode("utf-8", errors="replace")
+        except OSError:
+            pass  # an old submission without its file: the screen falls back on the tab's copy
+    return submission
 
 
 def retry(action, tries: int = 10, wait_s: float = 0.05):
