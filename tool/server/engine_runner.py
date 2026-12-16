@@ -217,6 +217,14 @@ def run(job_id: str) -> None:
     source = submitted / "code" if submission.get("kind") == "project" else submitted / submission["filename"]
     findings = submitted / "submission.json"   # Multi-Agent's places: the evaluation (tool/refactor/README.md)
     folder = svc.job_folder(job_id)
+    if not svc.docker_running(fresh=True):
+        # without Docker every Claude call and test run fails at once and the engine still ends "done" with nothing
+        # refactored (16 December, a job started while Docker Desktop was starting); say so instead
+        error = {"code": "docker_unavailable", "message": "Docker is not running; start Docker Desktop and try again"}
+        svc.update_job(job_id, status="failed", finished_at=svc.now(), error=error)
+        svc.emit(job_id, "error", **error)
+        svc.emit(job_id, "job_done", status="failed")
+        return
     # A job that runs again (after a shutdown or a usage limit) starts clean: an old cancel file would stop the
     # engine at once, and old events.jsonl, run_result.json and tests would be read again (Nisa, review of #258).
     shutil.rmtree(folder / "runs", ignore_errors=True)

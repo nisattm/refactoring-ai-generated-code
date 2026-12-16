@@ -154,6 +154,29 @@ def test_a_failed_approach_is_not_cached(client, monkeypatch):
     assert second.status_code == 202 and not second.json()["cached"]
 
 
+def test_a_module_that_did_not_run_is_not_cached(client, monkeypatch):
+    from tool.server import app as service
+
+    outcome = {"value": "failed"}
+
+    def runner(job_id):
+        service.update_job(job_id, runs=[{"approach": "single", "status": "done",
+                                          "modules": [{"module": "main", "outcome": outcome["value"]}]}])
+
+    monkeypatch.setattr(service, "RUNNER", runner)
+    submission = submit(client)
+    first = client.post("/api/jobs", json={"submission_id": submission["submission_id"]}).json()
+    assert wait(client, first["job_id"])["status"] == "done"
+    second = client.post("/api/jobs", json={"submission_id": submission["submission_id"]})
+    assert second.status_code == 202 and not second.json()["cached"]
+    wait(client, second.json()["job_id"])
+    outcome["value"] = "unchanged"                       # left unchanged after its attempts: a result, kept
+    third = client.post("/api/jobs", json={"submission_id": submission["submission_id"]}).json()
+    assert wait(client, third["job_id"])["status"] == "done"
+    fourth = client.post("/api/jobs", json={"submission_id": submission["submission_id"]})
+    assert fourth.status_code == 200 and fourth.json()["cached"]
+
+
 def test_a_job_stopped_by_the_quota_resumes_by_itself(client, monkeypatch):
     from tool.server import app as service
 
