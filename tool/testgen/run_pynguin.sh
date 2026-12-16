@@ -11,6 +11,10 @@
 # Output: <output folder>/test_<module>.py (as generated) and
 #         <output folder>/stable/ (test_<module>.py, summary.json).
 set -eu
+if [ $# -lt 3 ]; then
+  echo "usage: sh tool/testgen/run_pynguin.sh <code folder> <module name> <output folder> [seconds]" >&2
+  exit 2
+fi
 # Windows (Git's sh): pwd -W gives C:/Users/... for the Docker mounts; /c/Users/... mounts an empty folder
 # with MSYS_NO_PATHCONV=1 on some machines (13 December). Elsewhere pwd -W fails and pwd is used.
 export MSYS_NO_PATHCONV=1
@@ -29,10 +33,12 @@ TOOL=$(cd "$(dirname "$0")" && { pwd -W 2>/dev/null || pwd; })
 # assertions on internal details either way.
 ASSERTIONS=${ASSERTIONS:-SIMPLE}
 TESTS=test_$(echo "$MODULE" | tr . _).py
+# labels of generate.sh, so that its stop also removes these containers
+LABELS="--label testgen.job=${TESTGEN_JOB:-tg-$$} --label testgen.module=$MODULE"
 
 start=$(date +%s)
 set +e
-docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /home/gen:rw,mode=1777 \
+docker run --rm $LABELS --network none --read-only --tmpfs /tmp --tmpfs /home/gen:rw,mode=1777 \
   -v "$CODE:/code:ro" -v "$OUT:/out" "$IMAGE" \
   timeout $((SECONDS_MAX + 60)) pynguin \
     --project-path /code --output-path /out --module-name "$MODULE" \
@@ -41,7 +47,7 @@ docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /home/gen:rw,mod
 gen_status=$?
 mid=$(date +%s)
 
-docker run --rm --network none --read-only --tmpfs /tmp --tmpfs /home/gen:rw,mode=1777 \
+docker run --rm $LABELS --network none --read-only --tmpfs /tmp --tmpfs /home/gen:rw,mode=1777 \
   -v "$TOOL:/tool:ro" -v "$CODE:/code:ro" -v "$OUT:/out" -w /tmp "$TEST_IMAGE" \
   python /tool/stabilize.py "/out/$TESTS" --code /code --module "$MODULE" --out /out/stable --runs 2 --coverage \
   > "$OUT/stabilize.out" 2>&1

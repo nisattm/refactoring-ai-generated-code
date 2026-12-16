@@ -11,7 +11,13 @@
 #            evaluation screen (Fatima's module list).
 # Output: <out>/<module>/ (as generate.sh) and <out>/summary.json (all modules,
 # wall-clock seconds of the whole run).
+# Stopping (SIGTERM, Ctrl+C): no new module starts, the running modules stop at their next step, every
+# container of the job is removed at once (Nisa, review of #260).
 set -eu
+if [ $# -lt 3 ]; then
+  echo "usage: sh tool/testgen/generate_many.sh <code folder> <modules|auto> <output folder> [pynguin seconds]" >&2
+  exit 2
+fi
 # Windows (Git's sh): pwd -W gives C:/Users/... for the Docker mounts; /c/Users/... mounts an empty folder
 # with MSYS_NO_PATHCONV=1 on some machines (13 December). Elsewhere pwd -W fails and pwd is used.
 export MSYS_NO_PATHCONV=1
@@ -36,15 +42,33 @@ CLAUDE_SLOTS=$OUT/.claude-slots
 rm -rf "$CLAUDE_SLOTS"
 mkdir -p "$CLAUDE_SLOTS"
 export CLAUDE_SLOTS
+# one job: the same container label and the same stop file for all modules
+TESTGEN_JOB=tg-$$-$(date +%s)
+TESTGEN_STOP=$OUT/.stop
+rm -f "$TESTGEN_STOP"
+export TESTGEN_JOB TESTGEN_STOP
+runner=""
+stop_job() {
+  trap - TERM INT
+  : > "$TESTGEN_STOP"
+  [ -n "$runner" ] && kill "$runner" 2>/dev/null
+  ids=$(docker ps -q --filter "label=testgen.job=$TESTGEN_JOB" 2>/dev/null)
+  [ -n "$ids" ] && docker rm -f $ids > /dev/null 2>&1
+  exit "$1"
+}
+trap 'stop_job 143' TERM
+trap 'stop_job 130' INT
 
 start=$(date +%s)
 echo "$LIST" | tr ',' '\n' | xargs -P "$PARALLEL" -I{} \
-  sh -c 'sh "$0/generate.sh" "$1" "$2" "$3/$2" "$4" > "$3/$2.log" 2>&1; echo "done: $2"' \
-  "$TOOL" "$CODE" {} "$OUT" "$SECONDS_MAX"
+  sh -c '[ -e "$TESTGEN_STOP" ] && exit 0; sh "$0/generate.sh" "$1" "$2" "$3/$2" "$4" > "$3/$2.log" 2>&1; echo "done: $2"' \
+  "$TOOL" "$CODE" {} "$OUT" "$SECONDS_MAX" &
+runner=$!
+wait "$runner" || true
 end=$(date +%s)
 
 # the summary runs in the test image: no Python needed on the computer (python3 is a Store shortcut on Windows)
-docker run --rm -i --network none -v "$OUT:/out" "${TEST_IMAGE:-refactoring-env}" \
+docker run --rm -i --label "testgen.job=$TESTGEN_JOB" --network none -v "$OUT:/out" "${TEST_IMAGE:-refactoring-env}" \
   python - /out "$LIST" "$((end - start))" "$PARALLEL" <<'PY' > "$OUT/summary.json"
 import json, sys
 from pathlib import Path
