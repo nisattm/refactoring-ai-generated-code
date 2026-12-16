@@ -289,6 +289,8 @@ Uçlar hata durumunda şu biçimi döner (FastAPI'nin kendi hataları da: bilinm
 | `413` | `too_large` (yüklenen dosya 20 MB'den büyük, ya da seçilen modüllerin toplamı 3.000 satırı geçiyor) |
 | `503` | `docker_unavailable`, `token_missing`, `multipart_unavailable` |
 
+Docker çalışmıyorsa iş motoru başlatmadan `failed` olur, `error.code` = `docker_unavailable` (16 Aralık). Önbelleğe yalnızca tam sonuç girer: bir yaklaşımı `failed` olan ya da bir modülü çalışmamış (`outcome: failed`) iş önbelleğe alınmaz; `unchanged` bir sonuçtur, alınır.
+
 ## 6. Önbellek ve geçmiş
 
 - Önbellek anahtarı: `sha256(kod içeriği) + approach + model + engine_version + prompt_version` (değerlendirme için ayrıca `problem_score_version`). Zip'te kod içeriği seçilen modüllerin içeriğidir.

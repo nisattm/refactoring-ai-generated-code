@@ -25,6 +25,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "RUNNER", engine_runner.run)
     monkeypatch.setattr(engine_runner, "ENGINE", FAKE)
     monkeypatch.setattr(engine_runner, "POLL_S", 0.02)
+    monkeypatch.setattr(service, "docker_running", lambda fresh=False: True)   # no Docker in the test container
     monkeypatch.setattr(engine_runner, "PREGENERATE", False)   # on in test_the_tests_start_on_the_evaluation_screen
     monkeypatch.setattr(engine_runner, "GENERATOR", [sys.executable, str(FAKE_GENERATE)])
     with TestClient(service.app) as test_client:
@@ -137,6 +138,18 @@ def test_an_early_generation_that_fails_does_not_stop_the_job(client, tmp_path, 
     assert waited["seconds"] < 5                       # the runner wrote a failed summary; no 10 min wait
 
 
+def test_without_docker_the_job_fails_at_once(client, tmp_path, monkeypatch):
+    from tool.server import app as service
+
+    monkeypatch.setattr(service, "docker_running", lambda fresh=False: False)
+    job = wait(client, start(client, approach="single"))
+    assert job["status"] == "failed" and job["error"]["code"] == "docker_unavailable"
+    assert not (tmp_path / "jobs" / job["job_id"] / "runs").exists()       # the engine never started
+    monkeypatch.setattr(service, "docker_running", lambda fresh=False: True)
+    again = client.post("/api/jobs", json={"submission_id": job["submission_id"], "approach": "single"})
+    assert again.status_code == 202 and not again.json()["cached"]           # the failure was not cached
+
+
 def test_failed_tests_are_not_kept(tmp_path):
     from tool.server import engine_runner
 
@@ -208,6 +221,7 @@ def test_a_job_cut_by_a_shutdown_runs_again_clean(tmp_path, monkeypatch):
     monkeypatch.setattr(service, "RUNNER", engine_runner.run)
     monkeypatch.setattr(engine_runner, "ENGINE", FAKE)
     monkeypatch.setattr(engine_runner, "POLL_S", 0.02)
+    monkeypatch.setattr(service, "docker_running", lambda fresh=False: True)   # no Docker in the test container
     monkeypatch.setenv("FAKE_ENGINE", "wait")
     with TestClient(service.app) as client:
         job_id = start(client)

@@ -132,9 +132,10 @@ def health() -> dict:
 DOCKER_CHECK: dict[str, float | bool] = {"at": 0.0, "ok": False}
 
 
-def docker_running() -> bool:
-    """Is the Docker engine answering (not only installed)? Asked at most every 30 s; ``docker info`` is slow."""
-    if time.monotonic() - DOCKER_CHECK["at"] > 30:
+def docker_running(fresh: bool = False) -> bool:
+    """Is the Docker engine answering (not only installed)? Asked at most every 30 s; ``docker info`` is slow.
+    ``fresh``: ask now (before a job: Docker may have stopped or started in the last 30 s)."""
+    if fresh or time.monotonic() - DOCKER_CHECK["at"] > 30:
         ok = False
         if shutil.which("docker"):
             try:
@@ -367,8 +368,12 @@ def cache_index() -> dict:
 
 def remember(job: dict) -> None:
     """Called when a job is done: its result answers the same request later. Only a complete result is kept: a job
-    with an approach that failed or did not run (e.g. Multi-Agent before its light mode) is not cached."""
+    with an approach that failed or did not run (e.g. Multi-Agent before its light mode) is not cached, nor one with
+    a module that did not run (outcome ``failed``: e.g. every Claude call failed because Docker was not running,
+    16 December); a module left ``unchanged`` after its attempts is a result and is kept."""
     if not job["runs"] or any(run.get("status") != "done" for run in job["runs"]):
+        return
+    if any(module.get("outcome") == "failed" for run in job["runs"] for module in run.get("modules") or []):
         return
     with LOCK:
         index = cache_index()
