@@ -187,7 +187,7 @@
     "Bitti": "Done",
     "Hatayla bitti": "Ended with an error",
     "İptal edildi": "Cancelled",
-    "Kabul edildi": "Accepted",
+    "Kontrolden geçti": "Passed the checks",
     "Değiştirilmedi": "Unchanged",
     "Başarısız": "Failed",
     "Dengeli (Sonnet)": "Balanced (Sonnet)",
@@ -388,19 +388,18 @@
     "eski sürüm": "old version",
 
     // hunks.js
-    "Varsayılan: hepsi kabul. Testlerden ve imza kontrolünden geçen hal budur.":
-      "Default: all accepted. This is the version that passed the tests and the signature check.",
+    "Karar vermediğiniz değişiklik kabul sayılır: hepsi kabul edilmiş hal, testlerden ve imza kontrolünden geçen haldir.":
+      "A change you have not decided on counts as accepted: the version with every change accepted is the one that passed the tests and the signature check.",
+    "Karar vermediğiniz değişiklik kabul sayılır. Test koşulmadı; hepsi kabul edilmiş hal yalnızca imza kontrolünden geçti.":
+      "A change you have not decided on counts as accepted. No tests ran; the version with every change accepted only passed the signature check.",
     "Bu seçim test edilmedi. Yalnızca hepsi kabul edilmiş hal testlerden geçti.":
       "This choice was not tested. Only the version with every change accepted passed the tests.",
-    "Varsayılan: hepsi kabul. Test koşulmadı; bu hal yalnızca imza kontrolünden geçti.":
-      "Default: all accepted. No tests ran; this version only passed the signature check.",
     "Bu seçim hiç kontrol edilmedi. Yalnızca hepsi kabul edilmiş hal imza kontrolünden geçti.":
       "This choice was not checked at all. Only the version with every change accepted passed the signature check.",
     "Reddedilen değişiklik dosyada eski haliyle kalır.": "A rejected change stays as it was in the file.",
-    "Varsayılan: hepsi kabul. Testlerden ve imza kontrolünden geçen hal budur. Reddedilen değişiklik dosyada eski haliyle kalır.":
-      "Default: all accepted. This is the version that passed the tests and the signature check. A rejected change stays as it was in the file.",
-    "Varsayılan: hepsi kabul. Test koşulmadı; bu hal yalnızca imza kontrolünden geçti. Reddedilen değişiklik dosyada eski haliyle kalır.":
-      "Default: all accepted. No tests ran; this version only passed the signature check. A rejected change stays as it was in the file.",
+    "kabul edildi": "accepted",
+    "reddedildi": "rejected",
+    "↶ Geri al": "↶ Undo",
     "Tümünü kabul et": "Accept all",
     "Tümünü reddet": "Reject all",
     "Seçilenlerle indir": "Download with selected",
@@ -423,7 +422,7 @@
     "Testlerden geçmedi, geri alındı": "Failed the tests, undone",
     "İmzalar değiştiği için geri alındı": "Undone because the signatures changed",
     "Bu tur kontrol edildi; tutulan tur sonuçta görünür": "This round was checked; the kept round appears in the result",
-    "Modül kabul edildi; kabul edilen kod sonuç ekranında": "Module accepted; the accepted code is on the result screen",
+    "Modül kontrolden geçti; kod sonuç ekranında": "Module passed the checks; the code is on the result screen",
     "Kod değiştirilmedi": "Code unchanged",
     "Modül refactor edilemedi": "The module could not be refactored",
     "İş durdu; ön sonuç doğrulanmadı": "Job stopped; the preview was not verified",
@@ -536,10 +535,16 @@
     [re(`${N} modül`), (m) => plural(m[1], "module", "modules")],
     [re(`${N} / ${N} modül bitti`), (m) => `${num(m[1])} / ${num(m[2])} modules done`],
     [re(`${N} / ${N} modül hazır`), (m) => `${num(m[1])} / ${num(m[2])} modules ready`],
-    [re(`${N} / ${N} modül kabul edildi`), (m) => `${num(m[1])} / ${num(m[2])} modules accepted`],
-    [re(`${N} / ${N} kabul`), (m) => `${num(m[1])} / ${num(m[2])} accepted`],
+    [re(`${N} / ${N} modül kontrolden geçti`), (m) => `${num(m[1])} / ${num(m[2])} modules passed the checks`],
+    [re(`${N} / ${N} geçti`), (m) => `${num(m[1])} / ${num(m[2])} passed`],
     [re(`${N} / ${N} bitti`), (m) => `${num(m[1])} / ${num(m[2])} done`],
-    [re(`${N} / ${N} değişiklik kabul`), (m) => `${num(m[1])} / ${num(m[2])} changes accepted`],
+    [re(`${N} değişiklik`), (m) => plural(m[1], "change", "changes")],
+    [re(`${N} kabul`), (m) => `${num(m[1])} accepted`],
+    [re(`${N} red`), (m) => `${num(m[1])} rejected`],
+    [re(`${N} karar bekliyor`), (m) => `${num(m[1])} undecided`],
+    [re(`${N} değişikliğin hepsi kabul edildi.`), (m) => `All ${plural(m[1], "change", "changes")} accepted.`],
+    [re(`${N} değişikliğin hepsi reddedildi; dosya orijinal haliyle kalır.`),
+      (m) => `All ${plural(m[1], "change", "changes")} rejected; the file stays as the original.`],
     [re(`${N} başarısız`), (m) => `${num(m[1])} failed`],
     [re(`${N} testsiz`), (m) => `${num(m[1])} without tests`],
     [re(`${N} geçti`), (m) => `${num(m[1])} passed`],

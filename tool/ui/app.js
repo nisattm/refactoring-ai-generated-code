@@ -71,7 +71,9 @@ const STATUS_TEXT = {
   cancelled: "İptal edildi",
 };
 
-const OUTCOME_TEXT = {accepted: "Kabul edildi", unchanged: "Değiştirilmedi", failed: "Başarısız"};
+// "accepted": the stopper kept the refactoring (tests and signatures). Not "Kabul edildi": on the result screen
+// that read as the user's own decision on the changes, which the diff below still asks for (16 December).
+const OUTCOME_TEXT = {accepted: "Kontrolden geçti", unchanged: "Değiştirilmedi", failed: "Başarısız"};
 // RunResult.modules[].warnings other than metrics_worse and no_tests, which get their own banners
 const WARNING_TEXT = {};
 // Plain names first; the technical name (as in the paper and the engine) is secondary
@@ -107,6 +109,19 @@ const lower = (text) => String(text).toLocaleLowerCase("tr-TR");
     never inside a word. */
 function breakable(text) {
   return String(text).split(/(?<=[/_]|\.(?!py$))/).flatMap((part, i) => (i ? [document.createElement("wbr"), part] : [part]));
+}
+
+/** A short note at the bottom of the screen that goes away by itself (e.g. "Tümünü kabul et"). */
+function toast(text) {
+  let box = document.getElementById("toast");
+  if (!box) {
+    box = el("div", {id: "toast", class: "toast", role: "status", "aria-live": "polite"});
+    document.body.append(box);
+  }
+  box.textContent = text;
+  box.classList.add("is-shown");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => box.classList.remove("is-shown"), 3000);
 }
 
 function el(tag, props, ...children) {

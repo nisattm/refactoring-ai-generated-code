@@ -27,7 +27,7 @@ const PREVIEW_TEXT = {
   rejected: "Testlerden geçmedi, geri alındı",
   rejectedSignature: "İmzalar değiştiği için geri alındı",
   decided: "Bu tur kontrol edildi; tutulan tur sonuçta görünür",
-  accepted: "Modül kabul edildi; kabul edilen kod sonuç ekranında",
+  accepted: "Modül kontrolden geçti; kod sonuç ekranında",
   unchanged: "Kod değiştirilmedi",
   failed: "Modül refactor edilemedi",
   stopped: "İş durdu; ön sonuç doğrulanmadı",
