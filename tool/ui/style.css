@@ -892,3 +892,10 @@ table.module-grid tfoot th, table.module-grid tfoot td { border-bottom: none; bo
   .module-info dd { margin-bottom: 0.35rem; }
   .zip-box { min-height: 45vh; }
 }
+
+/* ---------------------------------------------------------------- the language button (i18n.js) */
+
+.lang-toggle { margin: auto 0 auto -0.75rem; min-width: 2.25rem; padding: 0 0.5rem; font-family: var(--mono); font-size: 11px; letter-spacing: 0.04em; }
+@media (max-width: 640px) {
+  .lang-toggle { margin-left: 0; }
+}

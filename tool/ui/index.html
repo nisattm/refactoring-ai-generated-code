@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>RefactorIt</title>
   <link rel="stylesheet" href="style.css">
+  <script src="i18n.js" defer></script>
   <script src="app.js" defer></script>
   <script src="compare.js" defer></script>
   <script src="history.js" defer></script>
@@ -27,6 +28,9 @@
     <button type="button" id="history-open" class="ghost history-open">
       Geçmiş <span id="history-count" class="count" hidden></span>
     </button>
+    <!-- the language (i18n.js): the button names the other language -->
+    <button type="button" id="lang-toggle" class="ghost lang-toggle" data-no-i18n lang="en" title="English"
+            aria-label="Switch to English">EN</button>
   </header>
 
   <div id="notice" class="notice" role="alert" hidden>
