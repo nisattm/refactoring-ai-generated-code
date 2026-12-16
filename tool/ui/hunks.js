@@ -118,6 +118,8 @@ function hunkPicker(file, original, modified, tested) {
     count.textContent = [`${changes.length} değişiklik`, `${taken} kabul`, `${dropped} red`, open && `${open} karar bekliyor`]
       .filter(Boolean).join(" · ");
     warning.hidden = dropped === 0;
+    acceptAll.disabled = taken === changes.length; // nothing left to accept (or reject): the button does nothing
+    rejectAll.disabled = dropped === changes.length;
     list.querySelectorAll("li").forEach((item, i) => {
       item.querySelector("input[type=checkbox]").checked = decided[i] !== false;
       item.classList.toggle("is-rejected", decided[i] === false);
