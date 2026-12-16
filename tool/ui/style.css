@@ -740,6 +740,9 @@ table.history tbody tr:hover { background: var(--surface-2); }
 .zone-button.take[aria-pressed="true"] { background: var(--good-bg); color: var(--good); border-color: var(--good); }
 .zone-button.drop[aria-pressed="true"] { background: var(--bad-bg); color: var(--bad); border-color: var(--bad); }
 .ud-buttons { display: inline-flex; gap: 0.3rem; margin-left: 0.75rem; }
+.hunk-buttons button.is-pressed:disabled { opacity: 1; cursor: default; }
+.hunk-buttons button.is-pressed:first-child { background: var(--good-bg); color: var(--good); border-color: var(--good); }
+.hunk-buttons button.is-pressed:nth-child(2) { background: var(--bad-bg); color: var(--bad); border-color: var(--bad); }
 .hunk-state { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 .hunk-item.is-rejected .hunk-state { color: var(--bad); }
 .hunk-zone.is-decided { background: var(--surface); border-color: var(--border); }

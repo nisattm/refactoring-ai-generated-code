@@ -49,6 +49,13 @@ function hunkPicker(file, original, modified, tested) {
     bar, warning, note, details);
   setEnabled(false);
 
+  function pressed(button, on, text, done) {
+    button.disabled = on;
+    button.classList.toggle("is-pressed", on);
+    button.setAttribute("aria-pressed", String(on));
+    button.textContent = on ? done : text;
+  }
+
   function setEnabled(on) {
     for (const button of [acceptAll, rejectAll, download]) button.disabled = !on;
   }
@@ -118,8 +125,9 @@ function hunkPicker(file, original, modified, tested) {
     count.textContent = [`${changes.length} değişiklik`, `${taken} kabul`, `${dropped} red`, open && `${open} karar bekliyor`]
       .filter(Boolean).join(" · ");
     warning.hidden = dropped === 0;
-    acceptAll.disabled = taken === changes.length; // nothing left to accept (or reject): the button does nothing
-    rejectAll.disabled = dropped === changes.length;
+    // all accepted (or rejected): the button stays pressed and says so, as the user asked (16 December)
+    pressed(acceptAll, taken === changes.length, "Tümünü kabul et", "✓ Tümü kabul edildi");
+    pressed(rejectAll, dropped === changes.length, "Tümünü reddet", "✗ Tümü reddedildi");
     list.querySelectorAll("li").forEach((item, i) => {
       item.querySelector("input[type=checkbox]").checked = decided[i] !== false;
       item.classList.toggle("is-rejected", decided[i] === false);

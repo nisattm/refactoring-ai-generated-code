@@ -402,6 +402,8 @@
     "↶ Geri al": "↶ Undo",
     "Tümünü kabul et": "Accept all",
     "Tümünü reddet": "Reject all",
+    "✓ Tümü kabul edildi": "✓ All accepted",
+    "✗ Tümü reddedildi": "✗ All rejected",
     "Seçilenlerle indir": "Download with selected",
     "Projeyi zip olarak indir": "Download the project as a zip",
     "Değişiklikler hazırlanıyor…": "Preparing the changes…",
