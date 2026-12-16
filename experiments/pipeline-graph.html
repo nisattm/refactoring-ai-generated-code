@@ -193,13 +193,22 @@ const STAGES=[
   N('LLM cost','Tokens (input, output, cache), time, share of the 5-hour window and equivalent cost. Equivalent cost is an estimate at API list prices, not what the subscription actually bills.'),
   N('Metrics GUI','The dashboard shows every run module by module, the comparison of the three analysis runs, the metrics, the starting code and this graph.')
  ],{id:'report',color:'#0ca678',ink:'#fff'}),
- N('8 · Next: live system','Week 8 goal: a system that runs locally and refactors pasted or uploaded code with the three approaches. Fast results come first; long runs are not acceptable.',[
-  N('Paste / upload code','Small code first, then code with several modules.'),
-  N('Quick evaluation','Static measurement with the same analyzer.'),
-  N('Fast single-approach refactor','The user picks Single, Iterative or Multi-Agent.'),
-  N('Three-way comparison','Optional: all three approaches run on the same code.'),
-  N('Diff view (planned)','Like Cursor: removed lines in red, added lines in green.')
- ],{id:'next',color:'#868e96',ink:'#fff',dash:1})
+ N('8 · Live system: RefactorIt','Week 8: the same engine as a tool that runs on this computer (tool/). It refactors pasted or uploaded code with one approach or all three, and shows the result in minutes. Same stopper idea, but with tests generated for the user\'s code.',[
+  N('Paste / upload code','One .py file up to 1,000 lines (pasted or opened), or a project zip: up to 3,000 selected lines, each module at most 1,000. Standard library only.'),
+  N('Evaluation','The same Code Quality Analyzer: metrics, smells, a problem score per module and function, hotspots. In a zip the three most problematic modules are suggested.'),
+  N('Test generation','There are no tests for the user\'s code, so they are generated: Pynguin plus Claude, kept only if they pass on the original. Generation starts already when the code is evaluated, while the user reads the evaluation.',[
+   N('Early start','The tests of the suggested modules are generated from the moment of submission; the job waits only for what is left.'),
+   N('Kept for reuse','The same code gets the same tests again, but only if every Claude call of the generation answered; tests made under a usage limit are not kept.')],{id:'gentests'}),
+  N('Refactoring','Single, Iterative or Multi-Agent (light mode), with Haiku, Sonnet or Opus. One approach, or all three on the same code and the same tests for a side-by-side comparison.',[
+   N('One approach','Fast result for one method.'),
+   N('Compare the three','The modules of a zip run in parallel; the tests are generated once and shared.')]),
+  N('Stopper (tool)','The generated tests and a public signature check decide; at most 3 attempts per module. A preview of each attempt is shown before the stopper decides.'),
+  N('Cache','The same code, modules, approaches, model and engine version give the stored result at once. Results with a module that did not run are never cached.'),
+  N('Usage limit','A job that hits the Claude usage limit waits for the window to reset and continues by itself.'),
+  N('Result screen','Before/after metrics, test results, time and estimated cost per module and approach. Accept or reject each change in the diff, as in Cursor; download the file with the chosen changes or the whole project as a zip.',[
+   N('Change-by-change review','Every change starts undecided with Accept / Reject above it; a rejected change shows its old code, as in the download.')]),
+  N('Turkish / English','The screens switch language with one button, for the presentation.')
+ ],{id:'next',color:'#868e96',ink:'#fff'})
 ];
 const root=N('Refactoring AI-generated code with AI','Our question: of three ways to have AI fix code that AI wrote (Single, Iterative, Multi-Agent), which works best? The eight coloured lines are the stages one run goes through, from start to finish.',STAGES,{id:'root'});
 const FLOW={s:['Module','1 call','Stopper','Next module'],i:['Module','Round 1','Tests','Rounds 2–3','Stopper','Next module'],m:['Analyzer (once)','Module','Orchestrator','Refactoring ⇄ Reviewer','Tests (≤3)','Stopper','Next module']};
