@@ -53,6 +53,8 @@ def test_screens_are_served_at_the_root(client):
     assert response.status_code == 200 and response.headers["content-type"].startswith("text/html")
     assert response.content == page.read_bytes()
     assert client.get("/app.js").status_code == 200 and client.get("/style.css").status_code == 200
+    # asked again every time, so an update never mixes an old file with new ones
+    assert all(client.get(f"/{name}").headers["cache-control"] == "no-cache" for name in ("", "app.js", "hunks.js"))
     assert client.get("/api/jobs/job_missing").json()["error"]["code"] == "job_not_found"  # /api still comes first
 
 

@@ -652,5 +652,16 @@ def fake_runner(job_id: str) -> None:
 
 RUNNER = engine_runner.run if ENGINE == "real" else fake_runner
 
+class Screens(StaticFiles):
+    """The screens with ``Cache-Control: no-cache``: the browser asks again every time (a 304 when unchanged, by
+    the ETag). Without it a browser kept an old file next to new ones after an update (16 December: the new
+    app.js with the old hunks.js, so accepting a change and the toast did nothing until the cache was cleared)."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
 # The screens (tool/ui, Nisa) at /; mounted last, so every /api route above comes first
-app.mount("/", StaticFiles(directory=Path(__file__).resolve().parent.parent / "ui", html=True), name="ui")
+app.mount("/", Screens(directory=Path(__file__).resolve().parent.parent / "ui", html=True), name="ui")
