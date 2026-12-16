@@ -125,6 +125,7 @@ Doldurulan yer: analizör (İlay). Servis yalnızca saklar ve döner.
 - `suggested_modules`: zip'te `problem_score`'u 0'dan büyük en sorunlu 3 seçilebilir modül, toplamları seçim sınırını (3.000 satır) aşmayacak şekilde (sığmayan modül atlanır, sıradaki denenir); hiçbiri 0'dan büyük değilse ya da değerlendirme çalışmadıysa en uzun modüller. Tek dosyada o modül.
 - Değerlendirme alanları (`metrics`, `sloc`, modül başına `metrics`, `smells`, `smell_counts`, `problem_score`, `problem_score_parts`, `hotspots`) `tool/analyzer` tarafından doldurulur (`TOOL_ANALYZER`: `auto` varsayılan, `docker`, `local`, `none`). Değerlendirme çalışmazsa başvuru yine `201` döner, alanlar boş kalır ve `evaluation_error` nedeni söyler. Modül adları ve satırları servisin (motorun `codemap` kuralları) listesinden gelir; `__init__.py` ölçülür ama modül değildir.
 - `imports`: modülün import ettiği, aynı projedeki modüller (paralel çalıştırma kararı için).
+- `original_code`: yalnızca tek dosyada ve yalnızca `GET /api/submissions/{submission_id}` yanıtında; dosyanın gönderildiği hali. Sonuç ekranı değişiklikleri tek tek seçmek için bunu kullanır, böylece başka bir sekmede ya da sayfa yenilendikten sonra da seçim yapılabilir.
 
 ### 3.2 `Job`
 

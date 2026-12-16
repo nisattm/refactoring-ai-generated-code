@@ -213,3 +213,11 @@ def test_a_job_cut_by_a_shutdown_is_not_done(client, monkeypatch):
     job = client.get(f"/api/jobs/{job_id}").json()
     assert job["status"] == "queued" and not job["runs"]
     assert not (service.DATA / "cache.json").exists()
+
+
+def test_a_file_submission_gives_back_its_original_code(client):
+    """The result screen offers the changes one by one from any tab (16 December): GET returns the file as sent."""
+    code = "def f(x):\r\n    return x\r\n"
+    created = client.post("/api/submissions", json={"code": code, "filename": "a.py"}).json()
+    assert "original_code" not in created
+    assert client.get(f"/api/submissions/{created['submission_id']}").json()["original_code"] == code
