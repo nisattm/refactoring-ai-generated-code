@@ -1014,6 +1014,7 @@ async function showResult(job) {
   }
   if (render !== state.renders || state.screen !== "result") return; // the screen changed while waiting
   if (isProjectJob(job)) {
+    container.append(projectDownloads(job));
     renderProjectResult(job, container, submission); // project.js: a list of modules, each opens its result
     return;
   }
@@ -1031,6 +1032,20 @@ async function showResult(job) {
     const notes = renderRunNotes(run);
     if (notes) container.append(notes);
   }
+}
+
+/** Links to the whole project after each finished run, as a zip (GET /api/jobs/{id}/runs/{approach}/code.zip):
+    the refactored modules in place, the others as they were. */
+function projectDownloads(job) {
+  const runs = (job.runs || []).filter((run) => run.status === "done");
+  const box = el("div", {class: "project-downloads"});
+  for (const run of runs) {
+    const href = `${API}/jobs/${encodeURIComponent(job.job_id)}/runs/${encodeURIComponent(run.approach)}/code.zip`;
+    box.append(el("a", {class: "button primary small", href, download: ""},
+      el("span", {text: "Projeyi zip olarak indir"}),
+      runs.length > 1 ? el("span", {"data-no-i18n": "", text: ` · ${approachLabel(run.approach)}`}) : null));
+  }
+  return box;
 }
 
 function renderRunNotes(run) {

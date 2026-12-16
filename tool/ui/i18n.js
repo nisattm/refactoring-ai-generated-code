@@ -404,6 +404,7 @@
     "Tümünü kabul et": "Accept all",
     "Tümünü reddet": "Reject all",
     "Seçilenlerle indir": "Download with selected",
+    "Projeyi zip olarak indir": "Download the project as a zip",
     "Değişiklikler hazırlanıyor…": "Preparing the changes…",
     "Değişiklikleri tek tek seç": "Choose changes one by one",
     "Değişiklikleri kabul et ya da reddet": "Accept or reject the changes",
