@@ -899,3 +899,12 @@ table.module-grid tfoot th, table.module-grid tfoot td { border-bottom: none; bo
 @media (max-width: 640px) {
   .lang-toggle { margin-left: 0; }
 }
+
+/* the whole project after a run, as a zip (app.js, projectDownloads) */
+.project-downloads { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0 0 1rem; }
+.project-downloads:empty { display: none; }
+a.button.primary {
+  display: inline-flex; align-items: center; gap: 0.25rem; min-height: 28px; padding: 0 0.8rem; border: 1px solid var(--accent);
+  border-radius: 6px; background: var(--accent); color: var(--accent-text); font-weight: 600; text-decoration: none;
+}
+a.button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }

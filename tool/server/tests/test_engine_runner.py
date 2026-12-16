@@ -252,3 +252,36 @@ def test_health_tells_what_can_run(client):
     assert health["approaches"] == ["single", "iterative", "multiagent"]
     assert health["quota"]["state"] == "ok" and health["max_jobs"] >= 1
     assert isinstance(health["docker"], bool)
+
+
+def test_the_whole_project_after_a_run_downloads_as_a_zip(client):
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("shop/__init__.py", "")
+        archive.writestr("shop/prices.py", "def total(xs):\n    return sum(xs)\n")
+        archive.writestr("shop/report.py", "from shop.prices import total\n\ndef show(xs):\n    return str(total(xs))\n")
+    sub = client.post("/api/submissions", files={"file": ("shop.zip", buffer.getvalue())}).json()
+    assert sub["supported"], sub
+    body = {"submission_id": sub["submission_id"], "approach": "single", "modules": sub["suggested_modules"]}
+    job = wait(client, client.post("/api/jobs", json=body).json()["job_id"])
+    assert job["status"] == "done"
+
+    response = client.get(f"/api/jobs/{job['job_id']}/runs/single/code.zip")
+    assert response.status_code == 200 and response.headers["content-type"] == "application/zip"
+    assert 'filename="shop-single-refactored.zip"' in response.headers["content-disposition"]
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        names = sorted(archive.namelist())
+        assert names == ["shop/__init__.py", "shop/prices.py", "shop/report.py"]
+        assert archive.read("shop/prices.py").decode().endswith("# refactored\n")   # the run's code, not the input
+
+    again = client.post("/api/jobs", json=body)      # from the cache: the zip of the job it shows
+    assert again.status_code == 200 and again.json()["cached"]
+    cached = client.get(f"/api/jobs/{again.json()['job_id']}/runs/single/code.zip")
+    assert cached.status_code == 200 and cached.content == response.content
+
+    assert client.get(f"/api/jobs/{job['job_id']}/runs/iterative/code.zip").status_code == 404   # not in the job
+    assert client.get(f"/api/jobs/{job['job_id']}/runs/..%2F..%2Fx/code.zip").status_code == 404
+    assert client.get("/api/jobs/job_nope/runs/single/code.zip").status_code == 404

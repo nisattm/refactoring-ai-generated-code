@@ -3,6 +3,7 @@ import asyncio
 import datetime as dt
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import queue
@@ -12,6 +13,7 @@ import sys
 import threading
 import time
 import uuid
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
@@ -453,6 +455,32 @@ def list_jobs(limit: int = 50) -> list[dict]:
 @app.get("/api/jobs/{job_id}")
 def get_job(job_id: str) -> dict:
     return load_job(job_id)
+
+
+@app.get("/api/jobs/{job_id}/runs/{approach}/code.zip")
+def download_code(job_id: str, approach: str) -> Response:
+    """The whole code after one approach's run as a zip (the engine's ``final`` folder: the submitted code with the
+    accepted modules replaced; a module left unchanged is in it as it was). A cached job gives the zip of the job
+    whose result it shows."""
+    job = load_job(job_id)
+    run = next((r for r in job.get("runs") or [] if r.get("approach") == approach), None)
+    if approach not in APPROACHES or run is None:
+        raise ApiError(404, "run_not_found", "No run of this approach in the job")
+    if run.get("status") != "done":
+        raise ApiError(409, "run_not_done", "The run has not finished", status=run.get("status"))
+    final = job_folder(job.get("cached_from") or job_id) / "runs" / approach / "final"
+    if not final.is_dir():
+        raise ApiError(404, "code_not_found", "The refactored code of this run is not kept")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(final.rglob("*")):
+            parts = path.relative_to(final).parts
+            if path.is_file() and "__pycache__" not in parts and path.suffix != ".pyc":
+                archive.write(path, "/".join(parts))
+    stem = Path(job.get("filename") or "code").stem or "code"
+    name = f"{stem}-{approach}-refactored.zip"
+    return Response(buffer.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @app.get("/api/jobs/{job_id}/events")
