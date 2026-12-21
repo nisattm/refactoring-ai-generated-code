@@ -1114,10 +1114,12 @@ function renderModule(job, run, module, original) {
   }
 
   if (outcome === "accepted") card.append(renderMetricChanges(module.before, module.after, worse)); // else the code is unchanged
+  const charts = outcome === "accepted" ? renderModuleCharts(module, worse) : null; // charts.js (#298)
   // a module that was not accepted: the stopper facts are those of its last attempt, if any attempt reached the stopper
   const checks = outcome === "accepted" ? [renderTests(module, tests, false), renderSignature(module.signature_check, false)]
     : stopperRan(module) ? [renderTests(module, tests, true), renderSignature(module.signature_check, true)]
     : [fact("Kontrol", el("p", {class: "muted", text: "Hiçbir deneme kontrole ulaşmadı."}))];
+  if (charts) card.append(charts);
   card.append(el("div", {class: "facts"}, checks, renderTimes(module.seconds), renderCost(module.cost)));
   const smells = renderSmellCounts(module.smells_before, module.smells_after);
   if (smells) card.append(smells);

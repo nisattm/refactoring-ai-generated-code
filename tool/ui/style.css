@@ -920,3 +920,56 @@ a.button.primary {
   border-radius: 6px; background: var(--accent); color: var(--accent-text); font-weight: 600; text-decoration: none;
 }
 a.button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+/* ---------------------------------------------------------------- metric charts (charts.js, #298) */
+
+.charts { margin-top: 0.75rem; }
+.charts > summary { cursor: pointer; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 0.5rem; }
+.chart-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(26rem, 1fr)); gap: 0.75rem; }
+.chart-picker { margin: 0 0 0.6rem; max-width: 52rem; }
+.chart-picker button { border: none; background: transparent; color: var(--muted); padding: 0.35rem 0.5rem; font-size: 12px; min-height: 0; }
+.chart-picker button + button { border-left: 1px solid var(--border-strong); }
+.chart-picker button[aria-checked="true"] { background: var(--accent-bg); color: var(--text-strong); box-shadow: inset 0 0 0 1px var(--accent-fg); }
+.chart { margin: 0; padding: 0.65rem 0.75rem; background: var(--surface); border: 1px solid var(--border); min-width: 0; }
+.chart figcaption { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.6rem; margin-bottom: 0.35rem; }
+.chart-title { color: var(--text-strong); font-weight: 600; }
+.chart-note { color: var(--muted); font-size: 11.5px; }
+.chart-legend { display: flex; gap: 1rem; font-size: 11.5px; color: var(--muted); margin-bottom: 0.25rem; }
+.chart-legend > span { display: inline-flex; align-items: center; gap: 0.35rem; }
+.chart-body { position: relative; }
+.dumbbell { list-style: none; margin: 0; padding: 0; }
+.dumbbell-row {
+  display: grid; grid-template-columns: minmax(8rem, 12rem) minmax(6rem, 1fr) auto minmax(7.5rem, auto);
+  align-items: center; column-gap: 0.75rem; padding: 0.3rem 0.25rem; border-top: 1px solid var(--border); outline: none;
+}
+.dumbbell-row:first-child { border-top: none; }
+.dumbbell-row:hover, .dumbbell-row:focus-visible { background: var(--surface-2); }
+.dumbbell-row:focus-visible { box-shadow: inset 0 0 0 1px var(--accent-fg); }
+.dumbbell-label { display: flex; flex-direction: column; min-width: 0; line-height: 1.3; overflow-wrap: anywhere; }
+.dumbbell-track { position: relative; height: 18px; margin: 0 6px; } /* room for half a dot at both ends */
+.dumbbell-track::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: #303030; } /* hairline grid */
+.dumbbell-span { position: absolute; top: calc(50% - 1px); height: 2px; background: #5a5a5a; }
+.dumbbell-dot { position: absolute; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50% !important; box-shadow: 0 0 0 2px var(--surface); }
+.dumbbell-dot.before { background: #7a7a7a; }
+.dumbbell-dot.after { background: #338ced; }
+.dumbbell-row:hover .dumbbell-dot, .dumbbell-row:focus-visible .dumbbell-dot { box-shadow: 0 0 0 2px var(--surface-2); }
+.dumbbell-dot.key { position: static; margin: 0; display: inline-block; box-shadow: none; }
+.dumbbell-values { font-family: var(--mono); font-size: 12px; color: var(--text-strong); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dumbbell-verdict { display: inline-flex; gap: 0.35rem; align-items: baseline; font-size: 12px; white-space: nowrap; color: var(--muted); }
+.verdict-icon { font-weight: 700; }
+.dumbbell-row.is-better .dumbbell-verdict { color: var(--good); }
+.dumbbell-row.is-worse .dumbbell-verdict { color: var(--bad); }
+.chart-table-view { margin-top: 0.4rem; font-size: 12px; }
+.chart-table-view summary { cursor: pointer; color: var(--muted); }
+table.chart-table { width: 100%; border-collapse: collapse; margin-top: 0.35rem; }
+table.chart-table th, table.chart-table td { text-align: left; padding: 0.2rem 0.5rem 0.2rem 0; border-top: 1px solid var(--border); }
+table.chart-table thead th { color: var(--muted); font-weight: 500; border-top: none; }
+table.chart-table td { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  .chart-grid { grid-template-columns: minmax(0, 1fr); }
+  .dumbbell-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 0.15rem; }
+  .dumbbell-label { grid-column: 1 / -1; }
+  .dumbbell-track { grid-column: 1 / -1; }
+  .chart-picker { grid-auto-flow: row; }
+  .chart-picker button + button { border-left: none; border-top: 1px solid var(--border-strong); }
+}

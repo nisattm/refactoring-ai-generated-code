@@ -435,6 +435,23 @@
     "Metrikler (doğrulanmadı)": "Metrics (not verified)",
     "Metrikler (doğrulanmadı): bazı metrikler kötüleşti": "Metrics (not verified): some metrics got worse",
 
+    // charts.js (#298)
+    "Önce": "Before",
+    "Sonra": "After",
+    "Metrik": "Metric",
+    "Grafikler": "Charts",
+    "Grafik: yöntemler": "Chart: approaches",
+    "Tablo olarak göster": "Show as a table",
+    "5 ana metrik: önce → sonra": "5 primary metrics: before → after",
+    "Her satır kendi ölçeğinde; bakım kolaylığı 0–100.": "Each row on its own scale; maintainability 0–100.",
+    "Kod kokuları, türe göre": "Code smells by type",
+    "Kod kokuları, türe göre (kabul edilen modüller)": "Code smells by type (accepted modules)",
+    "Bütün satırlar aynı ölçekte.": "All rows on one scale.",
+    "Düşük daha iyi; bütün modüller aynı ölçekte.": "Lower is better; all modules on one scale.",
+    "Yüksek daha iyi; bütün modüller aynı ölçekte.": "Higher is better; all modules on one scale.",
+    "Düşük daha iyi; üç yöntem aynı ölçekte, önce değeri aynı kod.": "Lower is better; the three approaches on one scale, the before value is the same code.",
+    "Yüksek daha iyi; üç yöntem aynı ölçekte, önce değeri aynı kod.": "Higher is better; the three approaches on one scale, the before value is the same code.",
+
     // project.js
     "Dosya geçerli bir zip değil.": "The file is not a valid zip.",
     "Zip'te refactor edilecek modül yok (yalnızca .py dosyaları açılır; test dosyaları ve __init__.py modül değildir).":
@@ -576,6 +593,11 @@
     [/^en fazla (\d+)'ü aynı anda$/, (m) => `at most ${m[1]} at the same time`],
     [re(`bir modül en fazla ${N} satır`), (m) => `a module can have at most ${num(m[1])} lines`],
     [/^tahmini maliyet (.+)$/, (m) => `estimated cost ${T(m[1])}`],
+    // charts.js (#298)
+    [/^(.+), modül başına$/, (m) => `${T(m[1])} per module`],
+    [/^(.+), yönteme göre$/, (m) => `${T(m[1])} by approach`],
+    [/^fark (.+)$/, (m) => `change ${T(m[1])}`],
+    [/^(.+): önce (\S+), sonra (\S+)(?:, (.+))?$/, (m) => `${T(m[1])}: before ${num(m[2])}, after ${num(m[3])}${m[4] ? `, ${T(m[4])}` : ""}`],
     [/^(Ortalama karmaşıklık|Bilişsel karmaşıklık|Bakım kolaylığı|Tekrarlanan kod|Kod kokusu) (\S+)$/, (m) => `${T(m[1])} ${num(m[2])}`],
     [/^([+\-−±]\d[\d.,]*) puan$/, (m) => `${num(m[1])} points`],
     [/^(\d[\d.,]*) (B|KB|MB)$/, (m) => `${num(m[1])} ${m[2]}`],
