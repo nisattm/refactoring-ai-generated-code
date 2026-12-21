@@ -12,22 +12,32 @@ Araç yerel çalışır: servis ve sayfa yalnızca bu bilgisayardan açılır (`
 | İmaj `refactoring-env` | `docker build -t refactoring-env .` ([`environment.md`](environment.md)) |
 | İmaj `refactoring-pynguin` | `docker build -t refactoring-pynguin tool/testgen` |
 | Git for Windows (`sh`, `xargs`) | `C:\Program Files\Git\usr\bin` var; servis motorun PATH'ine kendisi ekler |
-| Bilgisayarda Python 3.12+, `fastapi`, `uvicorn` ve `python-multipart` | `python -m pip install --user fastapi==0.162.0 uvicorn==0.54.0 python-multipart==0.0.34` (`python-multipart` dosya ve zip yükleme için; yoksa yalnızca yapıştırma çalışır) |
+| Bilgisayarda Python 3.12+ | `py -3 --version` ya da `python --version`; servisin paketlerini (`tool/server/requirements.txt`) başlatma betiği ilk açılışta repodaki kendi sanal ortamına (`.venv-tool`, commit edilmez) kurar, bunun için o ilk seferde internet gerekir |
 | Token dosyası `.env` (repo kökünde, commit edilmez) | `Test-Path .env` |
 
 Gerçek motor kendi içinde `docker run` çalıştırdığı için **gerçek motorla servis Docker içinde değil, bilgisayarda çalışır** (`refactoring-env` içinde `docker` komutu yok).
 
 ## 2. Servisi başlatma
 
+Servis tek komutla açılır; hangi kabuktan ya da uygulamadan başlatılırsa başlatılsın aynı çalışır ve pencere açık kaldıkça açık kalır (#288). Durdurmak için `Ctrl+C` ya da pencereyi kapatmak yeter.
+
 **Gerçek motorla** (PowerShell, repo kökünde):
 
 ```powershell
-$env:TOOL_ENGINE = "real"
-$env:TOOL_ENV_FILE = "$PWD\.env"
-python -m uvicorn tool.server.app:app --host 127.0.0.1 --port 8000
+powershell -ExecutionPolicy Bypass -File tool\run.ps1
 ```
 
-Sonra tarayıcıda `http://localhost:8000`. İşler ve önbellek `.work/tool` altında durur (commit edilmez).
+macOS ve Linux'ta: `sh tool/run.sh`.
+
+Sonra tarayıcıda `http://127.0.0.1:8000`. Betik:
+
+- servisi yalnızca `127.0.0.1`'de açar, `0.0.0.0`'a hiç açmaz;
+- `TOOL_ENGINE`, `TOOL_ENV_FILE` (repo kökündeki `.env`, içeriği hiç yazdırılmaz) ve `TOOL_DATA` (`.work/tool`, commit edilmez) değişkenlerini kendisi kurar;
+- token dosyası yoksa ya da Docker çalışmıyorsa uyarır (ekranlar yine açılır), port doluysa açmadan durur.
+
+Seçenekler: `-Engine fake` (Claude çağrısı yok, kota harcamaz), `-Port 8001`, `-Data <klasör>`, `-EnvFile <dosya>`; `run.sh`'de aynıları `ENGINE=fake PORT=8001 sh tool/run.sh` biçiminde.
+
+Neden betik: demoda servis, Claude uygulamasının tarayıcı bölmesine bağlı başlatılmıştı ve bölme kapanınca durdu; uygulamanın kendi terminalinden `python -m uvicorn` da paketleri (kullanıcı site-packages'ı) bulamadı. Betiğin sanal ortamı repo klasöründe olduğu için iki durum da olmaz.
 
 **Sahte motorla** (Claude çağrısı yok, kota harcamaz; ekranları denemek için):
 
@@ -37,7 +47,7 @@ docker run --rm -p 127.0.0.1:8000:8000 -v "${PWD}:/work" -w /work -e TOOL_FAKE_S
 
 `-p 127.0.0.1:8000:8000` portu yalnızca bu bilgisayara açar; `0.0.0.0` konteynerin içindir.
 
-Bilinen küçük durum: gerçek motorla servis bilgisayarda çalışırken altbilgide "token dosyası yok" görünebilir; sağlık ucu `.env`'i çalışma klasöründe arıyor, motor ise `TOOL_ENV_FILE`'ı kullanıyor (#251 incelemesi, madde 4). İşleri etkilemez.
+Altbilgideki "token dosyası var/yok" bilgisi `TOOL_ENV_FILE`'a bakar; betik bu değişkeni repo kökündeki `.env`'e kurduğu için doğru görünür.
 
 ## 3. Ölçülen süre (14 Aralık, bu bilgisayar, Windows)
 
