@@ -33,6 +33,7 @@ const PROBLEM_TEXT = {
   too_many_lines: "1.000 satır sınırı aşıldı.",
   empty: "Kod boş.",
   not_text: "Dosya UTF-8 metin değil.",
+  bad_module_name: "Dosya adı Python modül adı olarak kullanılamaz (boşluk, tire, rakamla başlama ya da anahtar kelime); testler ve refactor kodu import edemez.",
 };
 
 const REASON_TEXT = {
@@ -467,8 +468,11 @@ function showEvaluation(submission, code) {
                project && !problems.length ? el("p", {text: "Seçilebilen modül yok; nedenleri listede."}) : null,
                el("ul", null, problems.map((problem) => el("li", null,
                  el("span", {text: (project && PROJECT_PROBLEM_TEXT[problem.code]) || PROBLEM_TEXT[problem.code] || `Sorun: ${problem.code}`}),
-                 problem.message && el("code", {class: "detail", text: problem.line
-                   ? `satır ${problem.line}: ${problem.message.replace(/^line \d+: /, "")}` : problem.message}))))]
+                 problem.code === "bad_module_name" && problem.suggestion
+                   ? el("code", {class: "detail", text: `Önerilen ad: ${problem.suggestion}`})
+                   : problem.message && el("code", {class: "detail", text: problem.line
+                     ? `satır ${problem.line}: ${problem.message.replace(/^line \d+: /, "")}`
+                     : problem.message}))))]
       .filter(Boolean)); // append would show a null as the text "null"
   }
 

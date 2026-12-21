@@ -11,6 +11,7 @@ import ast
 import hashlib
 import io
 import keyword
+import re
 import shutil
 import stat
 import sys
@@ -65,6 +66,31 @@ def problems_of(code: str, path: str, internal: frozenset[str] = frozenset(),
                                      line=node.lineno))
     return found
 
+
+
+def importable(name: str) -> bool:
+    """A dotted module name Python can import: every part an identifier and not a keyword (``my-pkg``, ``1st``,
+    ``car_rental 1`` and ``class`` are not)."""
+    return all(part.isidentifier() and not keyword.iskeyword(part) for part in name.split("."))
+
+
+def importable_name(stem: str) -> str:
+    """A name close to ``stem`` that can be imported: other characters become ``_``, a leading digit gets ``_``
+    before it, a keyword gets ``_`` after it (``car_rental_yeni 1`` → ``car_rental_yeni_1``)."""
+    name = re.sub(r"\W", "_", stem.strip()) or "module"
+    name = "_" + name if name[0].isdigit() else name
+    return name + "_" if keyword.iskeyword(name) else name
+
+
+def name_problems(filename: str) -> list[dict]:
+    """A single file is the module named after it (``codemap``), so its name must be importable; otherwise the
+    tests and the engine cannot import it, and every call of the job is spent for nothing (#289)."""
+    stem = PurePosixPath(filename).stem
+    if not filename.lower().endswith(".py") or importable(stem):
+        return []
+    suggestion = importable_name(stem) + ".py"
+    return [problem("bad_module_name", f"'{stem}' cannot be imported as a module name; rename the file, "
+                    f"e.g. {suggestion}", filename, suggestion=suggestion)]
 
 WINDOWS_RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)), *(f"lpt{i}" for i in range(1, 10))}
 
@@ -160,7 +186,7 @@ def describe_project(root: Path) -> dict:
             code, found = "", [problem("not_text", "The file is not UTF-8 text", module["path"])]
         else:
             found = problems_of(code, module["path"], internal)  # the engine takes at most 1.000 lines a module
-        if not all(part.isidentifier() and not keyword.iskeyword(part) for part in module["name"].split(".")):
+        if not importable(module["name"]):
             found = [problem("bad_module_name", "The name cannot be imported (my-pkg, 1st.py)", module["path"]),
                      *found]
         lines = len(code.splitlines())
