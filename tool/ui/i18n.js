@@ -435,6 +435,43 @@
     "Metrikler (doğrulanmadı)": "Metrics (not verified)",
     "Metrikler (doğrulanmadı): bazı metrikler kötüleşti": "Metrics (not verified): some metrics got worse",
 
+    // metrics.js: grades, the guide
+    "Bu sayı ne demek?": "What does this number mean?",
+    "Tekrar eden kod yok.": "No repeated code.",
+    "basit": "simple",
+    "orta": "moderate",
+    "karmaşık": "complex",
+    "çok karmaşık": "very complex",
+    "kabul edilir": "acceptable",
+    "sınırın üstünde": "over the limit",
+    "düşük": "low",
+    "yüksek": "high",
+    "fazla": "too much",
+    "Bir fonksiyonda kodun ayrılabildiği yol sayısı: başlangıçta 1; her if, elif, for, while, except, and, or ve koşullu ifade 1 ekler. Bu sayı, fonksiyonun bütün yollarını sınamak için gereken en az test sayısıdır. Kartta bütün fonksiyon ve metotların ortalaması var.":
+      "The number of paths the code of a function can take: 1 to start; every if, elif, for, while, except, and, or and conditional expression adds 1. It is the least number of tests needed to try every path of the function. The card shows the mean over all functions and methods.",
+    "Kodu okuyan birinin zorlanma puanı: her if, for, while, except ve mantık zinciri 1 ekler; iç içe her seviye 1 daha ekler. Düz sıralanmış koşullar az, iç içe geçmiş koşullar çok puan alır. Kartta bütün fonksiyonların ortalaması var.":
+      "How hard the code is for a reader: every if, for, while, except and chain of logic adds 1; every level of nesting adds 1 more. Conditions in a row score little, nested ones a lot. The card shows the mean over all functions.",
+    "0–100 arası tek bir puan: dosyanın hacmi (Halstead), toplam karmaşıklığı ve satır sayısı bir formülde birleşir; büyüdükçe puan düşer. Dosyaların puanı satır sayılarına göre ağırlıklı ortalanır (ADR 003, D6).":
+      "One score from 0 to 100: the file's volume (Halstead), its total complexity and its line count go into one formula; the bigger the file, the lower the score. The files' scores are averaged weighted by their lines (ADR 003, D6).",
+    "Kod satırlarının yüzde kaçı başka bir yerde aynen tekrar ediyor (jscpd; en az 5 satır ve 50 kelimelik kopyalar).":
+      "What share of the code's lines is repeated word for word elsewhere (jscpd; copies of at least 5 lines and 50 words).",
+    "Bulunan kod kokusu sayısı: uzun fonksiyon, uzun parametre listesi, derin iç içe yapı, sihirli sayı, ölü kod gibi 12 tür. Aynı türden bir koku bir fonksiyonda bir kez sayılır.":
+      "The number of code smells found: long function, long parameter list, deep nesting, magic number, dead code and other kinds, 12 in all. A smell of one kind is counted once per function.",
+    "Sınıflar: Radon'un McCabe sınıfları (A 1–5, B 6–10, C 11–20, D 21–30, E–F 31 ve üstü).":
+      "Grades: Radon's McCabe ranks (A 1–5, B 6–10, C 11–20, D 21–30, E–F 31 and above).",
+    "Sınır: SonarQube'un fonksiyon başına kabul ettiği en yüksek değer 15.":
+      "Limit: the highest value SonarQube accepts per function is 15.",
+    "Sınıflar: Radon'un MI sınıfları (C 0–9, B 10–19, A 20–100).":
+      "Grades: Radon's MI ranks (C 0–9, B 10–19, A 20–100).",
+    "Sınır: SonarQube'un kalite kapısı, yeni kodda en fazla %3 tekrar.":
+      "Limit: SonarQube's quality gate, at most 3% duplication in new code.",
+    "Türlerin listesi kod kokuları tablosunda.":
+      "The kinds are listed in the code smells table.",
+    "Puan 0: formül dosyanın tamamına uygulanır ve çok uzun bir dosyada 0'ın altına düşer, 0 yazılır. Dosya bölünmedikçe bu metrik iyileşmeyi göstermez; karmaşıklık metriklerine bakın.":
+      "Score 0: the formula is applied to the whole file and falls below 0 for a very long file, so 0 is written. Unless the file is split, this metric does not show the improvement; look at the complexity metrics.",
+    "Not: ortalama, uzun bir fonksiyon küçük parçalara bölündüğünde de düşer; en sorunlu fonksiyonlar değerlendirme ekranında tek tek listelenir.":
+      "Note: a mean also falls when a long function is split into small parts; the most problematic functions are listed one by one on the evaluation screen.",
+
     // project.js
     "Dosya geçerli bir zip değil.": "The file is not a valid zip.",
     "Zip'te refactor edilecek modül yok (yalnızca .py dosyaları açılır; test dosyaları ve __init__.py modül değildir).":
@@ -576,6 +613,29 @@
     [/^en fazla (\d+)'ü aynı anda$/, (m) => `at most ${m[1]} at the same time`],
     [re(`bir modül en fazla ${N} satır`), (m) => `a module can have at most ${num(m[1])} lines`],
     [/^tahmini maliyet (.+)$/, (m) => `estimated cost ${T(m[1])}`],
+    // metrics.js: the change, the sentences, the ruler
+    [/^%(\d[\d.,]*) (azaldı|arttı)$/, (m) => `${m[2] === "azaldı" ? "down" : "up"} ${num(m[1])}%`],
+    [/^(\d[\d.,]*) puan (azaldı|arttı)$/, (m) => `${m[2] === "azaldı" ? "down" : "up"} ${num(m[1])} points`],
+    [/^(\d[\d.,]*) (azaldı|arttı)(?: \(%(\d+)\))?$/, (m) => `${m[2] === "azaldı" ? "down" : "up"} ${num(m[1])}${m[3] ? ` (${m[3]}%)` : ""}`],
+    [/^fark (.+)$/, (m) => `change ${T(m[1])}`],
+    [/^%(\d+)–(\d+)$/, (m) => `${m[1]}–${m[2]}%`],
+    [/^>%(\d+)$/, (m) => `>${m[1]}%`],
+    [/^Fonksiyon başına ortalama (\S+) karar yolu\.$/, (m) => `On average ${num(m[1])} decision paths per function.`],
+    [/^Fonksiyon başına ortalama (\S+) karar yolu vardı; şimdi (\S+)\.$/,
+      (m) => `On average ${num(m[1])} decision paths per function before; now ${num(m[2])}.`],
+    [/^Fonksiyon başına ortalama (\S+) okuma zorluğu puanı\.$/, (m) => `On average ${num(m[1])} points of reading difficulty per function.`],
+    [/^Fonksiyon başına okuma zorluğu ortalama (\S+) puandı; şimdi (\S+)\.$/,
+      (m) => `Reading difficulty was ${num(m[1])} points per function on average; now ${num(m[2])}.`],
+    [/^0–100 ölçeğinde (\S+)\.$/, (m) => `${num(m[1])} on a scale of 0–100.`],
+    [/^0–100 ölçeğinde (\S+) idi; şimdi (\S+)\.$/, (m) => `${num(m[1])} on a scale of 0–100 before; now ${num(m[2])}.`],
+    [/^Satırların %(\S+) kadarı başka yerde aynen tekrar ediyor\.$/, (m) => `${num(m[1])}% of the lines are repeated word for word elsewhere.`],
+    [/^Tekrar eden satırların payı %(\S+) idi; şimdi %(\S+)\.$/, (m) => `The share of repeated lines was ${num(m[1])}%; now ${num(m[2])}%.`],
+    [/^(\S+) kod kokusu bulundu\.$/, (m) => `${plural(m[1], "code smell", "code smells")} found.`],
+    [/^(\S+) kod kokusu vardı; (\S+) tanesi giderildi, (\S+) kaldı\.$/,
+      (m) => `There were ${plural(m[1], "code smell", "code smells")}; ${num(m[2])} removed, ${num(m[3])} left.`],
+    [/^(\S+) kod kokusu vardı; (\S+) yeni koku çıktı, şimdi (\S+)\.$/,
+      (m) => `There were ${plural(m[1], "code smell", "code smells")}; ${num(m[2])} new, now ${num(m[3])}.`],
+    [/^(\S+) kod kokusu vardı; sayı değişmedi\.$/, (m) => `There were ${plural(m[1], "code smell", "code smells")}; the number did not change.`],
     [/^(Ortalama karmaşıklık|Bilişsel karmaşıklık|Bakım kolaylığı|Tekrarlanan kod|Kod kokusu) (\S+)$/, (m) => `${T(m[1])} ${num(m[2])}`],
     [/^([+\-−±]\d[\d.,]*) puan$/, (m) => `${num(m[1])} points`],
     [/^(\d[\d.,]*) (B|KB|MB)$/, (m) => `${num(m[1])} ${m[2]}`],
