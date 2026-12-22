@@ -247,7 +247,8 @@ function cardMetrics(module, approach, best) {
       el("th", {scope: "row", text: metric.name}),
       el("td", {class: "pair"}, el("span", {class: "before", text: number(a, metric)}), " → ",
          el("strong", {text: number(b, metric)}), bestMark(best, metric.key, approach)),
-      el("td", {class: "delta"}, change ? signed(change.delta, metric) : "—",
+      el("td", {class: "delta", title: change ? `fark ${signed(change.delta, metric)}` : null},
+         change ? changeText(metric, a, b, true) : "—", // metrics.js: −%53, the raw difference in the title
          verdict ? el("span", {class: "visually-hidden", text: ` ${verdict}`}) : null));
   });
   return el("table", {class: "card-metrics"},

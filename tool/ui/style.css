@@ -924,6 +924,30 @@ a.button.primary {
 }
 a.button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 
+/* ---------------------------------------------------------------- what a metric means (metrics.js) */
+
+.metric-meaning { margin-top: 0.45rem; font-size: 12px; }
+.metric-grade { color: var(--text-strong); margin-bottom: 0.25rem; }
+.metric-grade .arrow { color: var(--muted); font-weight: 400; }
+.ruler { margin: 0.2rem 0 0.35rem; }
+.ruler-track { position: relative; display: flex; gap: 2px; height: 8px; margin: 0 5px; }
+.ruler-grade { flex: 1 1 0; background: var(--surface-3); border-radius: 2px; }
+.ruler-dot { position: absolute; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; box-shadow: 0 0 0 2px var(--surface); }
+.ruler-dot.before { background: var(--surface); border: 2px solid #8a8a8a; }
+.ruler-dot.after { background: #338ced; }
+.ruler-labels { display: flex; gap: 2px; margin: 0.25rem 5px 0; }
+.ruler-labels > span { flex: 1 1 0; display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.ruler-range { font: 10.5px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.ruler-name { font-size: 10.5px; color: var(--muted); overflow-wrap: anywhere; }
+.metric-sentence { margin: 0.2rem 0 0; color: var(--text); line-height: 1.4; }
+.metric-zero { margin: 0.3rem 0 0; color: var(--warn); line-height: 1.4; }
+.metric-guide { margin-top: 0.3rem; }
+.metric-guide summary { cursor: pointer; color: var(--accent-fg); font-size: 11.5px; }
+.metric-guide p { margin: 0.3rem 0 0; color: var(--muted); line-height: 1.45; }
+@media (max-width: 520px) {
+  .metric-row:has(.metric-meaning) { grid-template-columns: minmax(0, 1fr); } /* the ruler needs the width */
+}
+
 /* ---------------------------------------------------------------- architecture view (architecture.js, #297) */
 
 .arch-panel { margin-top: 1rem; }

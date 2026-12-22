@@ -480,7 +480,8 @@ function showEvaluation(submission, code) {
   $("eval-metrics").replaceChildren(...METRICS.map((metric) => el("div", {class: "metric"},
     el("div", {class: "metric-name"}, metric.name, info(METRIC_INFO[metric.key])), // work.js
     el("div", {class: "metric-value", text: number(metrics ? metrics[metric.key] : null, metric)}),
-    el("div", {class: "metric-note", text: `${metric.note}, ${metric.higherIsBetter ? "yüksek" : "düşük"} daha iyi`}))));
+    el("div", {class: "metric-note", text: `${metric.note}, ${metric.higherIsBetter ? "yüksek" : "düşük"} daha iyi`}),
+    metrics && isNumber(metrics[metric.key]) ? renderMeaning(metric, metrics[metric.key]) : null))); // metrics.js
   const unsupported = submission.supported === false;
   $("eval-metrics").hidden = unsupported; // unsupported code is not measured
   $("eval-empty").hidden = Boolean(metrics) || unsupported;
@@ -1160,8 +1161,11 @@ function renderMetricChanges(before, after, worse) {
       el("div", {class: "metric-pair"},
         el("span", {class: "before", text: number(a, metric)}), el("span", {class: "arrow", text: " → "}),
         el("span", {class: "after", text: number(b, metric)})),
-      el("div", {class: "metric-delta", text: change ? `${signed(change.delta, metric)} · ${verdict}` : "—"}),
-      el("div", {class: "metric-note", text: `${metric.higherIsBetter ? "yüksek" : "düşük"} daha iyi`})));
+      // the change as a share of the value before (metrics.js); the raw difference in the title
+      el("div", {class: "metric-delta", title: change ? `fark ${signed(change.delta, metric)}` : null,
+                 text: !change ? "—" : change.kind === "same" && !flagged ? verdict : `${changeText(metric, a, b)} · ${verdict}`}),
+      el("div", {class: "metric-note", text: `${metric.higherIsBetter ? "yüksek" : "düşük"} daha iyi`}),
+      isNumber(a) && isNumber(b) ? renderMeaning(metric, a, b) : null));
   }
   return row;
 }
