@@ -177,7 +177,10 @@ function renderCompare(job, container, original, only = null) {
     el("p", {class: "muted", text: (only ? "" : "Aynı kod, aynı model, aynı testler; testler bir kez üretilir, süreler bu bekleme olmadan karşılaştırılır. ") + "Her satırın en iyi değeri işaretli" +
       (entries.some((e) => e.module && e.module.outcome === "accepted" && !testsRan(e.module))
         ? "; testi koşulmayan sonuç sayılmaz." : ".")}),
-    cards, detail);
+    cards);
+  const charts = renderCompareCharts(entries); // charts.js (#298)
+  if (charts) container.append(charts);
+  container.append(detail);
   return (approach) => {
     const entry = entries.find((e) => e.approach === approach);
     if (entry && entry.modules.length) open(entry);
