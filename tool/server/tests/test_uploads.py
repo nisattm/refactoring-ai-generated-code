@@ -66,6 +66,19 @@ def test_a_zip_project(client, tmp_path):
     assert (code / "clinic" / "billing.py").is_file() and not (code / "README.md").exists()  # the project folder dropped
 
 
+def test_a_zip_gives_back_its_modules_code(client, tmp_path):
+    """#290: the modules as they were sent, so the result screen offers a project's changes one by one."""
+    body = upload(client, "clinic.zip", zipped(CLINIC)).json()
+    assert "original_modules" not in body   # only when asked for the submission, not in every answer
+    stored = client.get(f"/api/submissions/{body['submission_id']}").json()
+    code = stored["original_modules"]
+    assert set(code) == {"clinic.models", "clinic.billing", "clinic.scheduling", "clinic.reports"}
+    assert code["clinic.billing"] == CLINIC["clinic_project/clinic/billing.py"]
+    assert "original_code" not in stored
+    (tmp_path / "submissions" / body["submission_id"] / "code" / "clinic" / "models.py").unlink()
+    assert "clinic.models" not in client.get(f"/api/submissions/{body['submission_id']}").json()["original_modules"]
+
+
 def test_a_zip_job_runs_the_selected_modules(client):
     body = upload(client, "clinic.zip", zipped(CLINIC)).json()
     job = client.post("/api/jobs", json={"submission_id": body["submission_id"], "modules": ["clinic.billing"]})

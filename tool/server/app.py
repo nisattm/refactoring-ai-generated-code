@@ -26,7 +26,7 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from tool.analyzer import run as analyzer
-from tool.server import engine_runner, intake
+from tool.server import engine_runner, intake, uml_jobs
 
 SCHEMA_VERSION = 1
 DATA = Path(os.environ.get("TOOL_DATA", ".work/tool"))  # jobs, submissions and the cache; not committed
@@ -54,6 +54,7 @@ async def lifespan(_: FastAPI):
     workers = [threading.Thread(target=worker, name=f"worker-{n}", daemon=True) for n in range(MAX_CONTAINERS)]
     for thread in workers:
         thread.start()
+    workers.append(uml_jobs.start())  # UML'den kod (docs/tool-api.md 2.3): one job at a time
     yield
     STOP.set()  # running jobs stop at their next step and are marked failed at the next start
     engine_runner.stop_generations()
@@ -281,7 +282,26 @@ def get_submission(submission_id: str) -> dict:
             submission["original_code"] = retry(lambda: file.read_bytes()).decode("utf-8", errors="replace")
         except OSError:
             pass  # an old submission without its file: the screen falls back on the tab's copy
+    elif submission.get("kind") == "project":
+        submission["original_modules"] = project_code(submission)
     return submission
+
+
+def project_code(submission: dict) -> dict[str, str]:
+    """A zip's modules as they were sent, by module name (#290): the result screen offers a project's changes one
+    by one with them, as for one file. At most the project's limit of lines (intake.PROJECT_MAX_LINES); a module
+    whose path leaves the unpacked folder or whose file is gone is left out."""
+    root = (DATA / "submissions" / submission["submission_id"] / "code").resolve()
+    code = {}
+    for module in submission.get("modules") or []:
+        file = (root / str(module.get("path") or "")).resolve()
+        if not file.is_relative_to(root) or not file.is_file():
+            continue
+        try:
+            code[module["name"]] = retry(lambda: file.read_bytes()).decode("utf-8", errors="replace")
+        except OSError:
+            continue
+    return code
 
 
 def retry(action, tries: int = 10, wait_s: float = 0.05):
@@ -505,7 +525,12 @@ async def job_events(job_id: str, request: Request) -> StreamingResponse:
     events.jsonl, then the new ones as they are written, and closes after job_done. After a lost connection the
     browser sends Last-Event-ID and gets only the events after it."""
     load_job(job_id)  # 404 if there is no such job
-    file = job_folder(job_id) / "events.jsonl"
+    return event_stream(job_folder(job_id) / "events.jsonl", request)
+
+
+def event_stream(file: Path, request: Request) -> StreamingResponse:
+    """Every event of ``file`` (events.jsonl), then the new ones as they are written, until job_done; after a lost
+    connection only those after Last-Event-ID. Also the UML jobs' stream (uml_jobs.py)."""
     try:
         after = int(request.headers.get("last-event-id", "0"))
     except ValueError:
@@ -662,6 +687,7 @@ def fake_runner(job_id: str) -> None:
 
 
 RUNNER = engine_runner.run if ENGINE == "real" else fake_runner
+app.include_router(uml_jobs.router)  # POST /api/uml-jobs and the rest (docs/tool-api.md 2.3, #291)
 
 class Screens(StaticFiles):
     """The screens with ``Cache-Control: no-cache``: the browser asks again every time (a 304 when unchanged, by

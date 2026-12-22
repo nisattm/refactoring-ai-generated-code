@@ -7,9 +7,10 @@
    time. Progress and result have a row per module; a module's result opens in the Stage 1 view (renderModule), in a
    comparison first in the three cards of Stage 2.
 
-   The service returns no code of a project (no original_code, no endpoint), so a module shows its facts instead of
-   its code, and a result's diff is the plain unified one (app.js, renderDiff) unless the engine sends
-   refactored_code and the original. */
+   The service returns the modules as they were sent (GET /api/submissions/{id}, `original_modules`, #290): the
+   evaluation shows a module's code under its facts, and a result offers its changes one by one as for one file
+   (hunks.js). An older service has no such field: then the facts alone and the plain unified diff (app.js,
+   renderDiff). */
 
 const PROJECT_MAX_LINES = 10000; // docs/tool-api.md, section 8; tool/server/intake.py
 const SELECTED_MAX_LINES = 3000;
@@ -318,6 +319,13 @@ function moduleProblemText(problem) {
   return name;
 }
 
+/** A module's code as it was sent (Submission.original_modules, #290), or null. */
+function originalModule(submission, name) {
+  const code = submission && submission.original_modules && typeof submission.original_modules === "object"
+    ? submission.original_modules[name] : null;
+  return typeof code === "string" ? code : null;
+}
+
 /** Shows a module's code (by name, or by path for a smell); its problem lines are marked. */
 function openModule(name, path) {
   const submission = selection.submission;
@@ -359,10 +367,17 @@ function renderModuleInfo(submission, module) {
     ["Metrikler", metrics ? METRICS.map((m) => `${m.name} ${number(metrics[m.key], m)}`).join(" · ") : el("span", {class: "muted", text: "Ölçüm yok."})],
     ["Kod kokuları", smells.length ? `${INTEGER.format(smells.length)} koku` : el("span", {class: "muted", text: metrics ? "yok" : "—"})],
   ];
-  $("eval-code").setAttribute("aria-label", "Modülün bilgileri");
+  const code = originalModule(submission, module.name);
+  const lines = el("div", {class: "module-code"});
+  if (code != null) {
+    renderCode(lines, code, problems.map((p) => p.line).filter(isNumber)); // app.js: numbered lines
+  }
+  $("eval-code").setAttribute("aria-label", code != null ? "Modülün bilgileri ve kodu" : "Modülün bilgileri");
   $("eval-code").replaceChildren(el("div", {class: "module-info"},
     el("dl", null, rows.flatMap(([term, value]) => [el("dt", {text: term}), el("dd", null, value)])),
-    el("p", {class: "hint", text: "Projenin kodu servisten gelmiyor; burada modülün bilgileri var. Sonuç ekranında yalnızca değişikliklerin farkı görünür."})));
+    code != null ? null
+      : el("p", {class: "hint", text: "Projenin kodu servisten gelmiyor; burada modülün bilgileri var. Sonuç ekranında yalnızca değişikliklerin farkı görünür."})),
+    code != null ? lines : null);
 }
 
 function selectedLines() {
@@ -571,7 +586,8 @@ function renderProjectResult(job, container, submission) {
   const names = [...new Set([...jobModules(job).map((m) => m.name),
                              ...runs.flatMap((run) => (run.modules || []).map((m) => m.module))])].filter(Boolean);
   const view = {job, names, pathOf,
-                original: () => null, // no project code from the service: the plain diff (app.js, renderDiff)
+                // the module as it was sent (#290): its changes one by one; without it the plain diff (renderDiff)
+                original: (name) => originalModule(known, name),
                 withPath: (module) => (pathOf(module.module) ? {...module, path: pathOf(module.module)} : module)};
   if (isCompareJob(job)) renderProjectCompare(view, runs, container);
   else for (const run of runs) renderProjectRun(view, run, container);

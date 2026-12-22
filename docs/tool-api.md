@@ -23,15 +23,17 @@ Tüm uçlar `http://localhost:<port>/api` altında; yalnızca yerel bilgisayarda
 | Uç | Ne yapar | Cevap |
 |---|---|---|
 | `POST /api/submissions` | Kodu alır, değerlendirir | `201` + `Submission` |
-| `GET /api/submissions/{submission_id}` | Kayıtlı değerlendirmeyi tekrar verir | `200` + `Submission` |
+| `GET /api/submissions/{submission_id}` | Kayıtlı değerlendirmeyi tekrar verir; gönderilen kodla birlikte (3.1) | `200` + `Submission` |
 | `POST /api/jobs` | Refactor işini başlatır | `202` + `Job` (önbellekte varsa `200` + bitmiş `Job`) |
 | `GET /api/jobs` | Geçmiş: son işler, yeniden eskiye | `200` + `JobSummary[]` |
 | `GET /api/jobs/{job_id}` | İşin anlık durumu; bittiyse sonucu | `200` + `Job` |
 | `GET /api/jobs/{job_id}/events` | İlerleme olayları (server-sent events) | `text/event-stream` |
 | `POST /api/jobs/{job_id}/cancel` | Çalışan ya da bekleyen işi durdurur | `200` + `Job` |
 | `GET /api/health` | Docker, token dosyası, kota durumu | `200` + `Health` |
-| `POST /api/uml-jobs` | UML'den kod üretir (taslak, 2.3) | `202` + `UmlJob` |
-| `GET /api/uml-jobs/{job_id}` | Üretimin durumu ve sonucu (taslak) | `200` + `UmlJob` |
+| `POST /api/uml-jobs` | UML'den kod üretir (2.3) | `202` + `UmlJob` |
+| `GET /api/uml-jobs/{job_id}` | Üretimin durumu ve sonucu | `200` + `UmlJob` |
+| `GET /api/uml-jobs/{job_id}/events` | Üretimin ilerleme olayları (server-sent events) | `text/event-stream` |
+| `POST /api/uml-jobs/{job_id}/cancel` | Bekleyen ya da çalışan üretimi durdurur | `200` + `UmlJob` |
 
 ### 2.1 `POST /api/submissions`
 
@@ -68,9 +70,9 @@ Değerlendirme bu istekte, senkron olarak yapılır (tek dosyada saniyeler, zip'
 
 Aynı kod + yaklaşım + model + motor sürümü daha önce koşulduysa iş kuyruğa girmez, önbellekteki sonuç `cached: true` ile döner.
 
-### 2.3 `POST /api/uml-jobs` (UML'den kod, taslak; #291, #295, #294, #299)
+### 2.3 `POST /api/uml-jobs` (UML'den kod; #291, #295, #294, #299)
 
-Henüz yok: arayüz (`tool/ui/uml.js`) bu biçimi bekler; servis `404` verdikçe örnek sonucu (`tool/ui/samples/uml-library.json`) önerir. Ad ve alanlar Işıl, Fatima ve İlay'la kesinleşince bu bölüm güncellenir.
+Servis: `tool/server/uml_jobs.py`. `TOOL_ENGINE=real` ise Fatima'nın motoru (`tool/umlgen/generate.py`) alt süreç olarak çalışır (refactor motoru gibi: `--out <iş klasörü>/out`, iptal `out/cancel` dosyasıyla); değilse sahte motor diyagramın iskeletini yazar (Claude yok, Docker yok; `engine: "fake"`, ekran "Deneme modu" der). Aynı anda bir üretim; işler `<TOOL_DATA>/uml/<job_id>/` altında. Eski bir servis `404` verirse arayüz örnek sonucu (`tool/ui/samples/uml-library.json`) önerir.
 
 İstek:
 
@@ -83,6 +85,9 @@ Henüz yok: arayüz (`tool/ui/uml.js`) bu biçimi bekler; servis `404` verdikçe
 | `uml` | metin | Mermaid `classDiagram` ya da PlantUML (`@startuml … @enduml`); yalnızca sınıf diyagramı |
 | `format` | `mermaid`, `plantuml` | Arayüz ilk satırdan bulur; servis yeniden bakabilir |
 | `model` | `sonnet`, `haiku`, `opus` | `POST /api/jobs` ile aynı |
+| `filename` | `library.py` (isteğe bağlı) | Üretilecek modülün adı; yoksa ilk sınıfın adından (`Book` → `book.py`). Import edilemeyen ad `400 bad_filename` |
+
+Hatalar: sınıf yoksa `400 no_classes` (`details.problems`: anlaşılmayan satırlar), 50.000 karakterden uzunsa `413 too_large`.
 
 Cevap `202` + `UmlJob`; durum `GET /api/uml-jobs/{job_id}` ile alınır (arayüz 2 sn'de bir sorar, hash `#uml=<job_id>`).
 
@@ -106,9 +111,11 @@ Cevap `202` + `UmlJob`; durum `GET /api/uml-jobs/{job_id}` ile alınır (arayüz
 }
 ```
 
-- `status`: `queued`, `running`, `waiting_quota` (kota doldu; `resets_at` açılış saati), `done`, `failed`, `cancelled`; `attempt` 1–3 (kod diyagrama uymazsa ya da import edilemezse eksikler söylenerek yeniden denenir).
+- `status`: `queued`, `running`, `waiting_quota` (kota doldu; `resets_at` açılış saati, sonra kendiliğinden kuyruğa döner), `done`, `failed`, `cancelled`; `attempt` 1–3 (kod diyagrama uymazsa ya da import edilemezse eksikler söylenerek yeniden denenir; çalışırken motorun `step` olaylarından güncellenir).
+- Ayrıca: `created_at`, `started_at`, `finished_at`, `engine` (`real`, `fake`), `filename`, `diagram` (diyagramın 3.4.1 biçimi), `diagram_problems`, `attempts` (motorun deneme deneme kontrolü), `cost`, `seconds`.
+- Olaylar (`/events`, 4. bölümün biçimi): `status`, `step` (`module: "uml"`, `step`: `generate`, `check`, `retry`; `attempt`), `error`, `job_done`.
 - `architecture`: üretilen kodun mimarisi, 3.4.1'deki biçim; arayüz diyagramla yan yana çizer.
-- `conformance`: İlay'ın uyum skoru (#294, `tool/analyzer/uml.py`): `conformance(parse(uml)["architecture"], structure.extract({dosya: kod}))`; yalnızca standart kütüphane. `score` = diyagramdaki öğelerden kodda bulunanların yüzdesi; her sınıf, alan, metot, parametre listesi, kalıtım ve ilişki bir öğedir; eksik varken 100 olmaz. `extra` listelenir ama skoru düşürmez (kodun yardımcı metotlara ihtiyacı vardır). Adlar büyük/küçük harfe ve alt çizgiye bakmadan karşılaştırılır (`dueDate` = `due_date`, `balance` = `_balance`); türler karşılaştırılmaz. `parse` anlaşılmayan satırları `problems: [{line, text}]` ile verir. Yoksa arayüz kendisi sayar (sınıf, alan, metot, kalıtım, ilişki; adlara göre) ve bunun "ekranın sayımı" olduğunu yazar. `parts[].name` ekranda olduğu gibi gösterilir.
+- `conformance`: İlay'ın uyum skoru (#294, `tool/analyzer/uml.py`): `conformance(parse(uml)["architecture"], structure.extract({dosya: kod}))`; yalnızca standart kütüphane. Servis üretilen kodu kendisi ölçer; motorun kendi sayımı yalnızca `attempts[]` içinde kalır. `score` = diyagramdaki öğelerden kodda bulunanların yüzdesi; her sınıf, alan, metot, parametre listesi, kalıtım ve ilişki bir öğedir; eksik varken 100 olmaz. `extra` listelenir ama skoru düşürmez (kodun yardımcı metotlara ihtiyacı vardır). Adlar büyük/küçük harfe ve alt çizgiye bakmadan karşılaştırılır (`dueDate` = `due_date`, `balance` = `_balance`); türler karşılaştırılmaz. `parse` anlaşılmayan satırları `problems: [{line, text}]` ile verir. Yoksa arayüz kendisi sayar (sınıf, alan, metot, kalıtım, ilişki; adlara göre) ve bunun "ekranın sayımı" olduğunu yazar. `parts[].name` ekranda olduğu gibi gösterilir.
 - `failed` ise `error: {code, message}` (5. bölüm).
 - "Değerlendir ve refactor et" kodu her zamanki `POST /api/submissions`'a gönderir; ayrı bir uç gerekmez.
 
@@ -117,6 +124,8 @@ Cevap `202` + `UmlJob`; durum `GET /api/uml-jobs/{job_id}` ile alınır (arayüz
 ### 3.1 `Submission` (değerlendirme)
 
 Doldurulan yer: analizör (İlay). Servis yalnızca saklar ve döner.
+
+`GET /api/submissions/{id}` gönderilen kodu da verir (`POST` cevabında yoktur): tek dosyada `original_code` (metin), zip'te `original_modules` (modül adı → kod, #290). Sonuç ekranı değişiklikleri bunlarla tek tek kabul ya da ret ettirir; değerlendirme ekranı zip'te modülün kodunu bilgilerinin altında gösterir.
 
 ```json
 {
@@ -276,7 +285,7 @@ Doldurulan yer: motorun genel giriş noktası (Fatima) ve hafif ölçüm.
 
 ### 3.4.1 `architecture` (mimari; #292, #291, #297)
 
-Ekranların önce/sonra mimari görünümü için; `tool/analyzer/structure.py` koddan çıkarır (sözdizimi ağacı, yalnızca standart kütüphane; kod çalıştırılmaz, LLM yok). `Submission.architecture` gönderilen kodun tamamı (önce): değerlendirmeyle birlikte gelir. `RunResult.architecture` o yaklaşımın koşusundan sonraki kodun tamamı (`final` klasörü, sonra): motorun `measure-after/evaluation.json` dosyasındaki `architecture` alanı. Alan yoksa ekran mimari panelini göstermez.
+Ekranların önce/sonra mimari görünümü için; `tool/analyzer/structure.py` koddan çıkarır (sözdizimi ağacı, yalnızca standart kütüphane; kod çalıştırılmaz, LLM yok). `Submission.architecture` gönderilen kodun tamamı (önce): değerlendirmeyle birlikte gelir. `RunResult.architecture` o yaklaşımın koşusundan sonraki kodun tamamı (`final` klasörü, sonra): servis motorun `run_result.json`'una ekler (`tool/server/engine_runner.py`, `with_structure`; #291), motorun `measure-after/evaluation.json` dosyasındaki `architecture` alanından, o yoksa `final` klasöründen. Alan yoksa ekran mimari panelini göstermez.
 
 ```json
 {"schema_version": 1,
@@ -306,11 +315,10 @@ Ekranların önce/sonra mimari görünümü için; `tool/analyzer/structure.py` 
 
 Mermaid `classDiagram` metni: `structure.mermaid(architecture)` ya da `python tool/analyzer/structure.py <kod> --mermaid`. Mermaid'in varsayılan metin sınırı 50.000 karakterdir; LMS'in tamamı bunu aşar.
 
-Örnek veri: `python tool/dev/architecture_sample.py <TOOL_DATA> <job_id>` bitmiş bir işin `submission.json` ve `job.json` dosyalarına bu alanı yazar (yalnızca standart kütüphane, kodu çalıştırmaz). Geçicidir; servis `RunResult.architecture` alanını verince silinir.
 
-### 3.4.2 `comparison` (önce/sonra farkı, taslak; #293, #292, #298)
+### 3.4.2 `comparison` (önce/sonra farkı; #293, #292, #298)
 
-`tool/analyzer/compare.py`, `compare(before, after)`: motorun zaten yazdığı iki `evaluation.json`'dan (`measure-before/`, `measure-after/`) hesaplar; yeni ölçüm yapmaz, yalnızca standart kütüphane kullanır. Önerilen yer: `RunResult.comparison` (motor ya da servis doldurur; Fatima ve Işıl'la kesinleşecek).
+`tool/analyzer/compare.py`, `compare(before, after)`: motorun zaten yazdığı iki `evaluation.json`'dan (`measure-before/`, `measure-after/`) hesaplar; yeni ölçüm yapmaz, yalnızca standart kütüphane kullanır. Yeri `RunResult.comparison`: servis her koşunun sonunda ekler (#291, `with_structure`); ölçümlerden biri yoksa alan yoktur ve ekran yalnızca ortalamaları gösterir. Önbellekten gelen iş ilk çalıştırmanın alanlarını taşır.
 
 ```json
 {"schema_version": 1,
@@ -451,7 +459,7 @@ modül puanı     = Σ max(0, fonksiyon puanı − 5) + (fonksiyonların dışı
 | `Submission` (metrikler, smell'ler ve ad tablosu, `hotspots`, `problem_score`, `suggested_modules`, `imports`, `architecture`), `comparison` (3.4.2), `conformance` (2.3) | İlay |
 | `tests` | Şevval |
 | `RunResult` (`outcome`, `attempts`, `diff`, `before/after`, `signature_check`, `cost`, `seconds`) | Fatima |
-| Uçlar, `Job`, durumlar, SSE olayları, önbellek, geçmiş, `Health` | Işıl |
+| Uçlar, `Job`, `UmlJob`, durumlar, SSE olayları, önbellek, geçmiş, `Health`; `RunResult.architecture` ve `comparison`'ı analizörün fonksiyonlarıyla ekler | Işıl |
 | Ekranlar | Nisa |
 
 ## 10. Açık noktalar

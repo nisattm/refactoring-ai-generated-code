@@ -1,7 +1,7 @@
 """The architecture of one generated Python file in the schema of docs/tool-api.md 3.4.1, read with ``ast`` (the code
 is never run).
 
-The rules of 3.4.1, as in the screens' sample (``tool/dev/architecture_sample.py``): ``fields`` are the names assigned
+The rules of 3.4.1, as in the screens' former sample (``tool/dev/architecture_sample.py``, removed with #291): ``fields`` are the names assigned
 in the class body and through ``self.x = …``; ``methods`` with their signature (``ast.unparse``); ``bases`` as written;
 ``uses`` the other classes of the file named in the class (annotations included), bases left out.
 

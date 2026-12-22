@@ -9,10 +9,10 @@
    changed (~, amber); the sign always goes with the colour. A large project shows only what changed and its
    neighbours; zoom with − / + / fit. A list of the changes stands under the diagram (the table view of a chart).
 
-   Data (docs/tool-api.md, "Mimari (taslak)"): Submission.architecture (before) and RunResult.architecture (after),
+   Data (docs/tool-api.md, 3.4.1): Submission.architecture (before) and RunResult.architecture (after),
    {schema_version, modules: [{name, path, imports}], classes: [{id, name, module, bases, fields, methods: [{name,
-   signature}], uses}], functions: [{module, name, signature}]}. The analyzer (#292) and the service (#291) do not give
-   it yet; tool/dev/architecture_sample.py writes sample data into a finished job to try the screens. Plain SVG, no
+   signature}], uses}], functions: [{module, name, signature}]}: the analyzer's (#292) with the evaluation, the service
+   adds the one after each run (#291); a job of an older service has neither and shows no panel. Plain SVG, no
    library (Mermaid would be a 3 MB file in the repo, or the internet at the demo); the layout is a simple layered
    one, enough for the tens of boxes of the course's projects. Loaded after app.js and uses its el(). */
 

@@ -846,6 +846,7 @@ table.modules td.state { min-width: 9rem; font-size: 12px; }
 .module-info dl { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: 0.35rem 0.75rem; margin: 0 0 0.75rem; }
 .module-info dt { color: var(--muted); }
 .module-info dd { margin: 0; overflow-wrap: anywhere; }
+.module-code { border-top: 1px solid var(--border); } /* the module as sent (#290), under its facts */
 
 /* progress: a row per module (in a comparison inside each lane) */
 #module-progress .panel-head { align-items: baseline; }

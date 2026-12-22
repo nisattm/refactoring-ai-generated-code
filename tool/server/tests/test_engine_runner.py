@@ -74,6 +74,30 @@ def test_a_quick_job_runs_the_engine(client, tmp_path):
     assert step["approach"] == "iterative" and step["step"] == "refactor" and step["attempt"] == 1
 
 
+def test_a_run_gets_its_architecture_and_comparison(client, tmp_path):
+    """#291: the analyzer's architecture of the code after the run (3.4.1) and the before/after comparison (3.4.2),
+    from the engine's two measurements; an evaluation without an architecture gets it from the code."""
+    (run,) = wait(client, start(client))["runs"]
+    assert [m["name"] for m in run["architecture"]["modules"]] == ["calc"]
+    assert [f["name"] for f in run["architecture"]["functions"]] == ["add"]
+    functions = run["comparison"]["functions"]
+    assert functions["counts"]["improved"] == 1
+    (change,) = functions["most_improved"]
+    assert (change["unit"], change["before"]["cc"], change["after"]["cc"]) == ("work", 12, 4)
+    assert run["comparison"]["smells"][0]["before"] == 3 and run["comparison"]["smells"][0]["after"] == 1
+    assert run["comparison"]["architecture"] is not None
+
+
+def test_a_run_without_measurements_keeps_its_result(tmp_path):
+    from tool.server import engine_runner
+
+    result = {"approach": "single", "status": "failed", "modules": []}
+    assert engine_runner.with_structure(result, tmp_path) == result
+    (tmp_path / "measure-before").mkdir()
+    (tmp_path / "measure-before" / "evaluation.json").write_text("{not json")
+    assert engine_runner.with_structure(result, tmp_path) == result
+
+
 def test_compare_generates_the_tests_once(client, tmp_path):
     job = wait(client, start(client, mode="compare"))
     assert job["status"] == "done" and [r["approach"] for r in job["runs"]] == ["single", "iterative", "multiagent"]
