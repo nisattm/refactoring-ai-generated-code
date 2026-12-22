@@ -13,6 +13,7 @@
   <script src="preview.js" defer></script>
   <script src="project.js" defer></script>
   <script src="architecture.js" defer></script>
+  <script src="uml.js" defer></script>
 </head>
 <body>
   <!-- Screens of the refactoring tool, Stages 1 to 3 (Week 8). Contract: docs/tool-api.md. One screen is shown at a time. -->
@@ -60,6 +61,7 @@
               <input type="file" id="file-input" accept=".py,text/x-python" hidden>
               <button type="button" id="open-zip">Zip yükle</button>
               <input type="file" id="zip-input" accept=".zip,application/zip,application/x-zip-compressed" hidden>
+              <button type="button" id="open-uml">UML'den kod</button>
             </div>
           </div>
           <textarea id="code" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"
@@ -195,6 +197,45 @@
       </div>
       <!-- the architecture of the code as it was sent (architecture.js, #297) -->
       <div id="eval-architecture"></div>
+    </section>
+
+    <!-- 1b. Code from a UML class diagram (uml.js, #299) -->
+    <section id="screen-uml" class="screen" aria-labelledby="uml-title" hidden>
+      <div class="screen-head">
+        <div>
+          <h2 id="uml-title">UML'den kod</h2>
+          <p class="meta">Bir sınıf diyagramından Python kodu · Mermaid classDiagram ya da PlantUML</p>
+        </div>
+        <div class="actions">
+          <button type="button" id="uml-back" class="ghost">← Kod</button>
+        </div>
+      </div>
+      <div class="uml-grid">
+        <div class="panel editor-panel">
+          <div class="editor-toolbar">
+            <span id="uml-format" class="muted small" aria-live="polite"></span>
+            <div class="toolbar-buttons">
+              <button type="button" id="uml-example" class="ghost small">Örnek diyagram</button>
+              <button type="button" id="uml-sample" class="ghost small">Örnek sonuç</button>
+            </div>
+          </div>
+          <textarea id="uml-text" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off"
+                    aria-label="UML sınıf diyagramı, metin olarak"
+                    placeholder="classDiagram ile başlayan Mermaid ya da @startuml ile başlayan PlantUML metni"></textarea>
+          <div id="uml-problems" class="uml-problems" hidden></div>
+          <div class="uml-run">
+            <div class="segmented" role="radiogroup" aria-label="Model">
+              <label class="seg"><input type="radio" name="uml-model" value="haiku"><span>Hızlı <small>Haiku</small></span></label>
+              <label class="seg"><input type="radio" name="uml-model" value="sonnet" checked><span>Dengeli <small>Sonnet</small></span></label>
+              <label class="seg"><input type="radio" name="uml-model" value="opus"><span>En güçlü <small>Opus</small></span></label>
+            </div>
+            <button type="button" id="uml-generate" class="primary">Kodu üret</button>
+          </div>
+          <p class="hint pad-x">Claude diyagramdaki sınıfları, alanları ve metotları yalnızca standart kütüphaneyle yazar. Kod diyagrama uymazsa ya da import edilemezse eksikler söylenerek yeniden denenir; en fazla 3 deneme.</p>
+        </div>
+        <div id="uml-preview" class="uml-preview"></div>
+      </div>
+      <div id="uml-result" class="uml-result" aria-live="polite"></div>
     </section>
 
     <!-- 3. Progress -->

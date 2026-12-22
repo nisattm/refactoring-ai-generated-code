@@ -287,8 +287,9 @@ function show(screen) {
     section.hidden = section.id !== `screen-${screen}`;
   }
   const order = ["input", "evaluation", "progress", "result"];
+  const step = screen === "uml" ? "input" : screen; // UML'den kod (uml.js) is a way to write the code
   for (const item of document.querySelectorAll(".stepper li")) {
-    const position = order.indexOf(item.dataset.screen) - order.indexOf(screen);
+    const position = order.indexOf(item.dataset.screen) - order.indexOf(step);
     item.classList.toggle("is-current", position === 0);
     item.classList.toggle("is-done", position < 0);
     if (position === 0) item.setAttribute("aria-current", "step");
@@ -335,6 +336,7 @@ async function route() {
   if (hash.get("job")) return resumeJob(hash.get("job"), navigation);
   if (hash.get("sub")) return openSubmission(hash.get("sub"), navigation);
   if (hash.has("history")) return showHistory(); // history.js
+  if (hash.has("uml")) return showUml(hash.get("uml"), navigation); // uml.js
   show("input");
 }
 

@@ -44,7 +44,7 @@ function isArchitecture(value) {
 /** The boxes and arrows of one architecture: {nodes: Map id -> {id, title, kind, module, items: Map key -> text},
     edges: Map key -> {from, to, kind}}. kind of an edge: "inherits" (from the subclass to its base), "uses",
     "imports". */
-function archGraph(arch, view) {
+function archGraph(arch, view, loose = false) {
   const nodes = new Map(), edges = new Map();
   if (!isArchitecture(arch)) return {nodes, edges};
   const addEdge = (from, to, kind) => { if (from !== to) edges.set(`${kind}:${from}>${to}`, {from, to, kind}); };
@@ -70,7 +70,10 @@ function archGraph(arch, view) {
     const items = new Map();
     for (const field of c.fields || []) items.set(`a:${field}`, field);
     for (const method of c.methods || []) items.set(`m:${method.name}`, `${method.name}${method.signature || "()"}`);
-    nodes.set(c.id, {id: c.id, title: c.name, sub: many ? c.module : "", kind: "class", items, fieldCount: (c.fields || []).length});
+    // loose (a diagram against its code, uml.js): a field or method counts by its name; a diagram writes no self
+    const compare = loose ? new Map([...items.keys()].map((key) => [key, key])) : null;
+    nodes.set(c.id, {id: c.id, title: c.name, sub: many ? c.module : "", kind: "class", items, compare,
+                     fieldCount: (c.fields || []).length});
   }
   const byModule = new Map();
   for (const f of arch.functions || []) {
@@ -205,7 +208,7 @@ function archLayout(boxes, edges, maxWidth) {
 }
 
 /** One side's SVG. side: "before" | "after" | "only". */
-function archSvg(graph, diff, layout, side, max) {
+function archSvg(graph, diff, layout, side, max, words) {
   const markers = svg("defs", null, ["same", "added", "removed", "changed"].flatMap((s) => [
     svg("marker", {id: `arch-tri-${side}-${s}`, viewBox: "0 0 12 12", refX: 11, refY: 6, markerWidth: 12, markerHeight: 12, orient: "auto-start-reverse", markerUnits: "userSpaceOnUse"},
       svg("path", {d: "M1,1 L11,6 L1,11 Z", class: `arch-marker-tri s-${s}`})),
@@ -229,7 +232,7 @@ function archSvg(graph, diff, layout, side, max) {
       : `M${x1},${y1} C${x1},${y1 + Math.sign(y2 - y1) * bend} ${x2},${y2 - Math.sign(y2 - y1) * bend} ${x2},${y2}`;
     const marker = edge.kind === "inherits" ? `arch-tri-${side}-${s}` : `arch-arrow-${side}-${s}`;
     edges.append(svg("path", {d, class: `arch-edge k-${edge.kind} s-${s}`, "marker-end": `url(#${marker})`},
-      svg("title", {text: `${edge.from} → ${edge.to} (${ARCH_EDGE_TEXT[edge.kind]}${s !== "same" ? `, ${ARCH_STATUS[s].text}` : ""})`})));
+      svg("title", {text: `${edge.from} → ${edge.to} (${ARCH_EDGE_TEXT[edge.kind]}${s !== "same" ? `, ${words[s]}` : ""})`})));
   }
   const boxes = svg("g", {class: "arch-boxes"});
   for (const [id, box] of layout.at) {
@@ -238,7 +241,7 @@ function archSvg(graph, diff, layout, side, max) {
     const s = diff.node(id);
     const {lines, more} = archLines(node, diff.items(id), max);
     const g = svg("g", {class: `arch-box k-${node.kind} s-${s}`, transform: `translate(${box.x},${box.y})`, tabindex: "0",
-                        "aria-label": `${node.title}${s !== "same" ? `, ${ARCH_STATUS[s].text}` : ""}`});
+                        "aria-label": `${node.title}${s !== "same" ? `, ${words[s]}` : ""}`});
     g.append(svg("rect", {class: "arch-rect", width: box.w, height: box.h, rx: 4}),
              svg("rect", {class: "arch-head", width: box.w, height: ARCH_HEAD, rx: 4}),
              svg("text", {class: "arch-title", x: ARCH_PAD, y: 17, "data-no-i18n": ""},
@@ -297,7 +300,7 @@ function archSummary(before, after) {
           before.modules.length > 1 ? part("modül bağımlılığı", a.imports, b && b.imports) : null].filter(Boolean).join(" · ");
 }
 
-function archChanges(beforeArch, afterArch) {
+function archChanges(beforeArch, afterArch, loose = false) {
   const list = (arch) => {
     const out = new Map();
     for (const c of arch.classes || []) {
@@ -312,13 +315,15 @@ function archChanges(beforeArch, afterArch) {
   const rows = [];
   for (const [key, x] of b) if (!a.has(key)) rows.push({status: "added", ...x});
   for (const [key, x] of a) if (!b.has(key)) rows.push({status: "removed", ...x});
-  for (const [key, x] of b) if (a.has(key) && a.get(key).text !== x.text) rows.push({status: "changed", ...x, was: a.get(key).text});
+  for (const [key, x] of b) if (!loose && a.has(key) && a.get(key).text !== x.text) rows.push({status: "changed", ...x, was: a.get(key).text});
   return rows;
 }
 
 /** The panel. before: an architecture; after: one, or null on the evaluation screen; runs: [{label, arch}] when there
-    are several (a comparison) to choose from. */
-function renderArchitecture(before, runs = [], {title = "Mimari"} = {}) {
+    are several (a comparison) to choose from. A diagram against its code (uml.js): loose (by names), its own words
+    for added and removed ("fazla", "eksik") and for the two sides. */
+function renderArchitecture(before, runs = [], {title = "Mimari", loose = false, words = null, sides = ["Önce", "Sonra"]} = {}) {
+  words = {...Object.fromEntries(Object.entries(ARCH_STATUS).map(([k, v]) => [k, v.text])), ...(words || {})};
   if (!isArchitecture(before)) return null;
   const choices = runs.filter((r) => isArchitecture(r.arch));
   const panel = el("section", {class: "panel arch-panel", "aria-label": title});
@@ -334,7 +339,7 @@ function renderArchitecture(before, runs = [], {title = "Mimari"} = {}) {
   const draw = () => {
     const after = choices.length ? choices[state.run].arch : null;
     const fonts = ARCH_FONT();
-    const g1 = archGraph(before, state.view), g2 = after ? archGraph(after, state.view) : null;
+    const g1 = archGraph(before, state.view, loose), g2 = after ? archGraph(after, state.view, loose) : null;
     const diff = archDiff(g1, g2);
     const changedIds = [...diff.ids].filter((id) => diff.node(id) !== "same");
     if (state.only === null) state.only = Boolean(after) && changedIds.length > 0 && diff.ids.size >= ARCH_FILTER_FROM;
@@ -354,10 +359,10 @@ function renderArchitecture(before, runs = [], {title = "Mimari"} = {}) {
     const layoutEdges = [...diff.edgeKeys].map((k) => (g1.edges.get(k) || g2.edges.get(k)))
       .map((e) => (e.kind === "inherits" ? {from: e.to, to: e.from} : e)); // a base class above its subclasses
     const layout = archLayout(boxes, layoutEdges, after ? 900 : 1400);
-    const sides = after ? [["before", g1, "Önce"], ["after", g2, "Sonra"]] : [["only", g1, null]];
-    const panes = sides.map(([side, graph, label]) => {
+    const panes0 = after ? [["before", g1, sides[0]], ["after", g2, sides[1]]] : [["only", g1, null]];
+    const panes = panes0.map(([side, graph, label]) => {
       const scroller = el("div", {class: "arch-scroll", tabindex: "0", "aria-label": label || "Mimari diyagramı"},
-                          archSvg(graph, diff, layout, side, max));
+                          archSvg(graph, diff, layout, side, max, words));
       return {scroller, node: el("div", {class: "arch-pane"}, label ? el("h4", {text: label}) : null, scroller)};
     });
     body.replaceChildren(...panes.map((p) => p.node));
@@ -393,12 +398,12 @@ function renderArchitecture(before, runs = [], {title = "Mimari"} = {}) {
     onlyBox.hidden = !after || !changedIds.length;
     onlyInput.checked = Boolean(state.only);
     if (after) {
-      const rows = archChanges(before, after);
+      const rows = archChanges(before, after, loose);
       changes.replaceChildren(el("details", {class: "arch-list"},
         el("summary", {text: rows.length ? `Değişiklikler listesi (${INTEGER.format(rows.length)})` : "Mimaride değişiklik yok"}),
         rows.length ? el("ul", null, rows.map((r) => el("li", {class: `s-${r.status}`},
           el("span", {class: "arch-sign", "aria-hidden": "true", text: ARCH_STATUS[r.status].sign}),
-          el("span", {class: "muted", text: `${r.what} ${ARCH_STATUS[r.status].text}: `}),
+          el("span", {class: "muted", text: `${r.what} ${words[r.status]}: `}),
           el("code", {text: r.module ? `${r.module}.${r.name}${r.text}` : `${r.name}${r.text}`}),
           r.status === "changed" ? [el("span", {class: "muted small arch-was", text: "önce:"}), el("code", {text: r.was || "—"})] : null))) : null));
     } else {
@@ -439,7 +444,7 @@ function renderArchitecture(before, runs = [], {title = "Mimari"} = {}) {
       el("button", {type: "button", class: "ghost small", text: "Sığdır", onclick: () => { state.zoom = state.fit(); state.apply(); }}))].filter(Boolean));
   const legend = el("div", {class: "arch-legend muted small"},
     choices.length ? ["added", "removed", "changed"].map((s) => el("span", {class: `s-${s}`},
-      el("span", {class: "arch-sign", "aria-hidden": "true", text: ARCH_STATUS[s].sign}), ` ${ARCH_STATUS[s].text}`)) : null,
+      el("span", {class: "arch-sign", "aria-hidden": "true", text: ARCH_STATUS[s].sign}), ` ${words[s]}`)) : null,
     el("span", null, el("span", {class: "arch-key k-inherits", "aria-hidden": "true"}), " kalıtım"),
     el("span", null, el("span", {class: "arch-key k-uses", "aria-hidden": "true"}), modular ? " kullanır / import eder" : " kullanır"));
   panel.append(el("div", {class: "panel-head"}, el("h3", {text: title}), summary), tools, legend, body, changes);
