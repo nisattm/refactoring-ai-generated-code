@@ -30,6 +30,8 @@ Tüm uçlar `http://localhost:<port>/api` altında; yalnızca yerel bilgisayarda
 | `GET /api/jobs/{job_id}/events` | İlerleme olayları (server-sent events) | `text/event-stream` |
 | `POST /api/jobs/{job_id}/cancel` | Çalışan ya da bekleyen işi durdurur | `200` + `Job` |
 | `GET /api/health` | Docker, token dosyası, kota durumu | `200` + `Health` |
+| `POST /api/uml-jobs` | UML'den kod üretir (taslak, 2.3) | `202` + `UmlJob` |
+| `GET /api/uml-jobs/{job_id}` | Üretimin durumu ve sonucu (taslak) | `200` + `UmlJob` |
 
 ### 2.1 `POST /api/submissions`
 
@@ -65,6 +67,50 @@ Değerlendirme bu istekte, senkron olarak yapılır (tek dosyada saniyeler, zip'
 | `modules` | modül adları | Tek dosyada tek modül; zip'te boşsa `suggested_modules` kullanılır |
 
 Aynı kod + yaklaşım + model + motor sürümü daha önce koşulduysa iş kuyruğa girmez, önbellekteki sonuç `cached: true` ile döner.
+
+### 2.3 `POST /api/uml-jobs` (UML'den kod, taslak; #291, #295, #294, #299)
+
+Henüz yok: arayüz (`tool/ui/uml.js`) bu biçimi bekler; servis `404` verdikçe örnek sonucu (`tool/ui/samples/uml-library.json`) önerir. Ad ve alanlar Işıl, Fatima ve İlay'la kesinleşince bu bölüm güncellenir.
+
+İstek:
+
+```json
+{"uml": "classDiagram\n  class Book {…}", "format": "mermaid", "model": "sonnet"}
+```
+
+| Alan | Değerler | Not |
+|---|---|---|
+| `uml` | metin | Mermaid `classDiagram` ya da PlantUML (`@startuml … @enduml`); yalnızca sınıf diyagramı |
+| `format` | `mermaid`, `plantuml` | Arayüz ilk satırdan bulur; servis yeniden bakabilir |
+| `model` | `sonnet`, `haiku`, `opus` | `POST /api/jobs` ile aynı |
+
+Cevap `202` + `UmlJob`; durum `GET /api/uml-jobs/{job_id}` ile alınır (arayüz 2 sn'de bir sorar, hash `#uml=<job_id>`).
+
+```json
+{
+  "job_id": "uml_3c1d…",
+  "status": "done",
+  "attempt": 2,
+  "uml": "classDiagram …",
+  "format": "mermaid",
+  "model": "sonnet",
+  "generated": {"filename": "library.py", "code": "…"},
+  "architecture": {"schema_version": 1, "modules": […], "classes": […], "functions": […]},
+  "conformance": {
+    "score": 97, "found": 34, "expected": 35,
+    "parts": [{"name": "Sınıflar", "found": 5, "expected": 5}, {"name": "Metotlar", "found": 10, "expected": 11}],
+    "missing": ["Library.overdue_loans()"],
+    "extra": [["metot", "Library._find_book()"]]
+  },
+  "error": null
+}
+```
+
+- `status`: `queued`, `running`, `done`, `failed`; `attempt` 1–3 (kod diyagrama uymazsa ya da import edilemezse eksikler söylenerek yeniden denenir).
+- `architecture`: üretilen kodun mimarisi, 3.4.1'deki biçim; arayüz diyagramla yan yana çizer.
+- `conformance`: İlay'ın uyum skoru (#294). Yoksa arayüz kendisi sayar (sınıf, alan, metot, kalıtım, ilişki; adlara göre) ve bunun "ekranın sayımı" olduğunu yazar. `parts[].name` ekranda olduğu gibi gösterilir.
+- `failed` ise `error: {code, message}` (5. bölüm).
+- "Değerlendir ve refactor et" kodu her zamanki `POST /api/submissions`'a gönderir; ayrı bir uç gerekmez.
 
 ## 3. Nesneler
 

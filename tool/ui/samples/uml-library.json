@@ -1,0 +1,169 @@
+{
+ "sample": true,
+ "status": "done",
+ "format": "mermaid",
+ "uml": "classDiagram\n    class Book {\n        +str isbn\n        +str title\n        +str author\n        +bool available\n        +checkout() None\n        +give_back() None\n    }\n    class Member {\n        +str member_id\n        +str name\n        +list loans\n        +can_borrow() bool\n    }\n    class Student {\n        +str school\n        +can_borrow() bool\n    }\n    class Loan {\n        +Book book\n        +Member member\n        +date due\n        +is_overdue(today: date) bool\n        +fine(today: date) float\n    }\n    class Library {\n        +dict books\n        +dict members\n        +add_book(book: Book) None\n        +add_member(member: Member) None\n        +lend(isbn: str, member_id: str, today: date) Loan\n        +receive(loan: Loan, today: date) float\n        +overdue_loans(today: date) list\n    }\n    Member <|-- Student\n    Library \"1\" o-- \"*\" Book : stocks\n    Library \"1\" o-- \"*\" Member : registers\n    Loan --> Book\n    Loan --> Member\n    Library ..> Loan : creates\n",
+ "model": "sonnet",
+ "generated": {
+  "filename": "library.py",
+  "code": "\"\"\"A small lending library: books, members, students and loans.\n\nSAMPLE for the screen (tool/ui/uml.js, #299): written by hand, not the engine's output (#295).\n\"\"\"\n\nfrom __future__ import annotations\n\nfrom datetime import date, timedelta\n\nLOAN_DAYS = 14\nFINE_PER_DAY = 0.5\n\n\nclass Book:\n    \"\"\"A book on the shelf; available while it is not lent.\"\"\"\n\n    def __init__(self, isbn: str, title: str, author: str) -> None:\n        self.isbn = isbn\n        self.title = title\n        self.author = author\n        self.available = True\n\n    def checkout(self) -> None:\n        if not self.available:\n            raise ValueError(f\"{self.isbn} is already lent\")\n        self.available = False\n\n    def give_back(self) -> None:\n        self.available = True\n\n\nclass Member:\n    \"\"\"A registered member; can borrow up to three books.\"\"\"\n\n    max_loans = 3\n\n    def __init__(self, member_id: str, name: str) -> None:\n        self.member_id = member_id\n        self.name = name\n        self.loans: list[Loan] = []\n\n    def can_borrow(self) -> bool:\n        return len(self.loans) < self.max_loans\n\n\nclass Student(Member):\n    \"\"\"A student member; can borrow up to five books.\"\"\"\n\n    max_loans = 5\n\n    def __init__(self, member_id: str, name: str, school: str) -> None:\n        super().__init__(member_id, name)\n        self.school = school\n\n    def can_borrow(self) -> bool:\n        return len(self.loans) < self.max_loans\n\n\nclass Loan:\n    \"\"\"One book lent to one member until the due date.\"\"\"\n\n    def __init__(self, book: Book, member: Member, today: date) -> None:\n        self.book = book\n        self.member = member\n        self.due = today + timedelta(days=LOAN_DAYS)\n\n    def is_overdue(self, today: date) -> bool:\n        return today > self.due\n\n    def fine(self, today: date) -> float:\n        return max(0, (today - self.due).days) * FINE_PER_DAY\n\n\nclass Library:\n    \"\"\"The books and members of the library and the lending between them.\"\"\"\n\n    def __init__(self) -> None:\n        self.books: dict[str, Book] = {}\n        self.members: dict[str, Member] = {}\n\n    def add_book(self, book: Book) -> None:\n        self.books[book.isbn] = book\n\n    def add_member(self, member: Member) -> None:\n        self.members[member.member_id] = member\n\n    def _find_book(self, isbn: str) -> Book:\n        if isbn not in self.books:\n            raise KeyError(f\"no book {isbn}\")\n        return self.books[isbn]\n\n    def lend(self, isbn: str, member_id: str, today: date) -> Loan:\n        book = self._find_book(isbn)\n        member = self.members[member_id]\n        if not member.can_borrow():\n            raise ValueError(f\"{member_id} cannot borrow more books\")\n        book.checkout()\n        loan = Loan(book, member, today)\n        member.loans.append(loan)\n        return loan\n\n    def receive(self, loan: Loan, today: date) -> float:\n        loan.book.give_back()\n        loan.member.loans.remove(loan)\n        return loan.fine(today)\n"
+ },
+ "architecture": {
+  "schema_version": 1,
+  "modules": [
+   {
+    "name": "library",
+    "path": "library.py",
+    "imports": []
+   }
+  ],
+  "classes": [
+   {
+    "id": "library.Book",
+    "name": "Book",
+    "module": "library",
+    "bases": [],
+    "fields": [
+     "isbn",
+     "title",
+     "author",
+     "available"
+    ],
+    "methods": [
+     {
+      "name": "__init__",
+      "signature": "(self, isbn: str, title: str, author: str) -> None"
+     },
+     {
+      "name": "checkout",
+      "signature": "(self) -> None"
+     },
+     {
+      "name": "give_back",
+      "signature": "(self) -> None"
+     }
+    ],
+    "uses": []
+   },
+   {
+    "id": "library.Member",
+    "name": "Member",
+    "module": "library",
+    "bases": [],
+    "fields": [
+     "max_loans",
+     "member_id",
+     "name",
+     "loans"
+    ],
+    "methods": [
+     {
+      "name": "__init__",
+      "signature": "(self, member_id: str, name: str) -> None"
+     },
+     {
+      "name": "can_borrow",
+      "signature": "(self) -> bool"
+     }
+    ],
+    "uses": [
+     "library.Loan"
+    ]
+   },
+   {
+    "id": "library.Student",
+    "name": "Student",
+    "module": "library",
+    "bases": [
+     "library.Member"
+    ],
+    "fields": [
+     "max_loans",
+     "school"
+    ],
+    "methods": [
+     {
+      "name": "__init__",
+      "signature": "(self, member_id: str, name: str, school: str) -> None"
+     },
+     {
+      "name": "can_borrow",
+      "signature": "(self) -> bool"
+     }
+    ],
+    "uses": []
+   },
+   {
+    "id": "library.Loan",
+    "name": "Loan",
+    "module": "library",
+    "bases": [],
+    "fields": [
+     "book",
+     "member",
+     "due"
+    ],
+    "methods": [
+     {
+      "name": "__init__",
+      "signature": "(self, book: Book, member: Member, today: date) -> None"
+     },
+     {
+      "name": "is_overdue",
+      "signature": "(self, today: date) -> bool"
+     },
+     {
+      "name": "fine",
+      "signature": "(self, today: date) -> float"
+     }
+    ],
+    "uses": [
+     "library.Book",
+     "library.Member"
+    ]
+   },
+   {
+    "id": "library.Library",
+    "name": "Library",
+    "module": "library",
+    "bases": [],
+    "fields": [
+     "books",
+     "members"
+    ],
+    "methods": [
+     {
+      "name": "__init__",
+      "signature": "(self) -> None"
+     },
+     {
+      "name": "add_book",
+      "signature": "(self, book: Book) -> None"
+     },
+     {
+      "name": "add_member",
+      "signature": "(self, member: Member) -> None"
+     },
+     {
+      "name": "_find_book",
+      "signature": "(self, isbn: str) -> Book"
+     },
+     {
+      "name": "lend",
+      "signature": "(self, isbn: str, member_id: str, today: date) -> Loan"
+     },
+     {
+      "name": "receive",
+      "signature": "(self, loan: Loan, today: date) -> float"
+     }
+    ],
+    "uses": [
+     "library.Book",
+     "library.Loan",
+     "library.Member"
+    ]
+   }
+  ],
+  "functions": []
+ }
+}

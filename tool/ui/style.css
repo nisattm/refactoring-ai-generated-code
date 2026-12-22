@@ -1013,6 +1013,43 @@ a.button.primary:hover { background: var(--accent-hover); border-color: var(--ac
   .arch-zoom { margin-left: 0; }
 }
 
+/* ---------------------------------------------------------------- UML'den kod (uml.js, #299) */
+
+.uml-grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 0.75rem; align-items: start; }
+textarea#uml-text {
+  display: block; width: 100%; min-height: 46vh; resize: vertical; font: 12.5px/1.55 var(--mono); tab-size: 4;
+  background: var(--code-bg); border: none; padding: 0.6rem 0.75rem;
+}
+.uml-problems { padding: 0.5rem 0.75rem; border-top: 1px solid var(--border); background: var(--warn-bg); font-size: 12.5px; }
+.uml-problems ul { margin: 0.3rem 0 0; padding-left: 1.1rem; }
+.uml-run { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; justify-content: space-between; padding: 0.6rem 0.75rem; border-top: 1px solid var(--border); }
+.uml-run .segmented { min-width: 18rem; }
+.pad-x { padding: 0 0.75rem 0.6rem; margin: 0; }
+.uml-preview .arch-panel { margin-top: 0; }
+.uml-result > * { margin-top: 1rem; }
+.uml-score-body { display: grid; grid-template-columns: minmax(12rem, auto) minmax(0, 1fr); gap: 0.5rem 1.5rem; align-items: center; }
+.uml-score-big { display: flex; flex-direction: column; gap: 0.2rem; }
+.uml-score-value { font: 600 44px/1.1 var(--sans); color: var(--text-strong); }
+table.uml-parts { border-collapse: collapse; width: 100%; max-width: 32rem; }
+table.uml-parts th, table.uml-parts td { padding: 0.25rem 0.75rem 0.25rem 0; text-align: left; border-top: 1px solid var(--border); }
+table.uml-parts th { font-weight: 400; color: var(--muted); }
+table.uml-parts td.num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.uml-meter-cell { width: 45%; }
+.uml-meter { display: block; height: 8px; background: var(--accent-bg); border-radius: 4px; overflow: hidden; }
+.uml-meter > span { display: block; height: 100%; background: #338ced; border-radius: 4px; }
+.uml-lists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; margin-top: 0.75rem; }
+.uml-list h4 { margin: 0 0 0.3rem; font-size: 12px; }
+.uml-list.missing h4 { color: var(--bad); }
+.uml-list.extra h4 { color: var(--muted); }
+.uml-list ul { margin: 0; padding-left: 1.1rem; font-size: 12.5px; max-height: 14rem; overflow: auto; }
+.uml-code .code-view { max-height: 60vh; }
+@media (max-width: 900px) {
+  .uml-grid, .uml-score-body, .uml-lists { grid-template-columns: minmax(0, 1fr); }
+  .uml-run .segmented { min-width: 0; width: 100%; }
+}
+.uml-code h3 code { text-transform: none; letter-spacing: 0; }
+.uml-filename { margin-left: 0.6rem; }
+
 /* ---------------------------------------------------------------- metric charts (charts.js, #298) */
 
 .charts { margin-top: 0.75rem; }
