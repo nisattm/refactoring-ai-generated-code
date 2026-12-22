@@ -490,21 +490,23 @@ tr.is-clickable:hover { background: var(--surface-2); }
   position: relative;
   display: grid;
   grid-template-columns: 1.25rem auto 1fr;
-  align-items: center;
+  align-items: baseline;
   column-gap: 0.6rem;
   padding: 0.4rem 0;
 }
-.step:not(:last-child)::after { /* the line between two squares */
+.step:not(:last-child)::after { /* the line between two squares: from under this square to the next one */
   content: "";
   position: absolute;
   left: calc(0.625rem - 0.5px);
-  top: calc(50% + 0.45rem);
-  height: calc(100% - 0.9rem);
+  top: calc(0.4rem + 15px);
+  height: calc(100% - 9px);
   width: 1px;
   background: var(--border-strong);
 }
 .step-dot {
   justify-self: center;
+  align-self: start;
+  margin-top: 5px;
   width: 9px;
   height: 9px;
   border: 1px solid #555;
@@ -972,4 +974,42 @@ table.chart-table td { font-family: var(--mono); font-variant-numeric: tabular-n
   .dumbbell-track { grid-column: 1 / -1; }
   .chart-picker { grid-auto-flow: row; }
   .chart-picker button + button { border-left: none; border-top: 1px solid var(--border-strong); }
+}
+
+/* ---------------------------------------------------------------- what the system does (work.js, #300) */
+
+.step-about { grid-column: 2 / -1; color: var(--muted); font-size: 12px; line-height: 1.45; max-width: 60rem; }
+.step.is-active .step-about { color: var(--text); }
+
+.info { position: relative; display: inline-flex; vertical-align: 1px; margin-left: 0.35rem; cursor: help; outline: none; }
+.info-mark {
+  display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px;
+  border: 1px solid var(--border-strong); color: var(--muted); font: italic 600 10px/1 Georgia, serif;
+  text-transform: none; letter-spacing: 0;
+}
+.info:hover .info-mark, .info:focus-visible .info-mark { border-color: var(--accent-fg); color: var(--accent-fg); }
+.info-tip { /* read by screen readers in place; shown on hover and keyboard focus */
+  position: absolute; z-index: 20; left: 50%; bottom: calc(100% + 6px); transform: translateX(-50%);
+  width: max-content; max-width: 18rem; padding: 0.45rem 0.6rem;
+  background: var(--surface-3); border: 1px solid var(--border-strong); color: var(--text);
+  font: 400 12px/1.45 var(--sans); text-transform: none; letter-spacing: 0; text-align: left; white-space: normal;
+  opacity: 0; pointer-events: none; transition: opacity 0.12s;
+}
+.info:hover .info-tip, .info:focus .info-tip { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .info-tip { transition: none; } }
+
+.panel.work { margin-bottom: 1rem; }
+.work-tests { margin: 0 0 0.5rem; }
+.work-tests strong { color: var(--text-strong); font-weight: 600; }
+table.work-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+table.work-table th, table.work-table td { padding: 0.32rem 0.5rem 0.32rem 0; border-top: 1px solid var(--border); text-align: left; vertical-align: top; }
+table.work-table tbody th { font-weight: 400; color: var(--muted); white-space: nowrap; width: 14rem; }
+table.work-table td { font-variant-numeric: tabular-nums; color: var(--text-strong); }
+table.work-table thead th { border-top: none; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+@media (max-width: 640px) {
+  table.work-table tbody th { width: auto; white-space: normal; }
+  table.work-table.is-compare thead { display: none; }
+  table.work-table.is-compare tr { display: block; padding: 0.3rem 0; border-top: 1px solid var(--border); }
+  table.work-table.is-compare th, table.work-table.is-compare td { display: block; border: none; padding: 0.1rem 0; }
+  table.work-table.is-compare td::before { content: attr(data-label) ": "; color: var(--muted); font-family: var(--sans); }
 }

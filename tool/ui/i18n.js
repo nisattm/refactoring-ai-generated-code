@@ -298,6 +298,70 @@
     "Tahmini maliyet": "Estimated cost",
     "API liste fiyatıyla tahmin; Max hesabında gerçek ödeme değil.": "Estimated at the API list price; not an actual charge on a Max account.",
     "Kod kokuları: önce → sonra": "Code smells: before → after",
+
+    // what the system does (work.js, #300)
+    "Pynguin orijinal koddan otomatik test üretir; Claude, refactor'dan ayrı bir çağrıda, kapsanmayan fonksiyonlara test yazar. Testler orijinal kodda iki kez koşulur, geçmeyen test atılır.":
+      "Pynguin generates tests from the original code automatically; Claude, in a call separate from the refactoring, writes tests for the functions left uncovered. The tests run twice on the original code; a test that fails is dropped.",
+    "Claude modülü tek çağrıda yeniden düzenler: davranış aynı kalmalı, public imzalar değişmemeli.":
+      "Claude refactors the module in one call: the behaviour must stay the same and the public signatures must not change.",
+    "Claude küçük turlarla düzenler (en fazla 3 değişiklik turu); testlerden geçmeyen tur geri alınır.":
+      "Claude refactors in small rounds (at most 3 rounds that change the code); a round that fails the tests is undone.",
+    "Bir ajan düzenler, ikinci ajan inceler; inceleyen uygun bulmazsa bir kez geri gönderir.":
+      "One agent refactors, a second agent reviews; if the reviewer disagrees, it sends the change back once.",
+    "İkinci ajan değişikliği okur; davranış ya da imza riski görürse düzenleyene geri gönderir.":
+      "The second agent reads the change; if it sees a risk to the behaviour or the signatures, it sends it back to the refactoring agent.",
+    "Yeni kod, internete kapalı ve salt okunur bir Docker konteynerinde üretilen testlerle çalıştırılır; public fonksiyon ve sınıf imzaları eskisiyle karşılaştırılır.":
+      "The new code runs with the generated tests in a read-only Docker container without internet access; the public function and class signatures are compared with the old ones.",
+    "Önceki deneme kontrolden geçmedi: kod geri alındı, kalan testler Claude'a bildirildi. Modül başına en fazla 3 deneme.":
+      "The previous attempt failed the checks: the code was undone and the failing tests were reported to Claude. At most 3 attempts per module.",
+    "Kod önce ve sonra aynı analizörle ölçülür: karmaşıklık, bilişsel karmaşıklık, bakım kolaylığı, tekrar ve kod kokuları.":
+      "The code is measured before and after with the same analyzer: complexity, cognitive complexity, maintainability, duplication and code smells.",
+    "Modüller import sırasına göre düzenlenir; bir modülün kontrolünde onu import eden modüllerin testleri de koşulur.":
+      "The modules are refactored in import order; the check of a module also runs the tests of the modules that import it.",
+    "Üç yöntem aynı kod ve aynı testlerle ayrı ayrı çalışır; sonuçlar yan yana karşılaştırılır.":
+      "The three approaches run separately on the same code with the same tests; the results are compared side by side.",
+    "Fonksiyon başına ortalama döngüsel karmaşıklık (Radon): her if, döngü ve mantık operatörü koda bir yol ekler. Düşük daha iyi.":
+      "Mean cyclomatic complexity per function (Radon): every if, loop and boolean operator adds a path through the code. Lower is better.",
+    "Kodun okunmasının ne kadar zor olduğu (complexipy): iç içe yapılar daha çok puan alır. Fonksiyon başına ortalama; düşük daha iyi.":
+      "How hard the code is to read (complexipy): nested structures score more. Mean per function; lower is better.",
+    "Bakım kolaylığı indeksi (Radon MI, 0–100), dosyaların satır sayısıyla ağırlıklı ortalaması. Yüksek daha iyi.":
+      "Maintainability index (Radon MI, 0–100), the mean of the files weighted by their lines of code. Higher is better.",
+    "Birbirinin kopyası olan satırların yüzdesi (jscpd). Düşük daha iyi.":
+      "The percentage of lines that are copies of each other (jscpd). Lower is better.",
+    "Analizörün bulduğu kod kokularının sayısı: uzun fonksiyon, derin iç içe yapı, çok parametre, tekrarlanan kod gibi. Düşük daha iyi.":
+      "The number of code smells the analyzer finds, such as long functions, deep nesting, many parameters and duplicated code. Lower is better.",
+    "Bu işte neler yapıldı":
+      "What this job did",
+    "önbellekten: sayılar ilk çalıştırmanın":
+      "from the cache: the numbers are those of the first run",
+    "Düzenlenen modül":
+      "Refactored modules",
+    "Claude denemesi":
+      "Claude attempts",
+    "Docker'da koşulan test":
+      "Tests run in Docker",
+    "Değişen satır":
+      "Changed lines",
+    "İyileşen metrik":
+      "Improved metrics",
+    "toplam":
+      "total",
+    "public imzalar aynı":
+      "public signatures unchanged",
+    "Kabul: yeni kod testlerden ve imza kontrolünden geçti. Geçmeyen modül olduğu gibi kalır.":
+      "Accepted: the new code passed the tests and the signature check. A module that does not pass stays as it was.",
+    "Her deneme yeni bir Claude oturumudur; kontrolden geçmeyen deneme geri alınır. Modül başına en fazla 3.":
+      "Every attempt is a new Claude session; an attempt that fails the checks is undone. At most 3 per module.",
+    "Kabul edilen yeni kod üzerinde, internete kapalı ve salt okunur bir konteynerde; sayılar son denemenindir.":
+      "On the accepted new code, in a read-only container without internet access; the numbers are those of the last attempt.",
+    "Public fonksiyon ve sınıfların adları ve parametreleri eskisiyle karşılaştırılır; kodu kullananlar etkilenmesin.":
+      "The names and parameters of the public functions and classes are compared with the old ones, so code that uses them is not affected.",
+    "Eklenen ve silinen satırlar; aşağıda her değişiklik ayrı ayrı kabul ya da reddedilebilir.":
+      "Lines added and deleted; below, each change can be accepted or rejected on its own.",
+    "5 ana metrikten eşiği aşarak iyileşenler (ADR 003, D20).":
+      "The primary metrics (of 5) that improved past their threshold (ADR 003, D20).",
+    "5 ana metrikten eşiği aşarak iyileşenler (ADR 003, D20); modül başına sayılır.":
+      "The primary metrics (of 5) that improved past their threshold (ADR 003, D20); counted per module.",
     "önce": "before",
     "sonra": "after",
     "Projenin orijinal kodu servisten gelmiyor": "The service does not send the project's original code",
@@ -571,6 +635,15 @@
     [re(`${N} (girdi|çıktı|önbellekten okunan|önbelleğe yazılan)( token)?`),
       (m) => `${num(m[1])} ${TOKEN_KIND[m[2]]}${m[3] ? " tokens" : ""}`],
     [re(`${N} koku`), (m) => plural(m[1], "smell", "smells")],
+    [re(`Pynguin ${N} \\+ Claude ${N} test üretildi`), (m) => `Pynguin ${num(m[1])} + Claude ${num(m[2])} tests generated`],
+    [/^satır kapsamı (\S+?)–(\S+)$/, (m) => `line coverage ${num(m[1])}–${num(m[2])}`],
+    [/^satır kapsamı (.+)$/, (m) => `line coverage ${T(m[1])}`],
+    [re(`orijinal kodda geçmeyen ${N} test atıldı`), (m) => `${plural(m[1], "test", "tests")} that failed on the original code dropped`],
+    [re(`${N} / ${N} modül`), (m) => `${num(m[1])} / ${num(m[2])} modules`],
+    [re(`${N} / ${N} kabul edildi`), (m) => `${num(m[1])} / ${num(m[2])} accepted`],
+    [re(`${N} test`), (m) => plural(m[1], "test", "tests")],
+    [re(`${N} modülde imza değişti`), (m) => `signatures changed in ${plural(m[1], "module", "modules")}`],
+    [re(`\\+${N} / −${N} satır`), (m) => `+${num(m[1])} / −${num(m[2])} lines`],
     [re(`${N} iş sürüyor`), (m) => `${plural(m[1], "job", "jobs")} running`],
     [/^liste (\d+) sn'de bir yenilenir$/, (m) => `the list refreshes every ${m[1]} s`],
     [/^Geçmiş, (\d+) iş sürüyor ya da bekliyor$/, (m) => `History, ${plural(m[1], "job", "jobs")} running or waiting`],
