@@ -30,12 +30,23 @@ const METRIC_INFO = {
   smell_count: "Analizörün bulduğu kod kokularının sayısı: uzun fonksiyon, derin iç içe yapı, çok parametre, tekrarlanan kod gibi. Düşük daha iyi.",
 };
 
-/** A small "i": the note shows on hover and on keyboard focus; screen readers read it as part of the page. */
+/** A small "i": the note shows on hover and on keyboard focus; screen readers read it as part of the page. Near
+    the edge of the window the note moves inward, so it is whole and the page does not scroll sideways. */
 function info(text) {
   if (!text) return null;
-  return el("span", {class: "info", tabindex: "0", role: "note"},
-    el("span", {class: "info-mark", "aria-hidden": "true", text: "i"}),
-    el("span", {class: "info-tip", text}));
+  const tip = el("span", {class: "info-tip", text});
+  const node = el("span", {class: "info", tabindex: "0", role: "note"},
+    el("span", {class: "info-mark", "aria-hidden": "true", text: "i"}), tip);
+  const place = () => {
+    const was = parseFloat(tip.style.getPropertyValue("--shift")) || 0;   // measured where it is, not moved back
+    const r = tip.getBoundingClientRect(), edge = 8, width = document.documentElement.clientWidth; // no scrollbar
+    const left = r.left - was, right = r.right - was;                     // where it is centred on the mark
+    const shift = left < edge ? edge - left : right > width - edge ? width - edge - right : 0;
+    tip.style.setProperty("--shift", `${Math.round(shift)}px`);
+  };
+  node.addEventListener("mouseenter", place);
+  node.addEventListener("focus", place);
+  return node;
 }
 
 /** The lasting line of a step in approachSteps (app.js) and the summary steps. */

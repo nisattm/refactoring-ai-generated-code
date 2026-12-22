@@ -322,10 +322,11 @@ def test_a_last_line_without_line_end_is_not_glued(tmp_path):
     diff = engine.unified_diff(before, after, "m.py")
     assert "-b = 2\n\\ No newline at end of file\n+b = 3\n\\ No newline at end of file\n" in diff
     assert "-b = 2+b = 3" not in diff
-    (tmp_path / "m.py").write_text(before)
-    (tmp_path / "d.patch").write_text(diff)
-    subprocess.run(["git", "apply", "d.patch"], cwd=tmp_path, check=True, capture_output=True)
-    assert (tmp_path / "m.py").read_text() == after                         # git reads it back exactly
+    (tmp_path / "m.py").write_text(before, newline="")           # LF as on Linux, also on Windows
+    (tmp_path / "d.patch").write_text(diff, newline="")
+    subprocess.run(["git", "-c", "core.autocrlf=false", "apply", "d.patch"],   # no CRLF from a Windows setting
+                   cwd=tmp_path, check=True, capture_output=True)
+    assert (tmp_path / "m.py").read_bytes().decode() == after          # git reads it back exactly
     assert engine.unified_diff("x\n", "x\ny\n", "m.py").count("No newline") == 0
 
 

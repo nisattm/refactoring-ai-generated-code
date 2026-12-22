@@ -156,7 +156,8 @@ class UmlJob(engine.Job):
                                           "message": f"none of the {MAX_ATTEMPTS} attempts gave code that parses and "
                                                      "imports; see attempts[]"})
         (self.out / "generated").mkdir(exist_ok=True)
-        (self.out / "generated" / self.filename).write_text(self.result["generated"]["code"], encoding="utf-8")
+        (self.out / "generated" / self.filename).write_text(self.result["generated"]["code"], encoding="utf-8",
+                                                             newline="")
         return self.finish("done")
 
     def check(self, work: Path, module: str, folder: Path) -> dict:

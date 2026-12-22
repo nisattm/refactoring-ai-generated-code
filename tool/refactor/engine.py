@@ -489,7 +489,7 @@ class Orchestration:
         self.verdicts: dict[str, str] = {}      # tool_use id -> APPROVE / REJECT / ?
         self.returns = 0                        # Refactoring calls (within the cap) after a Reviewer answer
         self.answered = False                   # a Reviewer answer came since the last Refactoring call started
-        diff_file.write_text(NO_CHANGES, encoding="utf-8")
+        diff_file.write_text(NO_CHANGES, encoding="utf-8", newline="")
 
     def __call__(self, line: str) -> bool:
         try:
@@ -526,7 +526,8 @@ class Orchestration:
                     self.job.step(self.name, "refactor")
                 self.answered = False
             else:
-                self.diff_file.write_text(unified_diff(self.start, text, self.path) or NO_CHANGES, encoding="utf-8")
+                self.diff_file.write_text(unified_diff(self.start, text, self.path) or NO_CHANGES, encoding="utf-8",
+                                          newline="")
                 self.reviews.append({"id": block.get("id"), "text": text})
                 self.job.step(self.name, "review")
         return False
@@ -752,7 +753,7 @@ class Job:
             self.record["tests"]["modules"][name] = {"files": [f.relative_to(self.tests_root).as_posix() for f in files],
                                                      "summary": summary}
         patch = "".join(self.record["modules"][n].get("diff", "") for n in sorted(self.record["modules"]))
-        (self.out / "diff.patch").write_text(patch, encoding="utf-8")
+        (self.out / "diff.patch").write_text(patch, encoding="utf-8", newline="")
         diffs, codes = {}, {}
         for name, entry in self.record["modules"].items():
             diffs[name] = entry.pop("diff", "")
@@ -824,7 +825,7 @@ class Job:
         self.step(name, "stopper")
         tree = folder / "check"
         copy_code(snapshot, tree)
-        (tree / entry["path"]).write_text(candidate, encoding="utf-8")
+        (tree / entry["path"]).write_text(candidate, encoding="utf-8", newline="")
         original = (self.out / "original" / entry["path"]).read_text(encoding="utf-8")
         interface = signatures.compare(original, candidate)
         files = [f for n in [name, *importers] for f in self.tests_of(n)[0]]
@@ -892,7 +893,7 @@ class Job:
                 return
             if outcome["status"] == "passed":
                 text = outcome["text"]
-                (self.out / "final" / info["path"]).write_text(text, encoding="utf-8")
+                (self.out / "final" / info["path"]).write_text(text, encoding="utf-8", newline="")  # LF stays LF
                 entry["diff"] = unified_diff(start_text, text, info["path"])
                 entry["lines_changed"] = diff_stats(entry["diff"])
                 entry["result"] = "passed"
@@ -917,7 +918,7 @@ class Job:
         def measure() -> None:
             tree = folder / "candidate"
             copy_code(snapshot, tree)
-            (tree / info["path"]).write_text(text, encoding="utf-8")
+            (tree / info["path"]).write_text(text, encoding="utf-8", newline="")
             try:
                 if self.cancelled.is_set():
                     return
@@ -992,7 +993,7 @@ class Job:
                 if result["ok"]:
                     accepted, sentence, feedback = text, ACCEPTED, ""
                 else:
-                    (work / info["path"]).write_text(accepted, encoding="utf-8")
+                    (work / info["path"]).write_text(accepted, encoding="utf-8", newline="")
                     sentence, feedback = REVERTED, result["feedback"]
             if len(rounds) >= MAX_CODE_ROUNDS or (k >= 2 and call["done"] and last_ok):
                 break

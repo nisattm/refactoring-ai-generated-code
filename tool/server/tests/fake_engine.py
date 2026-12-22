@@ -54,7 +54,7 @@ if mode == "done":  # like the engine: the whole code after the run, the refacto
             (out / kept).mkdir(parents=True, exist_ok=True)
             shutil.copy(source, out / kept / source.name)
     for path in (out / "final").rglob("*.py"):
-        path.write_text(path.read_text() + "# refactored\n")
+        path.write_text(path.read_text(encoding="utf-8") + "# refactored\n", encoding="utf-8", newline="")
     # the two measurements (tool/analyzer/evaluate.py --functions), without an architecture as before #292
     for folder, cc in (("measure-before", 12), ("measure-after", 4)):
         (out / folder).mkdir(exist_ok=True)

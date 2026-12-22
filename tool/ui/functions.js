@@ -21,9 +21,15 @@ function fnPair(a, b) {
   return `${text(a)} → ${text(b)}`;
 }
 
+/** A function's name that a narrow column breaks after "_" or "." (validate_ / order), never inside a word. */
+function fnCode(name) {
+  const pieces = String(name || "").split(/(?<=[^_.][_.])(?=[^_.])/);   // _parse_ / row, __init__ whole
+  return el("code", null, pieces.flatMap((piece, i) => (i ? [el("wbr"), piece] : [piece])));
+}
+
 function fnName(change, project) {
   return el("span", {class: "fn-name"},
-    el("code", {text: change.unit}),
+    fnCode(change.unit),
     project && change.module ? el("span", {class: "muted small fn-module", "data-no-i18n": "", text: change.module}) : null);
 }
 
@@ -31,7 +37,7 @@ function fnName(change, project) {
 function fnParts(parts, long) {
   if (!Array.isArray(parts) || !parts.length) return null;
   return el("span", {class: "fn-parts"}, parts.map((p, i) => el("span", {class: "fn-part"},
-    el("code", {text: p.unit}), " ", el("span", {class: "muted", text: long ? `(karar yolu ${INTEGER.format(p.cc)})` : `(${INTEGER.format(p.cc)})`}),
+    fnCode(p.unit), " ", el("span", {class: "muted", text: long ? `(karar yolu ${INTEGER.format(p.cc)})` : `(${INTEGER.format(p.cc)})`}),
     i < parts.length - 1 ? ", " : "")));
 }
 
