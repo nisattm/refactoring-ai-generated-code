@@ -1,0 +1,42 @@
+classDiagram
+    direction LR
+    class Book {
+        +str isbn
+        +str title
+        +str author
+        +bool available
+        +checkout() None
+        +give_back() None
+    }
+    class Member {
+        +str member_id
+        +str name
+        +list~Loan~ loans
+        +can_borrow() bool
+    }
+    class Student {
+        +str school
+        +can_borrow() bool
+    }
+    class Loan {
+        +Book book
+        +Member member
+        +date due
+        +is_overdue(today: date) bool
+        +fine(today: date) float
+    }
+    class Library {
+        +dict books
+        +dict members
+        +add_book(book: Book) None
+        +add_member(member: Member) None
+        +lend(isbn: str, member_id: str, today: date) Loan
+        +receive(loan: Loan, today: date) float
+        +overdue_loans(today: date) list~Loan~
+    }
+    Member <|-- Student
+    Library "1" o-- "*" Book : stocks
+    Library "1" o-- "*" Member : registers
+    Loan --> Book
+    Loan --> Member
+    Library ..> Loan : creates

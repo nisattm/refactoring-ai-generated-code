@@ -97,8 +97,8 @@ Cevap `202` + `UmlJob`; durum `GET /api/uml-jobs/{job_id}` ile alınır (arayüz
   "generated": {"filename": "library.py", "code": "…"},
   "architecture": {"schema_version": 1, "modules": […], "classes": […], "functions": […]},
   "conformance": {
-    "score": 97, "found": 34, "expected": 35,
-    "parts": [{"name": "Sınıflar", "found": 5, "expected": 5}, {"name": "Metotlar", "found": 10, "expected": 11}],
+    "score": 98, "found": 44, "expected": 45,
+    "parts": [{"name": "Sınıflar", "found": 5, "expected": 5}, {"name": "Metotlar", "found": 10, "expected": 11}, "…"],
     "missing": ["Library.overdue_loans()"],
     "extra": [["metot", "Library._find_book()"]]
   },
@@ -108,7 +108,7 @@ Cevap `202` + `UmlJob`; durum `GET /api/uml-jobs/{job_id}` ile alınır (arayüz
 
 - `status`: `queued`, `running`, `done`, `failed`; `attempt` 1–3 (kod diyagrama uymazsa ya da import edilemezse eksikler söylenerek yeniden denenir).
 - `architecture`: üretilen kodun mimarisi, 3.4.1'deki biçim; arayüz diyagramla yan yana çizer.
-- `conformance`: İlay'ın uyum skoru (#294). Yoksa arayüz kendisi sayar (sınıf, alan, metot, kalıtım, ilişki; adlara göre) ve bunun "ekranın sayımı" olduğunu yazar. `parts[].name` ekranda olduğu gibi gösterilir.
+- `conformance`: İlay'ın uyum skoru (#294, `tool/analyzer/uml.py`): `conformance(parse(uml)["architecture"], structure.extract({dosya: kod}))`; yalnızca standart kütüphane. `score` = diyagramdaki öğelerden kodda bulunanların yüzdesi; her sınıf, alan, metot, parametre listesi, kalıtım ve ilişki bir öğedir; eksik varken 100 olmaz. `extra` listelenir ama skoru düşürmez (kodun yardımcı metotlara ihtiyacı vardır). Adlar büyük/küçük harfe ve alt çizgiye bakmadan karşılaştırılır (`dueDate` = `due_date`, `balance` = `_balance`); türler karşılaştırılmaz. `parse` anlaşılmayan satırları `problems: [{line, text}]` ile verir. Yoksa arayüz kendisi sayar (sınıf, alan, metot, kalıtım, ilişki; adlara göre) ve bunun "ekranın sayımı" olduğunu yazar. `parts[].name` ekranda olduğu gibi gösterilir.
 - `failed` ise `error: {code, message}` (5. bölüm).
 - "Değerlendir ve refactor et" kodu her zamanki `POST /api/submissions`'a gönderir; ayrı bir uç gerekmez.
 
@@ -169,7 +169,7 @@ Doldurulan yer: analizör (İlay). Servis yalnızca saklar ve döner.
 - `problem_score_version`: formül değişince artar; önbellek anahtarına girer.
 - `problem_score_parts` iki biçimde gelir: fonksiyonda `cc`, `cognitive`, `smells`, `duplication`; modülde `functions` (fonksiyon puanlarının 5'i aşan kısımlarının toplamı), `duplication`, `module_smells` (bkz. bölüm 7).
 - `suggested_modules`: zip'te `problem_score`'u 0'dan büyük en sorunlu 3 seçilebilir modül, toplamları seçim sınırını (3.000 satır) aşmayacak şekilde (sığmayan modül atlanır, sıradaki denenir); hiçbiri 0'dan büyük değilse ya da değerlendirme çalışmadıysa en uzun modüller. Tek dosyada o modül.
-- Değerlendirme alanları (`metrics`, `sloc`, modül başına `metrics`, `smells`, `smell_counts`, `problem_score`, `problem_score_parts`, `hotspots`) `tool/analyzer` tarafından doldurulur (`TOOL_ANALYZER`: `auto` varsayılan, `docker`, `local`, `none`). Değerlendirme çalışmazsa başvuru yine `201` döner, alanlar boş kalır ve `evaluation_error` nedeni söyler. Modül adları ve satırları servisin (motorun `codemap` kuralları) listesinden gelir; `__init__.py` ölçülür ama modül değildir.
+- Değerlendirme alanları (`metrics`, `sloc`, modül başına `metrics`, `smells`, `smell_counts`, `problem_score`, `problem_score_parts`, `hotspots`, `architecture`) `tool/analyzer` tarafından doldurulur (`TOOL_ANALYZER`: `auto` varsayılan, `docker`, `local`, `none`). Değerlendirme çalışmazsa başvuru yine `201` döner, alanlar boş kalır ve `evaluation_error` nedeni söyler. Modül adları ve satırları servisin (motorun `codemap` kuralları) listesinden gelir; `__init__.py` ölçülür ama modül değildir.
 - `imports`: modülün import ettiği, aynı projedeki modüller (paralel çalıştırma kararı için).
 - `original_code`: yalnızca tek dosyada ve yalnızca `GET /api/submissions/{submission_id}` yanıtında; dosyanın gönderildiği hali. Sonuç ekranı değişiklikleri tek tek seçmek için bunu kullanır, böylece başka bir sekmede ya da sayfa yenilendikten sonra da seçim yapılabilir.
 
@@ -273,30 +273,80 @@ Doldurulan yer: motorun genel giriş noktası (Fatima) ve hafif ölçüm.
 - `cost.usd`: Max hesabında gerçek ödeme değil, API fiyatıyla tahmin (deneylerdeki gibi).
 - `multiagent` (yalnızca Multi-Agent'ta, modülün son denemesi için): `{"findings": "evaluation" | "measurement", "returns": 0 | 1, "verdicts": ["REJECT", "APPROVE"], "stopped_at_cap": false, "kept_round": 2}`. `findings`: yer listesinin kaynağı (değerlendirme ekranı ya da motorun kendi ölçümü); `returns`: Reviewer'dan sonra yapılan Refactoring çağrıları (en fazla 1); `verdicts`: Reviewer'ın cevapları sırayla (`?`: ikisiyle de başlamayan cevap); `kept_round`: `final`'e yazılan tur, yoksa `null`. Multi-Agent'ta `seconds.refactor` bütün orkestratör çağrısıdır (Reviewer dahil).
 
-### 3.4.1 `architecture` (mimari, taslak; #292, #291, #297)
+### 3.4.1 `architecture` (mimari; #292, #291, #297)
 
-Ekranların önce/sonra mimari görünümü için. `Submission.architecture` gönderilen kodun tamamı (önce), `RunResult.architecture` o yaklaşımın koşusundan sonraki kodun tamamı (`final` klasörü, sonra). Şema İlay'ın analizci çıktısıyla kesinleşecek; ekranlar şimdilik bu taslağı okuyor. Alan yoksa ekran mimari panelini göstermez.
+Ekranların önce/sonra mimari görünümü için; `tool/analyzer/structure.py` koddan çıkarır (sözdizimi ağacı, yalnızca standart kütüphane; kod çalıştırılmaz, LLM yok). `Submission.architecture` gönderilen kodun tamamı (önce): değerlendirmeyle birlikte gelir. `RunResult.architecture` o yaklaşımın koşusundan sonraki kodun tamamı (`final` klasörü, sonra): motorun `measure-after/evaluation.json` dosyasındaki `architecture` alanı. Alan yoksa ekran mimari panelini göstermez.
 
 ```json
 {"schema_version": 1,
  "modules": [{"name": "clinic.billing", "path": "clinic/billing.py", "imports": ["clinic.models"]}],
  "classes": [{"id": "clinic.scheduling.Schedule", "name": "Schedule", "module": "clinic.scheduling",
-              "bases": [], "fields": ["patients", "doctors"],
+              "line": 11, "stereotype": null,
+              "bases": [], "fields": ["patients", "doctors"], "field_types": {"patients": "dict[str, Patient]"},
               "methods": [{"name": "book", "signature": "(self, patient_id: str, day: int) -> str"}],
-              "uses": ["clinic.models.Appointment"]}],
- "functions": [{"module": "clinic.billing", "name": "visit_fee", "signature": "(appointment: Appointment) -> float"}]}
+              "uses": ["clinic.models.Appointment"],
+              "relations": [{"to": "clinic.models.Appointment", "kind": "association"}]}],
+ "functions": [{"module": "clinic.billing", "name": "visit_fee", "signature": "(appointment: Appointment) -> float"}],
+ "calls": {"clinic.billing.make_invoice": {"lines": 39, "calls": ["clinic.billing.visit_fee"]}},
+ "cycles": [],
+ "unparsable": []}
 ```
 
-- `imports`: projenin kendi modüllerinden import edilenler (standart kütüphane ve dışarıdakiler yok).
+- `imports`: projenin kendi modüllerinden import edilenler (standart kütüphane ve dışarıdakiler yok). Yalnızca klasörü paket yapan boş `__init__.py` modül olarak gösterilmez.
 - `bases`: projede tanımlı bir sınıfsa onun `id`'si, değilse yazıldığı gibi ad (`ValueError`).
 - `uses`: sınıfın gövdesinde adı geçen, projede tanımlı başka sınıfların `id`'leri; üst sınıflar hariç.
-- `fields`: sınıf düzeyinde atananlar ve `self.x = …` ile atananlar.
+- `relations`: `uses` ile aynı sınıflar, türüyle: `composition` (nesneyi kendi oluşturup alanında tutar), `association` (alanında tutar), `dependency` (yalnızca kullanır).
+- `stereotype`: `enumeration`, `interface` (`Protocol`), `abstract`, `dataclass` ya da `null`.
+- `fields`: sınıf düzeyinde atananlar ve `self.x = …` ile atananlar. `field_types`: türü yazılmış olan ya da belli olan alanlar.
 - `functions`: modül düzeyindeki fonksiyonlar. Metotlar `classes[].methods` içinde.
+- `calls`: her fonksiyon ve metodun satır sayısı ve projeden adıyla çağırdıkları (bölünen fonksiyonları bulmak için).
+- `cycles`: birbirini döngü halinde import eden modül grupları. `unparsable`: ayrıştırılamayan dosyalar; kalanı yine okunur.
 - İmzalar `ast.unparse` ile yazılır; aynı kod her zaman aynı çıktıyı verir.
 
-Önce/sonra farkını ekran kendisi çıkarır (sınıf `id`'si, metot ve fonksiyon adı, imza). Analizcinin #292'de vereceği fark (bölünen sınıf, kırılan döngü) gelince ekran onu da gösterebilir.
+Mermaid `classDiagram` metni: `structure.mermaid(architecture)` ya da `python tool/analyzer/structure.py <kod> --mermaid`. Mermaid'in varsayılan metin sınırı 50.000 karakterdir; LMS'in tamamı bunu aşar.
 
-Örnek veri: `python tool/dev/architecture_sample.py <TOOL_DATA> <job_id>` bitmiş bir işin `submission.json` ve `job.json` dosyalarına bu alanı yazar (yalnızca standart kütüphane, kodu çalıştırmaz). Geçicidir; analizci ve servis alanı verince silinir.
+Örnek veri: `python tool/dev/architecture_sample.py <TOOL_DATA> <job_id>` bitmiş bir işin `submission.json` ve `job.json` dosyalarına bu alanı yazar (yalnızca standart kütüphane, kodu çalıştırmaz). Geçicidir; servis `RunResult.architecture` alanını verince silinir.
+
+### 3.4.2 `comparison` (önce/sonra farkı, taslak; #293, #292, #298)
+
+`tool/analyzer/compare.py`, `compare(before, after)`: motorun zaten yazdığı iki `evaluation.json`'dan (`measure-before/`, `measure-after/`) hesaplar; yeni ölçüm yapmaz, yalnızca standart kütüphane kullanır. Önerilen yer: `RunResult.comparison` (motor ya da servis doldurur; Fatima ve Işıl'la kesinleşecek).
+
+```json
+{"schema_version": 1,
+ "functions": {
+   "counts": {"before": 12, "after": 17, "improved": 3, "worse": 0, "changed": 1, "same": 8, "added": 5, "removed": 0, "moved": 0},
+   "worst_before": {"…": "changes[] öğesi: gönderilen kodun en sorunlu fonksiyonu ve son hali"},
+   "most_improved": [{"module": "shop", "path": "shop.py", "unit": "validate", "line": 12, "status": "improved", "gain": 24.5,
+                      "before": {"cc": 21, "cognitive": 30, "lines": 64, "params": 2, "nesting": 4, "problem_score": 39, "smells": ["S01"]},
+                      "after":  {"cc": 6, "cognitive": 5, "lines": 18, "params": 2, "nesting": 1, "problem_score": 14.5, "smells": []},
+                      "split_into": [{"module": "shop", "unit": "_check_items", "cc": 7, "cognitive": 6, "lines": 20}]}],
+   "highest": {"before": {"cc": 21, "cognitive": 30, "lines": 64}, "after": {"cc": 7, "cognitive": 6, "lines": 20}},
+   "distribution": {"cc": [{"from": 0, "to": 5, "before": 8, "after": 13}, {"from": 21, "to": null, "before": 1, "after": 0}],
+                    "cognitive": []},
+   "changes": []},
+ "smells": [{"id": "S01", "name": "Long function", "name_tr": "Uzun fonksiyon", "before": 1, "after": 0}],
+ "architecture": {
+   "modules": {"added": [], "removed": []},
+   "classes": {"added": [], "removed": [], "changed": [{"id": "shop.Cart", "methods_added": ["_total"]}],
+               "split": [{"from": "shop.Report", "into": ["shop.Painter", "shop.Reader"], "moved": ["draw", "read"]}]},
+   "functions": {"added": ["shop._check_items"], "removed": [], "changed": [], "split": [{"from": "shop.validate", "into": ["shop._check_items"]}]},
+   "imports": {"added": [], "removed": [["shop", "db"]]},
+   "uses": {"added": [], "removed": []},
+   "cycles": {"before": 1, "after": 0, "broken": [["db", "shop"]], "new": []}}}
+```
+
+(Sayılar örnektir.)
+
+- `status`: `improved` / `worse` (sorun puanı düştü / yükseldi), `changed` (puan aynı, değerlerden biri farklı), `added`, `removed`. Değişmeyen fonksiyonlar yalnızca `counts.same`'de sayılır, `changes`'te yoktur.
+- Eşleştirme modül ve tam ada göredir. Adı bir yerde kaybolup tek bir başka yerde çıkan fonksiyon taşınmış sayılır (`moved_from`).
+- `most_improved`: sorun puanı en çok düşen 5 fonksiyon. `gain`: düşüş.
+- `split_into`: fonksiyon kısaldıysa ve yalnızca onun çağırdığı yeni fonksiyonlar varsa, bunlar ve kendi değerleri. **Ekranda birlikte gösterilmeli:** bir fonksiyon bölününce ortalama kendiliğinden düşer; parçaların değerleri karmaşıklığın nereye gittiğini gösterir. Birden çok eski fonksiyonun çağırdığı yeni fonksiyon ortak yardımcıdır, parça sayılmaz.
+- `highest`: bütün koddaki en yüksek değerler. `distribution`: her gruptaki fonksiyon sayısı (`to: null`: üst sınır yok); 10 ve 15 analizörün eşikleridir (ADR 003).
+- `classes.split`: bir sınıfın en az 2 metodu yeni sınıflara taşındıysa. Adı değişen sınıf bölünmüş sayılmaz.
+- `cycles.broken` / `new`: kaybolan ve yeni oluşan import döngüleri. Büyüyen ya da küçülen bir döngü ikisinde de görünür.
+- Bir ölçüm eksikse ilgili bölüm `null` olur.
+
+**Deneme (22 Aralık):** LMS'in başlangıç kodu ile Hafta 7'nin Multi-Agent sonucu (`exp/multiagent/mm03/final`): 5 ana metrikteki değişim Hafta 7 özetiyle aynı; en sorunlu fonksiyon `lms.audit.importer._check_consistency` CC 36 → 4 (9 parçaya bölündü, parçaların en yükseği 10); en yüksek CC 36 → 17; 1 import döngüsü kırıldı.
 
 ### 3.5 `JobSummary` (geçmiş listesi)
 
@@ -397,7 +447,7 @@ modül puanı     = Σ max(0, fonksiyon puanı − 5) + (fonksiyonların dışı
 
 | Bölüm | Sahibi |
 |---|---|
-| `Submission` (metrikler, smell'ler ve ad tablosu, `hotspots`, `problem_score`, `suggested_modules`, `imports`) | İlay |
+| `Submission` (metrikler, smell'ler ve ad tablosu, `hotspots`, `problem_score`, `suggested_modules`, `imports`, `architecture`), `comparison` (3.4.2), `conformance` (2.3) | İlay |
 | `tests` | Şevval |
 | `RunResult` (`outcome`, `attempts`, `diff`, `before/after`, `signature_check`, `cost`, `seconds`) | Fatima |
 | Uçlar, `Job`, durumlar, SSE olayları, önbellek, geçmiş, `Health` | Işıl |

@@ -51,6 +51,32 @@ On the trial code the clinic modules come out as scheduling (70) > billing (41) 
 
 `names.py`: `name` in English (API, the model's findings, documents; as in `docs/smell-catalog.md`, but S01 is "Long function"), `name_tr` for the Turkish screens.
 
+## Structure, before and after, UML
+
+Three files that need only the standard library, so the engine and the service can import them without the image. None of them runs the code or asks an LLM.
+
+| File | Gives | Issue |
+|---|---|---|
+| `structure.py` | `extract(files)`: modules, classes, relations, imports, cycles; `mermaid(architecture)`; `diff(before, after)` | #292 |
+| `compare.py` | `compare(before, after)` of two `evaluation.json`: every function before and after, most improved, distribution, smells by type, the architecture's `diff` | #293 |
+| `uml.py` | `parse(text)`: a Mermaid or PlantUML class diagram; `conformance(diagram, code)`: score 0–100 | #294 |
+
+```sh
+python tool/analyzer/structure.py tool/samples/project --mermaid
+python tool/analyzer/compare.py <job>/measure-before/evaluation.json <job>/measure-after/evaluation.json
+python tool/analyzer/uml.py tool/samples/uml/library.mmd library.py
+```
+
+The formats are in `docs/tool-api.md`: 3.4.1 (`architecture`), 3.4.2 (`comparison`), 2.3 (`conformance`). `evaluate.py` writes `architecture` into every evaluation, so `Submission.architecture` is filled and the engine's two measurements already hold what `compare` needs.
+
+Checked on 22 December: on the LMS the structure has the 484 classes and the one import cycle of the baseline measurement; for the final code of the Week 7 Multi-Agent run (`exp/multiagent/mm03/final`) the comparison shows the changes of the Week 7 summary. The Mermaid text of the trial code was read by Mermaid's own parser without an error.
+
+Limits:
+
+- Names are followed through imports, not through values: `x = make(); x.run()` is no call of `run`, and a class that is only created through a factory is no relation.
+- A diagram is compared by class name. If the code has two classes of the same name in different modules, the first one counts.
+- `split` is a rule, not a proof: it goes by who calls the new functions and whether the old one is shorter.
+
 ## In the service
 
 One function for the service (`tool/server/app.py` calls it for a pasted or uploaded file and for a zip):
