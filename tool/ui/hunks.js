@@ -189,20 +189,26 @@ function hunkPicker(file, original, modified, tested) {
         // their clicks.
         right.changeViewZones((zone) => {
           for (const id of zones) zone.removeZone(id);
-          zones = spots.map((spot) => zone.addZone({afterLineNumber: spot.start, heightInPx: 28, domNode: el("div")}));
+          // ordinal 0: before the zone of the deleted lines that the inline view (a narrow screen) puts after the same
+          // line (Monaco's default ordinal is 10000), so the room and its buttons come first and never cover a deleted
+          // line (#301, P4); the line numbers of both sides stay aligned.
+          zones = spots.map((spot) => zone.addZone({afterLineNumber: spot.start, heightInPx: 28, domNode: el("div"),
+                                                    ordinal: 0}));
         });
         for (const widget of widgets) right.removeContentWidget(widget);
         const lastLine = right.getModel().getLineCount();
         widgets = spots.map((spot, i) => {
           // Monaco sets display: block on the widget's own node, so the row of controls is a box inside it
           const domNode = el("div", null, el("div", {class: `hunk-zone${states[i] === undefined ? "" : " is-decided"}`}, controls(i, states[i], false)));
-          const below = spot.start + 1 > lastLine; // room after the last line: the widget goes below it
+          // the room follows line spot.start: the widget goes right below that line, so it stands in the room and not
+          // above the new lines (the inline view puts the deleted lines between the two); a change at the very top
+          // has its room before line 1
+          const below = spot.start >= 1 && spot.start <= lastLine;
           const id = `hunk-widget-${++hunkWidgetCount}`;
           const widget = {
             getId: () => id,
             getDomNode: () => domNode,
-            getPosition: () => ({position: {lineNumber: below ? Math.max(1, spot.start) : spot.start + 1, column: 1},
-                                 preference: [below ? BELOW : ABOVE]}),
+            getPosition: () => ({position: {lineNumber: below ? spot.start : 1, column: 1}, preference: [below ? BELOW : ABOVE]}),
           };
           right.addContentWidget(widget);
           return widget;

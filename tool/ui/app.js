@@ -474,7 +474,7 @@ function showEvaluation(submission, code) {
 
   const metrics = submission.metrics && typeof submission.metrics === "object" ? submission.metrics : null;
   $("eval-metrics").replaceChildren(...METRICS.map((metric) => el("div", {class: "metric"},
-    el("div", {class: "metric-name", text: metric.name}),
+    el("div", {class: "metric-name"}, metric.name, info(METRIC_INFO[metric.key])), // work.js
     el("div", {class: "metric-value", text: number(metrics ? metrics[metric.key] : null, metric)}),
     el("div", {class: "metric-note", text: `${metric.note}, ${metric.higherIsBetter ? "yüksek" : "düşük"} daha iyi`}),
     metrics && isNumber(metrics[metric.key]) ? renderMeaning(metric, metrics[metric.key]) : null))); // metrics.js
@@ -498,6 +498,10 @@ function showEvaluation(submission, code) {
   const notMeasured = unsupported ? "Desteklenmeyen kod ölçülmez." : "Ölçüm yok.";
   renderHotspots(hotspots, metrics ? "Fonksiyon bulunmadı." : notMeasured);
   renderSmells(submission, metrics ? "Kod kokusu bulunmadı." : notMeasured);
+
+  // architecture.js (#297): classes, functions and module dependencies of the code as it was sent
+  const architecture = renderArchitecture(submission.architecture, [], {title: "Mimari"});
+  $("eval-architecture").replaceChildren(...(architecture ? [architecture] : []));
 
   updateRefactor();
   showChoice(); // compare.js: one approach, or the three of a comparison
@@ -605,10 +609,10 @@ function renderSmells(submission, emptyText) {
   }
   const rows = smells.map((smell) => {
     const row = el("tr", {class: isNumber(smell.line) ? "is-clickable" : null, tabindex: isNumber(smell.line) ? "0" : null},
-      el("td", null, el("code", {text: smell.id || ""})),
+      el("td", {class: "id"}, el("code", {text: smell.id || ""})), // ids and rules never break ("S1 / 1", #301)
       // name_tr: İlay's Turkish names; name stays English (data-en: shown by i18n.js in English)
       el("td", {text: smell.name_tr || smell.name || "", "data-en": smell.name_tr && smell.name ? smell.name : null}),
-      el("td", {text: smell.rule || ""}),
+      el("td", {class: "id", text: smell.rule || ""}),
       el("td", null, project && smell.path ? el("span", {class: "module-path"}, breakable(smell.path)) : null,
          smell.unit || (project ? "" : smell.path) || ""),
       el("td", {class: "num", text: isNumber(smell.line) ? smell.line : ""}));
@@ -891,14 +895,15 @@ function renderProgress() {
     : {label: testState === "done" ? "Testler hazır" : "Testler üretiliyor", state: testState,
        detail: coverage.length ? `Satır kapsamı ${coverage.map((c) => number(c, {percent: true})).join(", ")}`
          : testState === "error" ? "Test üretimi başarısız"
-         : testState === "pending" && finished ? "bilgi gelmedi" : ""},
+         : testState === "pending" && finished ? "bilgi gelmedi" : "",
+       about: STEP_ABOUT.tests}, // work.js: what the step does
   ];
   const compared = isCompareJob(state.job);
   if (compared) steps.push(compareSummaryStep(finished)); // compare.js: every approach has its own lane
   else if (project) steps.push(modulesSummaryStep(finished, approachesOf(state.job)[0])); // project.js
   else steps.push(...approachSteps(progress, finished, approachesOf(state.job)[0]));
   steps.push({label: "Bitti", state: !finished ? "pending" : finished === "done" ? "done" : "error",
-              detail: finished && finished !== "done" ? STATUS_TEXT[finished] : ""});
+              detail: finished && finished !== "done" ? STATUS_TEXT[finished] : "", about: STEP_ABOUT.done});
   if (finished) {
     for (const item of steps) if (item.state === "active") item.state = "done";
   }
@@ -920,33 +925,38 @@ function approachSteps(progress, finished, approach) {
   const steps = [
     {label: step === "refactor" && progress.returned ? "Düzenleme (inceleme geri gönderdi)" : "Düzenleme",
      state: step === "refactor" ? "active" : afterRefactor ? "done" : "pending",
-     detail: [progress.module, step === "refactor" && progress.attempt > 1 && `deneme ${progress.attempt}`].filter(Boolean).join(" · ")},
+     detail: [progress.module, step === "refactor" && progress.attempt > 1 && `deneme ${progress.attempt}`].filter(Boolean).join(" · "),
+     about: refactorAbout(approach)},
   ];
   if (approach === "multiagent" || progress.reviewed) {
     const sentBack = step === "refactor" && progress.returned;
     steps.push({label: "İnceleme",
                 state: step === "review" ? "active"
                   : sentBack || (unknown && progress.reviewed) || ["waiting_tests", "stopper", "module_done"].includes(step) ? "done" : "pending",
-                detail: step === "review" ? "ikinci ajan inceliyor" : sentBack ? "geri gönderdi" : ""});
+                detail: step === "review" ? "ikinci ajan inceliyor" : sentBack ? "geri gönderdi" : "", about: STEP_ABOUT.review});
   }
   if (unknown) steps.push({label: `Adım: ${step}`, state: "active", detail: progress.module || ""});
   steps.push({label: "Kontrol", state: step === "waiting_tests" || step === "stopper" ? "active" : step === "module_done" ? "done" : "pending",
               detail: step === "waiting_tests" ? "üretilen testler bekleniyor"
                 : step === "stopper" ? "testler ve imza"
-                : step === "module_done" ? OUTCOME_TEXT[progress.outcome] || "" : ""});
+                : step === "module_done" ? OUTCOME_TEXT[progress.outcome] || "" : "",
+              about: STEP_ABOUT.stopper});
   if (progress.attempt > 1) {
-    steps.push({label: `Deneme ${progress.attempt}/3`, state: finished ? "done" : "active", detail: "önceki deneme geri alındı"});
+    steps.push({label: `Deneme ${progress.attempt}/3`, state: finished ? "done" : "active", detail: "önceki deneme geri alındı",
+                about: STEP_ABOUT.retry});
   }
   return steps;
 }
 
-function renderStepList(list, steps) {
+/** `about` (work.js): what the step does, a lasting line under it; off in the narrow lanes of a comparison. */
+function renderStepList(list, steps, {about = true} = {}) {
   const stateText = {pending: "bekliyor", active: "sürüyor", done: "tamam", error: "sorun"};
   list.replaceChildren(...steps.map((item) => el("li", {class: `step is-${item.state}`},
     el("span", {class: "step-dot", "aria-hidden": "true"}),
     el("span", {class: "step-label", text: item.label}),
     el("span", {class: "visually-hidden", text: ` (${stateText[item.state]})`}),
-    item.detail ? el("span", {class: "step-detail", text: item.detail}) : null)));
+    item.detail ? el("span", {class: "step-detail", text: item.detail}) : null,
+    about && item.about ? el("span", {class: "step-about", text: item.about}) : null)));
 }
 
 let cancelArmed = null;
@@ -1035,14 +1045,20 @@ async function showResult(job) {
     } catch { /* the result is shown without it */ }
   }
   if (render !== state.renders || state.screen !== "result") return; // the screen changed while waiting
+  // architecture.js (#297): before → after, under the results
+  const architecture = () => { const panel = renderResultArchitecture(job, submission); if (panel) container.append(panel); };
+  const work = renderWorkSummary(job); // work.js: "Bu işte neler yapıldı"
+  if (work) container.append(work);
   if (isProjectJob(job)) {
     container.append(projectDownloads(job));
     renderProjectResult(job, container, submission); // project.js: a list of modules, each opens its result
+    architecture();
     return;
   }
   const original = (submission && typeof submission.original_code === "string") ? submission.original_code : storedCode(job.submission_id);
   if (isCompareJob(job)) {
     renderCompare(job, container, original); // compare.js: three cards side by side
+    architecture();
     return;
   }
   const oneModule = runs.length === 1 && (runs[0].modules || []).length === 1;
@@ -1054,6 +1070,7 @@ async function showResult(job) {
     const notes = renderRunNotes(run);
     if (notes) container.append(notes);
   }
+  architecture();
 }
 
 /** Links to the whole project after each finished run, as a zip (GET /api/jobs/{id}/runs/{approach}/code.zip):
@@ -1106,22 +1123,24 @@ function renderModule(job, run, module, original) {
     card.append(el("div", {class: "banner warn", text: `Uyarı: ${WARNING_TEXT[other] || other}`}));
   }
 
-  if (outcome === "accepted") {
-    card.append(renderDiff(module, file, original));
-  } else {
+  if (outcome !== "accepted") {
     card.append(el("div", {class: "banner bad reason-box"},
       el("strong", {text: `${OUTCOME_TEXT[outcome] || "Sonuç"}: `}),
       el("span", {text: REASON_TEXT[module.reason] || (module.reason ? `Neden: ${module.reason}` : "Neden bildirilmedi.")})));
   }
 
+  // what changed comes first, the long diff last (#301: the metrics were below a diff of ~670 px, out of the first view)
   if (outcome === "accepted") card.append(renderMetricChanges(module.before, module.after, worse)); // else the code is unchanged
+  const charts = outcome === "accepted" ? renderModuleCharts(module, worse) : null; // charts.js (#298)
   // a module that was not accepted: the stopper facts are those of its last attempt, if any attempt reached the stopper
   const checks = outcome === "accepted" ? [renderTests(module, tests, false), renderSignature(module.signature_check, false)]
     : stopperRan(module) ? [renderTests(module, tests, true), renderSignature(module.signature_check, true)]
     : [fact("Kontrol", el("p", {class: "muted", text: "Hiçbir deneme kontrole ulaşmadı."}))];
+  if (charts) card.append(charts);
   card.append(el("div", {class: "facts"}, checks, renderTimes(module.seconds), renderCost(module.cost)));
   const smells = renderSmellCounts(module.smells_before, module.smells_after);
   if (smells) card.append(smells);
+  if (outcome === "accepted") card.append(renderDiff(module, file, original));
   return card;
 }
 
@@ -1134,7 +1153,7 @@ function renderMetricChanges(before, after, worse) {
     const kind = flagged ? "worse" : change ? change.kind : null;
     const verdict = {better: "iyileşti", worse: "kötüleşti", same: "değişmedi"}[kind] || "";
     row.append(el("div", {class: `metric ${kind ? "is-" + kind : ""}`},
-      el("div", {class: "metric-name", text: metric.name}),
+      el("div", {class: "metric-name"}, metric.name, info(METRIC_INFO[metric.key])), // work.js
       el("div", {class: "metric-pair"},
         el("span", {class: "before", text: number(a, metric)}), el("span", {class: "arrow", text: " → "}),
         el("span", {class: "after", text: number(b, metric)})),
