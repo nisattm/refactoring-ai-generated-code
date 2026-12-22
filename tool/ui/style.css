@@ -945,6 +945,9 @@ a.button.primary:hover { background: var(--accent-hover); border-color: var(--ac
 .metric-guide { margin-top: 0.3rem; }
 .metric-guide summary { cursor: pointer; color: var(--accent-fg); font-size: 11.5px; }
 .metric-guide p { margin: 0.3rem 0 0; color: var(--muted); line-height: 1.45; }
+@media (max-width: 1000px) { /* a ruler of four grades needs ~15rem, or "karmaşık" breaks in the middle */
+  .metric-row:has(.metric-meaning) { grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); }
+}
 @media (max-width: 520px) {
   .metric-row:has(.metric-meaning) { grid-template-columns: minmax(0, 1fr); } /* the ruler needs the width */
 }
@@ -1116,15 +1119,19 @@ table.chart-table td { font-family: var(--mono); font-variant-numeric: tabular-n
   text-transform: none; letter-spacing: 0;
 }
 .info:hover .info-mark, .info:focus-visible .info-mark { border-color: var(--accent-fg); color: var(--accent-fg); }
-.info-tip { /* read by screen readers in place; shown on hover and keyboard focus */
-  position: absolute; z-index: 20; left: 50%; bottom: calc(100% + 6px); transform: translateX(-50%);
-  width: max-content; max-width: 18rem; padding: 0.45rem 0.6rem;
-  background: var(--surface-3); border: 1px solid var(--border-strong); color: var(--text);
-  font: 400 12px/1.45 var(--sans); text-transform: none; letter-spacing: 0; text-align: left; white-space: normal;
-  opacity: 0; pointer-events: none; transition: opacity 0.12s;
+/* read by screen readers in place; hidden it takes 1px, so a note near the edge never widens the page */
+.info-tip {
+  position: absolute; left: 50%; bottom: calc(100% + 6px); width: 1px; height: 1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap; pointer-events: none;
 }
-.info:hover .info-tip, .info:focus .info-tip { opacity: 1; }
-@media (prefers-reduced-motion: reduce) { .info-tip { transition: none; } }
+/* shown on hover and keyboard focus; --shift (work.js) keeps it inside the window */
+.info:hover .info-tip, .info:focus .info-tip {
+  /* centred on the mark; --shift moves it by layout (right), so the page's scroll width follows at once */
+  z-index: 20; left: auto; right: calc(50% - var(--shift, 0px)); transform: translateX(50%);
+  width: max-content; max-width: min(18rem, calc(100vw - 40px)); height: auto; overflow: visible; clip-path: none;
+  padding: 0.45rem 0.6rem; background: var(--surface-3); border: 1px solid var(--border-strong); color: var(--text);
+  font: 400 12px/1.45 var(--sans); text-transform: none; letter-spacing: 0; text-align: left; white-space: normal;
+}
 
 .panel.work { margin-bottom: 1rem; }
 .work-tests { margin: 0 0 0.5rem; }
@@ -1171,8 +1178,8 @@ table.fn-table thead th { border-top: none; font-size: 11px; font-weight: 500; c
 table.fn-table tbody th { font-weight: 400; }
 table.fn-table td.num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-strong); }
 table.fn-table tr.s-worse td.num { color: var(--bad); }
-.fn-name { display: inline-flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
-.fn-parts { font-size: 12px; overflow-wrap: anywhere; }
+.fn-name { display: inline-flex; flex-direction: column; min-width: 0; overflow-wrap: break-word; } /* fnCode */
+.fn-parts { font-size: 12px; overflow-wrap: break-word; }
 .fn-dist-rows { list-style: none; margin: 0; padding: 0; }
 .fn-dist-row { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 0.5rem; align-items: center; padding: 0.3rem 0; border-top: 1px solid var(--border); }
 .fn-dist-label { display: flex; flex-direction: column; line-height: 1.25; font-size: 12px; }

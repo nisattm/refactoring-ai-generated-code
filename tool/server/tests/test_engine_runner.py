@@ -224,7 +224,10 @@ def test_an_engine_failure_fails_the_job(client, tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_ENGINE", "failed")
     job = wait(client, start(client))
     assert job["status"] == "failed" and job["error"]["code"] == "invalid_input"
-    assert [e["event"] for e in events(tmp_path, job["job_id"])][-1] == "job_done"
+    end = time.time() + 5          # the status is saved a moment before the last event is written
+    while [e["event"] for e in events(tmp_path, job["job_id"])][-1] != "job_done":
+        assert time.time() < end, events(tmp_path, job["job_id"])
+        time.sleep(0.05)
 
 
 def test_cancel_reaches_the_engine(client, tmp_path, monkeypatch):
