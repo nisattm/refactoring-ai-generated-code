@@ -1,0 +1,29 @@
+classDiagram
+    class Vehicle {
+        <<abstract>>
+        +str plate
+        +size() int
+    }
+    class Car {
+        +size() int
+    }
+    class Truck {
+        +int axles
+        +size() int
+    }
+    class Spot {
+        +int number
+        +int capacity
+        +fits(vehicle: Vehicle) bool
+    }
+    class Garage {
+        +list spots
+        +dict parked
+        +park(vehicle: Vehicle) int
+        +leave(plate: str) Vehicle
+        +free_spots() int
+    }
+    Vehicle <|-- Car
+    Vehicle <|-- Truck
+    Garage "1" *-- "*" Spot
+    Garage ..> Vehicle : parks

@@ -1,0 +1,25 @@
+@startuml
+class Product {
+  +sku: str
+  +price: float
+  +stock: int
+  +reserve(quantity: int): bool
+}
+class DigitalProduct {
+  +download_url: str
+}
+class Cart {
+  +items: dict
+  +add(product: Product, quantity: int): None
+  +total(): float
+}
+class Order {
+  +cart: Cart
+  +status: str
+  +pay(amount: float): bool
+  +cancel(): None
+}
+Product <|-- DigitalProduct
+Cart o-- Product
+Order *-- Cart
+@enduml
