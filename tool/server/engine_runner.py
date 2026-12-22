@@ -21,6 +21,10 @@ Needs Docker, the images ``refactoring-env`` and ``refactoring-pynguin``, the to
 
 A job stopped by a usage limit is ``waiting_quota``; the service puts it back in the queue when the window opens.
 
+Each run's result gets two fields of the analyzer (İlay, #292/#293) here, from the engine's two measurements
+(``measure-before``, ``measure-after``) and its ``final`` folder: ``architecture`` (3.4.1, the code after the run) and
+``comparison`` (3.4.2, functions, smells and architecture before and after; #291). Only reading: nothing runs again.
+
 Generated tests are kept per code and engine version (``<TOOL_DATA>/tests/<key>/<module>``, ``tests_store``): a later
 job on the same code gets them with ``--tests`` and skips the generation (2-3 min of a run; 15 December). The
 generation of the suggested modules already starts when the code is evaluated (``pregenerate``,
@@ -219,6 +223,40 @@ def not_available(approach: str) -> dict:
             "errors": [{"code": "not_available", "message": f"{approach} is not in the engine yet"}], "notes": []}
 
 
+def evaluation(folder: Path, code: Path) -> dict | None:
+    """The engine's measurement in ``folder`` (``evaluation.json`` of tool/analyzer/evaluate.py), with the
+    architecture of ``code`` when the measurement has none (an analyzer before #292)."""
+    from tool.analyzer import structure  # noqa: PLC0415
+
+    try:
+        data = json.loads((folder / "evaluation.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not data.get("architecture") and code.is_dir():
+        data["architecture"] = structure.extract(structure.read_code(code))
+    return data
+
+
+def with_structure(result: dict, out: Path) -> dict:
+    """``result`` (run_result.json) with ``architecture`` (3.4.1) and ``comparison`` (3.4.2) of the run, when the
+    engine measured the code before and after it. Never a reason for the run to fail: without them the screens show
+    the means only."""
+    from tool.analyzer import compare, structure  # noqa: PLC0415
+
+    try:
+        before = evaluation(out / "measure-before", out / "original")
+        after = evaluation(out / "measure-after", out / "final")
+        if after and after.get("architecture"):
+            result = {**result, "architecture": after["architecture"]}
+        elif (out / "final").is_dir():
+            result = {**result, "architecture": structure.extract(structure.read_code(out / "final"))}
+        if before and after:
+            result = {**result, "comparison": compare.compare(before, after)}
+    except Exception as error:  # noqa: BLE001 - extra fields: the run's result stays as the engine wrote it
+        print(f"no architecture or comparison for {out}: {type(error).__name__}: {error}", file=sys.stderr)
+    return result
+
+
 def run(job_id: str) -> None:
     from tool.server import app as svc  # noqa: PLC0415 (the service imports this module)
 
@@ -264,6 +302,7 @@ def run(job_id: str) -> None:
                       tests_wait=generation is not None)
         result, code, timed_out = run_engine(svc, job_id, cmd, out, pending, tests, generation)
         if result is not None:
+            result = with_structure(result, out)
             keep(approach, result)
         return approach, result, code, timed_out
 

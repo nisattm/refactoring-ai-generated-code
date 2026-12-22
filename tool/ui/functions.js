@@ -5,8 +5,8 @@
    functions are simple or complex before and after.
 
    Data: RunResult.comparison (docs/tool-api.md 3.4.2), İlay's tool/analyzer/compare.py (#293) on the engine's two
-   measurements. Until the engine or the service fills it (#291) only the sample jobs of tool/dev/comparison_sample.py
-   have it; without it the card is not shown. Loaded after metrics.js and work.js; uses app.js (el, isNumber, INTEGER),
+   measurements, added by the service at the end of each run (#291); a job of an older service has none and shows
+   no card. Loaded after metrics.js and work.js; uses app.js (el, isNumber, INTEGER),
    metrics.js (gradeOf) and work.js (info). */
 
 const FN_TOP = 5; // rows of the table, as many as compare.py gives (MOST_IMPROVED)

@@ -3,14 +3,13 @@
    code"). A screen of its own, reached from the code screen:
    - the diagram as text, Mermaid classDiagram or PlantUML (class diagrams only), with an example and a live preview
      drawn by architecture.js; lines the screen does not understand are listed with their numbers;
-   - "Kodu üret" asks the service (POST /api/uml-jobs, a draft: docs/tool-api.md 2.3); the result shows the conformance
+   - "Kodu üret" asks the service (POST /api/uml-jobs, docs/tool-api.md 2.3; tool/server/uml_jobs.py); the result shows the conformance
      (how many of the diagram's classes, fields, methods, inheritances and relations the code has, each counted and
      listed, so the number is never unexplained), the diagram and the code's own diagram side by side, the code, and
      "Değerlendir ve refactor et", which sends the code into the usual flow;
-   - until the engine (#295), the score (#294) and the service (#291) are there, the service answers 404 and the screen
-     offers a sample result (samples/uml-library.json: the code was written by hand, the screen says so).
-   The parser here only draws the preview and counts; the service's own (İlay, #294) decides once it is there: its
-   `conformance` replaces this count. Loaded after architecture.js and uses app.js and architecture.js. */
+   - an older service answers 404 and the screen offers a sample result (samples/uml-library.json: the code was
+     written by hand, the screen says so); a service without the real engine writes a skeleton ("Deneme modu").
+   The parser here only draws the preview and counts; the service's `conformance` (İlay, #294) replaces this count. Loaded after architecture.js and uses app.js and architecture.js. */
 
 const UML_SAMPLE_URL = "samples/uml-library.json";
 const UML_MODULE = "diyagram";
@@ -255,6 +254,10 @@ function renderUmlResult(job) {
   if (job.sample) {
     parts.push(el("div", {class: "banner info"}, el("strong", {text: "Örnek sonuç. "}),
       el("span", {text: "Servis UML'den kod üretmeyi henüz desteklemiyor (#291, #295); bu kod elle yazıldı ve ekranın nasıl görüneceğini gösterir."})));
+  }
+  if (job.engine === "fake" && job.status === "done") { // the service without TOOL_ENGINE=real (uml_jobs.py)
+    parts.push(el("div", {class: "banner info"}, el("strong", {text: "Deneme modu. "}),
+      el("span", {text: "Servis gerçek motorla çalışmıyor: kod Claude'un değil, diyagramın iskeleti; metotlar boş."})));
   }
   if (job.status === "queued" || job.status === "running") {
     parts.push(el("p", {class: "muted", text: job.attempt ? `Kod üretiliyor… deneme ${job.attempt} / 3` : "Kod üretiliyor…"}));

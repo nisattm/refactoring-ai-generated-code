@@ -646,6 +646,11 @@
     "Karar yoluna göre fonksiyon sayısı": "Functions by decision paths",
     // uml.js: İlay's conformance score (#294) has a part of its own
     "Parametreler": "Parameters",
+    // uml.js: a job of the service's fake runner (uml_jobs.py)
+    "Deneme modu.": "Trial mode.",
+    "Servis gerçek motorla çalışmıyor: kod Claude'un değil, diyagramın iskeleti; metotlar boş.": "The service is not running the real engine: the code is a skeleton of the diagram, not Claude's; the methods are empty.",
+    // project.js: a module's code under its facts (#290)
+    "Modülün bilgileri ve kodu": "The module's facts and code",
 
     // project.js
     "Dosya geçerli bir zip değil.": "The file is not a valid zip.",

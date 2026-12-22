@@ -47,13 +47,21 @@ if args.tests is None:
 if mode == "done":  # like the engine: the whole code after the run, the refactored modules in place
     import shutil
     source = Path(args.source)
-    if source.is_dir():
-        shutil.copytree(source, out / "final", dirs_exist_ok=True)
-    else:
-        (out / "final").mkdir(parents=True, exist_ok=True)
-        shutil.copy(source, out / "final" / source.name)
+    for kept in ("original", "final"):
+        if source.is_dir():
+            shutil.copytree(source, out / kept, dirs_exist_ok=True)
+        else:
+            (out / kept).mkdir(parents=True, exist_ok=True)
+            shutil.copy(source, out / kept / source.name)
     for path in (out / "final").rglob("*.py"):
         path.write_text(path.read_text() + "# refactored\n")
+    # the two measurements (tool/analyzer/evaluate.py --functions), without an architecture as before #292
+    for folder, cc in (("measure-before", 12), ("measure-after", 4)):
+        (out / folder).mkdir(exist_ok=True)
+        (out / folder / "evaluation.json").write_text(json.dumps({"functions": [
+            {"module": m, "unit": "work", "path": f"{m}.py", "line": 1, "cc": cc, "cognitive": cc, "lines": 3 * cc,
+             "params": 2, "nesting": 1, "problem_score": cc * 2, "smells": []} for m in modules],
+            "smell_counts": {"S01": cc // 4}}))
 status = {"done": "done", "limit": "waiting_quota", "failed": "failed", "wait": "cancelled", "hang": "cancelled"}[mode]
 for m in modules:
     emit("step", approach=args.approach, module=m, step="refactor", attempt=1)
