@@ -1,7 +1,7 @@
 """The evaluation for the service (``tool/server``): the analyzer's fields of a ``Submission`` (docs/tool-api.md, 3.1).
 
-    merge(submission, code, mode, max_lines) -> the submission with metrics, smells, problem scores, hotspots and
-                                                 suggested modules
+    merge(submission, code, mode, max_lines) -> the submission with metrics, smells, problem scores, hotspots,
+                                                 suggested modules and architecture
 
 ``code`` is the submitted file or the folder of a zip. Modes (``TOOL_ANALYZER`` in the service):
 
@@ -33,7 +33,7 @@ IMAGE = os.environ.get("TOOL_IMAGE", "refactoring-env")
 TIMEOUT_S = 90
 MODULE_FIELDS = ("sloc", "metrics", "smell_counts", "smells", "problem_score", "problem_score_parts")
 TOP_FIELDS = ("sloc", "metrics", "smell_counts", "problem_score_version", "evaluation_s", "import_cycles",
-              "files_excluded", "files_unparsable")
+              "files_excluded", "files_unparsable", "architecture")
 
 
 class EvaluationError(Exception):

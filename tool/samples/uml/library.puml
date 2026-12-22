@@ -1,0 +1,55 @@
+@startuml
+' The same diagram as library.mmd, in PlantUML
+skinparam classAttributeIconSize 0
+left to right direction
+
+package "library" {
+  class Book {
+    +isbn : str
+    +title : str
+    +author : str
+    +available : bool
+    --
+    +checkout() : None
+    +give_back() : None
+  }
+  class Member {
+    +member_id : str
+    +name : str
+    +loans : list[Loan]
+    +can_borrow() : bool
+  }
+  class Student extends Member {
+    +school : str
+    +can_borrow() : bool
+  }
+}
+
+class Loan {
+  +book : Book
+  +member : Member
+  +due : date
+  +is_overdue(today : date) : bool
+  +fine(today : date) : float
+}
+class Library {
+  +books : dict
+  +members : dict
+  +add_book(book : Book) : None
+  +add_member(member : Member) : None
+  +lend(isbn : str, member_id : str, today : date) : Loan
+  +receive(loan : Loan, today : date) : float
+  +overdue_loans(today : date) : list[Loan]
+}
+
+Library "1" o-- "*" Book : stocks
+Library "1" o-- "*" Member : registers
+Loan --> Book
+Loan --> Member
+Library ..> Loan : creates
+
+note right of Library
+  A note does not
+  belong to the structure.
+end note
+@enduml

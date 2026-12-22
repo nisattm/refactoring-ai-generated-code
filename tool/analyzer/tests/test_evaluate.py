@@ -253,6 +253,9 @@ def test_service_fills_the_submission(tmp_path, monkeypatch):
     assert submission["suggested_modules"] == ["order_pricing"]
     assert submission["metrics"]["smell_count"] > 0 and submission["hotspots"]
     assert submission["problem_score_version"] == 1
+    assert [m["name"] for m in submission["architecture"]["modules"]] == ["order_pricing"]
+    assert len(submission["architecture"]["functions"]) > 5
+    again.pop("original_code")                      # only the GET of a file submission carries the code (#285)
     assert again == submission
 
 

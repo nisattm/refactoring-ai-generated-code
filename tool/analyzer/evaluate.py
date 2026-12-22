@@ -42,7 +42,7 @@ from analyzer.graph import Graph, _resolve, sccs  # noqa: E402
 from analyzer.tools import ToolFailure  # noqa: E402
 from analyzer.workspace import Workspace  # noqa: E402
 
-from tool.analyzer import names, score  # noqa: E402
+from tool.analyzer import names, score, structure  # noqa: E402
 
 S10_NESTING = 5            # max-nested-blocks of scripts/analyzer/pylintrc: more than this is S10
 HOTSPOTS = 5               # docs/tool-api.md, 3.1: the 5 functions with the highest problem score
@@ -392,6 +392,7 @@ def _evaluate(ws: Workspace, max_lines: int) -> dict:
         "problem_score_version": score.VERSION,
         "files_excluded": ws.excluded,
         "files_unparsable": ws.unparsable,
+        "architecture": structure.extract({f: (ws.pkg / f).read_bytes() for f in ws.files}),
         "import_cycles": [[module_name(p) for p in members] for members in sccs(g.graph.edges_all)],
         "tool_seconds": timings,
         "failures": [{"tool": f.tool, "kind": f.kind, "reason": f.reason, "files": f.files[:20]} for f in failures],

@@ -11,6 +11,7 @@ Trial code outside the LMS, from the Week 8 plan (İlay's part): one file of abo
 | `single/order_pricing.py` | 306 | Online shop order pricing: discounts, coupons, shipping, tax, invoice and receipt text, order text parsing |
 | `single/gradebook.py` | 502 | Course gradebook: one large class with weighted scores, late penalties, dropped quiz, letter grades, statistics, curve, CSV import and export |
 | `project/clinic/` | 438 (4 modules + `__init__.py`) | Clinic: `models` (66), `scheduling` (139), `billing` (107), `reports` (116) |
+| `uml/library.mmd`, `uml/library.puml` | 5 classes | The same library class diagram in Mermaid and in PlantUML, for UML to code (#294); it is the diagram of the screen's sample (`tool/ui/samples/uml-library.json`) |
 
 ## How the code is written
 
