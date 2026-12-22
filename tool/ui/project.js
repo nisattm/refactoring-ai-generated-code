@@ -483,15 +483,17 @@ function projectTestsStep(finished) {
   const settled = names.length > 0 && ready + failed === names.length;
   const detail = started ? `${ready} / ${names.length} modül hazır${failed ? ` · ${failed} başarısız` : ""}`
     : finished ? "bilgi gelmedi" : "";
-  if (settled && !ready) return {label: "Test üretimi başarısız", state: "error", detail};
-  return {label: settled ? "Testler hazır" : "Testler üretiliyor", state: settled ? "done" : started ? "active" : "pending", detail};
+  if (settled && !ready) return {label: "Test üretimi başarısız", state: "error", detail, about: STEP_ABOUT.tests};
+  return {label: settled ? "Testler hazır" : "Testler üretiliyor", state: settled ? "done" : started ? "active" : "pending", detail,
+          about: STEP_ABOUT.tests}; // work.js
 }
 
 /** The middle step of a quick job of a zip. */
 function modulesSummaryStep(finished, approach) {
   const n = (state.job.modules || []).length, done = doneCount(approach);
   const started = Object.values((state.progress.modules || {})[approach] || {}).some((m) => m.step);
-  return {label: "Modüller", state: finished || (n && done === n) ? "done" : started ? "active" : "pending", detail: doneText(approach)};
+  return {label: "Modüller", state: finished || (n && done === n) ? "done" : started ? "active" : "pending", detail: doneText(approach),
+          about: `${STEP_ABOUT.modules} ${refactorAbout(approach)} ${STEP_ABOUT.stopper}`};
 }
 
 function renderModuleProgress(finished) {
