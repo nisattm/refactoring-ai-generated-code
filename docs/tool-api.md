@@ -106,7 +106,7 @@ Cevap `202` + `UmlJob`; durum `GET /api/uml-jobs/{job_id}` ile alınır (arayüz
 }
 ```
 
-- `status`: `queued`, `running`, `done`, `failed`; `attempt` 1–3 (kod diyagrama uymazsa ya da import edilemezse eksikler söylenerek yeniden denenir).
+- `status`: `queued`, `running`, `waiting_quota` (kota doldu; `resets_at` açılış saati), `done`, `failed`, `cancelled`; `attempt` 1–3 (kod diyagrama uymazsa ya da import edilemezse eksikler söylenerek yeniden denenir).
 - `architecture`: üretilen kodun mimarisi, 3.4.1'deki biçim; arayüz diyagramla yan yana çizer.
 - `conformance`: İlay'ın uyum skoru (#294, `tool/analyzer/uml.py`): `conformance(parse(uml)["architecture"], structure.extract({dosya: kod}))`; yalnızca standart kütüphane. `score` = diyagramdaki öğelerden kodda bulunanların yüzdesi; her sınıf, alan, metot, parametre listesi, kalıtım ve ilişki bir öğedir; eksik varken 100 olmaz. `extra` listelenir ama skoru düşürmez (kodun yardımcı metotlara ihtiyacı vardır). Adlar büyük/küçük harfe ve alt çizgiye bakmadan karşılaştırılır (`dueDate` = `due_date`, `balance` = `_balance`); türler karşılaştırılmaz. `parse` anlaşılmayan satırları `problems: [{line, text}]` ile verir. Yoksa arayüz kendisi sayar (sınıf, alan, metot, kalıtım, ilişki; adlara göre) ve bunun "ekranın sayımı" olduğunu yazar. `parts[].name` ekranda olduğu gibi gösterilir.
 - `failed` ise `error: {code, message}` (5. bölüm).
