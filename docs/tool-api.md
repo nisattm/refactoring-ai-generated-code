@@ -307,7 +307,7 @@ Ekranların önce/sonra mimari görünümü için; `tool/analyzer/structure.py` 
 - `uses`: sınıfın gövdesinde adı geçen, projede tanımlı başka sınıfların `id`'leri; üst sınıflar hariç.
 - `relations`: `uses` ile aynı sınıflar, türüyle: `composition` (nesneyi kendi oluşturup alanında tutar), `association` (alanında tutar), `dependency` (yalnızca kullanır).
 - `stereotype`: `enumeration`, `interface` (`Protocol`), `abstract`, `dataclass` ya da `null`.
-- `fields`: sınıf düzeyinde atananlar ve `self.x = …` ile atananlar. `field_types`: türü yazılmış olan ya da belli olan alanlar.
+- `fields`: sınıf düzeyinde atananlar ve `self.x = …` ile atananlar. Projedeki bir ata sınıfta zaten olan alan yalnızca o atada yazılır; alt sınıf onu yalnızca değiştiriyorsa (`self.balance += …`) kendi alanı sayılmaz. `field_types`: türü yazılmış olan ya da belli olan alanlar.
 - `functions`: modül düzeyindeki fonksiyonlar. Metotlar `classes[].methods` içinde.
 - `calls`: her fonksiyon ve metodun satır sayısı ve projeden adıyla çağırdıkları (bölünen fonksiyonları bulmak için).
 - `cycles`: birbirini döngü halinde import eden modül grupları. `unparsable`: ayrıştırılamayan dosyalar; kalanı yine okunur.

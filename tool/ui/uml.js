@@ -121,7 +121,9 @@ function umlComparable(code, diagram) {
     modules: [{name: UML_MODULE, path: null, imports: []}],
     classes: (code.classes || []).map((c) => ({
       ...c, id: c.name, module: UML_MODULE, bases: (c.bases || []).map(short), uses: (c.uses || []).map(short),
-      methods: (c.methods || []).filter((m) => !/^__\w+__$/.test(m.name) || (drawn.get(c.name) || new Set()).has(m.name)),
+      // a diagram writes no self (or cls): the code's signatures leave it out too
+      methods: (c.methods || []).filter((m) => !/^__\w+__$/.test(m.name) || (drawn.get(c.name) || new Set()).has(m.name))
+        .map((m) => ({...m, signature: String(m.signature || "").replace(/^\((?:self|cls)\b(?:,\s*)?/, "(")})),
     })),
     functions: (code.functions || []).map((f) => ({...f, module: UML_MODULE})),
   };

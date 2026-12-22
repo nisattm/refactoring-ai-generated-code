@@ -51,6 +51,33 @@ def main(): pass
     assert a["functions"] == [{"module": "shop", "name": "main", "signature": "()"}]
 
 
+
+def test_a_field_of_a_base_class_stays_with_the_base():
+    a = structure.extract({
+        "bank.py": """
+from savings import Plan
+class Account:
+    def __init__(self, owner: str, balance: float = 0.0):
+        self.owner, self.balance = owner, balance
+class Savings(Account):
+    def __init__(self, owner: str, rate: float):
+        super().__init__(owner)
+        self.rate = rate
+    def add_interest(self):
+        self.balance += self.balance * self.rate
+class Fixed(Savings):
+    owner: str = "bank"
+    def lock(self):
+        self.rate = 0
+        self.locked = True
+""",
+        "savings.py": "class Plan:\n    def __init__(self):\n        self.balance = 0\n"})
+    assert cls(a, "bank.Account")["fields"] == ["owner", "balance"]
+    assert cls(a, "bank.Savings")["fields"] == ["rate"]           # balance is Account's, set here only
+    assert cls(a, "bank.Fixed")["fields"] == ["locked"]           # owner and rate come from two levels up
+    assert cls(a, "savings.Plan")["fields"] == ["balance"]        # no base: its own
+
+
 def test_relations_between_classes():
     a = one('''
 from dataclasses import dataclass, field
