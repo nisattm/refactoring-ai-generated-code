@@ -84,18 +84,47 @@ Kazancın çoğu Pynguin'in kısa süresinden (Pynguin'in kapsamı %43 → %36, 
 
 Her biri tek ölçüm; sunumda "yaklaşık 2 dakika" diye verilir. Iterative ve Multi-Agent bu bilgisayarda servis üzerinden henüz ölçülmedi (Multi-Agent'ın motor üzerinden ilk koşusunda Claude çağrısı 2 dk 27 sn; #256).
 
-## 4. Demo akışı (yaklaşık 10 dakika)
+## 4. Demo akışı (yaklaşık 10 dakika; #302)
 
-Plan: örnek kodlar önbellekten açılır; canlı olarak bir değerlendirme ve bir hızlı refactor gösterilir.
+Hocanın 21 Aralık geri bildirimine göre: "Yapın, gelin bana gösterin, sonra karar verelim." Gösterilecek olan, istenen dört şeydir: görselleştirme (önce/sonra mimari ve grafikler), sayıların ne demek olduğu, UML'den kod ve sistemin yaptığı işin görünmesi. Performans (hız, ölçek) bu turun konusu değildir; sorulursa bölüm 3'teki ölçümler söylenir.
 
-1. **Giriş ekranı** (1 dk). `order_pricing.py`'yi ".py dosyası aç" ile aç: satır sayacı (306 / 1.000), yaklaşım ve model seçimi, zip'in Aşama 3 olduğu.
-2. **Değerlendirme** (1 dk). "Değerlendir": metrik kartları, en sorunlu fonksiyonlar (tıklayınca koddaki satırlar işaretlenir ve "neden" açılır), smell listesi. Desteklenmeyen kod örneği: `import numpy` yazıp göster ("Refactor et" kapanır).
-3. **Canlı hızlı refactor** (4 dk). Tek seferde (Single) + Dengeli (Sonnet) ile "Refactor et". İlerleme ekranı: testler ve refactor aynı anda; refactor bitince turuncu **ön sonuç** (doğrulanmamış fark) gelir, stopper testleri bitince sonuç açılır. Beklerken Geçmiş'i göster: iş "çalışıyor" görünür, sayfadan çıkıp geri gelinebilir.
-4. **Sonuç** (2 dk). Yan yana fark (Monaco), metrikler önce → sonra (MI'da yüksek, diğerlerinde düşük iyi), testler ve kapsam, imza kontrolü, adım süreleri, tahmini maliyet. Değişiklikleri tek tek kabul/ret: birini reddet → "bu birleşim testlerden geçmedi" uyarısı.
-5. **Karşılaştırma, önbellekten** (2 dk). Aynı dosyanın üç yaklaşımla sonucu yan yana (önceden koşulmuş, "önbellekten" etiketiyle anında açılır). İnceleme ile (Multi-Agent) kartında İnceleme satırı.
-6. **Hafta 7 sonuçlarıyla bağlantı.** Deney dashboard'u (`experiments/dashboard.py`) ayrı kalır; araçla yapılan refactor'lar deney sonucu değildir (`runs.csv`'ye yazılmaz).
+Plan: uzun süren işler **önbellekten** açılır (bölüm 5). Canlı olarak yalnızca bir değerlendirme (saniyeler sürer) ve bir UML'den kod üretimi (1–3 dk) yapılır. Canlı refactor demo süresine sığmaz (tek dosyada 3–5 dk); başlatılır, ilerlemesi gösterilir, sonucu önbellekteki aynı işten açılır.
 
-Canlı adım için yedek: aynı dosyanın önbellekteki sonucu (adım 5'teki gibi anında açılır).
+| # | Süre | Kim | Ne gösterilir | Dosya / adres |
+|---|---|---|---|---|
+| 1 | 1 dk | Nisa | Giriş: aracın ne yaptığı tek cümleyle; kod yapıştır, `.py` aç, zip yükle, "UML'den kod" düğmeleri; satır sayacı | `tool/samples/single/order_pricing.py` |
+| 2 | 1,5 dk | İlay | **Değerlendirme**: metrik kartları ve her sayının altındaki cümle ("fonksiyon başına ortalama 12 karar yolu"), dereceler (basit / orta / karmaşık), "i" notları; en sorunlu fonksiyonlar (tıklayınca kodda işaretlenir); **mimari** paneli (sınıflar ve modül bağımlılıkları) | aynı dosya, "Değerlendir" |
+| 3 | 1 dk | Şevval, Fatima | "Refactor et" (Tek seferde, Dengeli): ilerleme ekranında her adımın altındaki açıklama (testler Pynguin + Claude, Docker'da koşu, imza kontrolü); canlı iş arkada sürer | aynı dosya |
+| 4 | 2 dk | Nisa, İlay | **Sonuç** (önbellekten, aynı dosya): "Bu işte neler yapıldı" kartı (Şevval: üretilen test sayısı ve kapsam; Fatima: deneme sayısı, imza kontrolü); 5 metriğin önce → sonra grafiği; **fonksiyon kartı** (en sorunlu fonksiyon, kaç parçaya bölündüğü, "en az X test gerekiyordu, şimdi Y" cümlesi, dağılım); değişiklikleri tek tek kabul/ret; **mimari önce → sonra** | Geçmiş → `order_pricing.py` |
+| 5 | 1,5 dk | Işıl, Nisa | **Zip proje** (önbellekten): modül tablosu, çalışma sırası (dalgalar), modül başına sonuç, grafikler; bir modülü açıp değişiklikleri tek tek seçme (#290); zip olarak indirme | `tool/samples/project/clinic` (zip'lenmiş) |
+| 6 | 1 dk | Fatima | **Üç yöntem karşılaştırması** (önbellekten): kartlar yan yana, yöntem seçerek fonksiyon kartı ve mimari | Geçmiş → `gradebook.py` karşılaştırma |
+| 7 | 2 dk | Fatima, İlay, Şevval | **UML'den kod** (canlı): örnek diyagramı yükle, canlı önizleme; "Kodu üret"; sonuçta uyum skoru ve neyin eksik olduğu listesi (İlay), diyagram ve kod yan yana, üretilen kod; uygunluk testleri (Şevval, `tool/testgen/uml_tests.py`, terminalde); "Değerlendir ve refactor et" ile kodun normal akışa girişi | `tool/samples/uml/library.mmd`; yedek: önceden üretilmiş iş (`#uml=<id>`) |
+| — | kalan | herkes | Sorular; hocanın kararı için açık noktalar (bölüm 7) | |
+
+Konuşurken: sayıları birim ve anlamıyla söyleyin ("ortalama karmaşıklık 12'den 6'ya: fonksiyon başına karar yolu yarıya indi"), yüzde ya da "6 azaldı" gibi çıplak farkla değil (hoca 21 Aralık'ta tam bunu sordu).
+
+Canlı adımın yedeği: aynı işin önbellekteki sonucu (anında açılır). UML'den kod önbelleğe girmez (her istek yeni bir üretimdir); bu yüzden demo sabahı bir kez üretilir ve adresi (`http://127.0.0.1:8000/#uml=uml_…`) bu belgenin yanına not edilir.
+
+### Demo öncesi kontrol listesi (demo sabahı, demo bilgisayarında)
+
+| | Kontrol | Nasıl |
+|---|---|---|
+| ☐ | Bütün PR'lar `main`'de, demo bilgisayarı `main`'in son halinde | `git pull`; `git log -1` |
+| ☐ | Docker Desktop açık, imajlar var | *Engine running*; `docker image ls refactoring-env refactoring-pynguin` |
+| ☐ | Servis gerçek motorla açık, yalnızca bu bilgisayarda | `tool\run.ps1`; altbilgide "Docker var" ve "token dosyası var"; `http://127.0.0.1:8000/api/health` içinde `"engine": "real"` |
+| ☐ | Kota yeterli | Altbilgide "kota uygun"; son 5 saatte büyük iş koşulmadı. Doluysa: yalnızca önbellek + UML'nin önceden üretilmiş işi |
+| ☐ | Önbellek dolu ve güncel | Bölüm 5'teki her iş Geçmiş'te "eski sürüm" etiketi olmadan; aynı seçimle ikinci istek anında "önbellekten" açılıyor |
+| ☐ | UML yedek işi hazır | `#uml=<id>` adresi açılıyor, uyum skoru görünüyor |
+| ☐ | Dosyalar elde | `tool/samples/single/*.py`, `clinic.zip`, `tool/samples/uml/library.mmd` masaüstünde bir klasörde |
+| ☐ | Tarayıcı | Yeni pencere, %100 yakınlaştırma, açılır pencere ve eklenti uyarısı yok; dil Türkçe (İngilizce düğmesi gerekirse gösterilir) |
+| ☐ | Bildirimler kapalı | Windows "Rahatsız etmeyin"; terminalde token görünmüyor (`.env` içeriği hiçbir zaman ekrana yazdırılmaz) |
+
+### Prova (ekipçe, demodan en az bir gün önce)
+
+1. Akış baştan sona, süre tutularak (hedef 10 dk; 12'yi geçerse 6. adım kısalır).
+2. Her konuşmacı kendi adımını sayılarla anlatır; diğerleri "bu sayı ne demek?" diye sorar.
+3. Yedek senaryo bir kez denenir: Docker kapalıyken sahte motor (`tool\run.ps1 -Engine fake`) ve önbellek.
+4. Provada çıkan sorunlar #312'ye (ekran) ya da ilgili issue'ya yazılır.
 
 ## 5. Önbelleği demodan önce doldurma
 
@@ -109,6 +138,11 @@ Koşulacak işler (her biri bir kez; Max kotası harcar):
 | `tool/samples/single/order_pricing.py` | Karşılaştırma (Single, Iterative, Multi-Agent) |
 | `tool/samples/single/gradebook.py` | Hızlı: Iterative, Standart |
 | `tool/samples/single/gradebook.py` | Karşılaştırma |
+| `tool/samples/project/clinic` (zip'lenmiş, bütün modüller seçili) | Tek yöntem: Tek seferde (Single), Dengeli |
+
+Zip'i oluşturmak (PowerShell, repo kökünde): `Compress-Archive -Path tool\samples\project\clinic -DestinationPath $HOME\Desktop\clinic.zip`.
+
+UML'den kod önbelleğe girmez: demo sabahı `tool/samples/uml/library.mmd` ile bir kez üretilir, adresi not edilir (bölüm 4).
 
 Kontrol: aynı dosya ve aynı seçimle ikinci istek "önbellekten" etiketiyle hemen sonuç ekranını açmalı (`POST /api/jobs` → `200`, `cached: true`). Demo sabahı servis aynı `.work/tool` klasörüyle başlatılır.
 
@@ -121,3 +155,13 @@ Kontrol: aynı dosya ve aynı seçimle ikinci istek "önbellekten" etiketiyle he
 | Docker çalışmıyor | Docker Desktop'ı aç; olmazsa sahte motorla ekranlar gösterilir (bölüm 2) |
 | Port 8000 dolu | `--port 8001`, tarayıcıda `http://localhost:8001` |
 | Sayfa takıldı | Yenile: iş adres çubuğundaki `#job=...` ile kaldığı yerden izlenir |
+| UML'den kod üretimi uzun sürüyor ya da kota doldu | Sabah üretilen işin adresi (`#uml=…`) açılır |
+| Servis gerçek motor olmadan açıldı | UML sonucunda "Deneme modu" yazar (kod iskelettir): servisi `tool\run.ps1` ile yeniden açın |
+
+## 7. Hocanın kararına bırakılacaklar
+
+Demoda sorulursa ya da sonunda açıkça sorulacaklar:
+
+1. UML'den kod: yalnızca sınıf diyagramı ve tek modül; paket ya da dizi diyagramı istenir mi?
+2. Mimari görünüm: büyük projede (LMS, 257 dosya) modül bağımlılıkları yeterli mi, yoksa sınıf diyagramı da mı?
+3. Üretilen kodun uygunluk testleri (#296) UML işinin içinde otomatik koşsun mu (üretilen kodu çalıştırmak demek)?
