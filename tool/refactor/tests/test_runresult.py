@@ -417,3 +417,49 @@ def test_the_real_jscpd_report_of_order_pricing(tmp_path):
     assert runresult._jscpd_lines(a) == {"order_pricing.py": 305}
     m = runresult.file_metrics(a)["order_pricing.py"]["primary"]
     assert m["duplication_pct"] == round(100 * 14 / 305, 4)                 # both copies, over jscpd's 305 lines
+
+
+# --- waves, parallel, lines; the generation's containers on a cancel (22 December) ----------------------------------
+
+def test_the_waves_and_the_parallel_setting_are_in_the_result(tmp_path):
+    kit = FileToolkit([{"write": {}}, {"write": {}}, {"write": {"shop/prices.py": PRICES_BETTER}}])
+    code, record, kit = run(tmp_path, [], modules=None, toolkit=kit)
+    result = result_of(tmp_path)
+    assert result["waves"] == record["order"]["waves"] and result["parallel"] == 3
+    assert sorted(result["waves"][0]) == ["shop.report", "shop.units"] and result["waves"][1] == ["shop.prices"]
+    lines = {m["module"]: m["lines"] for m in result["modules"]}
+    assert lines["shop.prices"] == len(PRICES.splitlines())
+
+
+def test_a_cancel_removes_the_containers_of_the_generation_too(tmp_path, monkeypatch):
+    import subprocess as sp
+
+    import engine
+
+    seen = []
+
+    class Proc:
+        def __init__(self, cmd, **kw):
+            seen.append(("popen", cmd, kw.get("env") or {}))
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            seen.append(("terminate",))
+
+    def fake_run(cmd, **kw):
+        seen.append(("run", cmd))
+        ids = {"label=refactor-tool-job=j1": "a1\n", "label=testgen.job=j1": "b2\nb3\n"}.get(cmd[-1], "")
+        return sp.CompletedProcess(cmd, 0, stdout=ids, stderr="")
+
+    monkeypatch.setattr(engine.subprocess, "Popen", Proc)
+    monkeypatch.setattr(engine.subprocess, "run", fake_run)
+    kit = engine.DockerToolkit()
+    job = type("J", (), {"job_id": "j1"})()
+    kit.generate_tests(job, tmp_path, ["m"], tmp_path / "tests")
+    env = seen[0][2]
+    assert env["TESTGEN_JOB"] == "j1" and env["MSYS_NO_PATHCONV"] == "1"
+    kit.stop(job)
+    assert ("terminate",) in seen
+    assert seen[-1] == ("run", ["docker", "rm", "-f", "a1", "b2", "b3"])

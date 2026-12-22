@@ -91,7 +91,10 @@ The service starts `refactor.py` as a child process with `--out <job folder>` an
   - `before`, `after`, `smells_before`, `smells_after`: **per module**, see "Measurement".
   - `cost` (list price, tokens of the module's calls) and `seconds` (`refactor`: its Claude calls; `stopper`: its
     test runs; `waiting_tests`: waiting for the generated tests; `total`: the module from start to end).
-  - `path`, `worse_metrics` and `refactored_code` are added fields (adding does not change `schema_version`).
+  - `path`, `worse_metrics`, `refactored_code` and `lines` (the module's lines when it was read) are added fields
+    (adding does not change `schema_version`).
+- `waves`: the order of the modules, a list of waves (a wave runs side by side; `codemap.waves`), and `parallel`:
+  how many modules of a wave run at once (`--parallel`, default 3).
     Multi-Agent only, also added: `multiagent` = `{"findings": "evaluation" | "measurement", "returns": 0 | 1,
     "verdicts": ["REJECT", "APPROVE"], "stopped_at_cap": false, "kept_round": 2}` of the module's last attempt
     (`verdicts`: the Reviewer's answers in order, `?` for an answer that starts with neither word; `returns`:
@@ -126,8 +129,9 @@ time with a random part, so two jobs started in the same second do not share a l
 
 **Cancel:** the engine looks for `cancel` every 2 s and before every call, attempt and stopper run. It then kills the
 job's containers (every `docker run` of the engine has the label `refactor-tool-job=<job id>`) and stops the test
-generation process, writes `run_result.json` with `cancelled` and exits with 6. The containers that the test
-generation itself starts (`tool/testgen`) have no such label and end on their own. Killing the engine process instead
+generation process, writes `run_result.json` with `cancelled` and exits with 6. The test generation is started with
+`TESTGEN_JOB=<job id>`, so its containers carry `testgen.job=<job id>` and are removed with the engine's (on Windows
+the generation process is killed without a signal, so its own clean-up does not run). Killing the engine process instead
 leaves its running container behind: `docker ps -q --filter label=refactor-tool-job=<job id>` finds it.
 
 The engine runs `docker run` itself with paths of the computer, so the service runs on the computer, not in a
