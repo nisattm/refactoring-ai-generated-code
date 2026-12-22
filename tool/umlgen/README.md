@@ -48,5 +48,5 @@ Start it as a child process like the refactoring engine (`tool/server/engine_run
 
 - One module per diagram; packages, `namespace` blocks and sequence or other diagrams are not read.
 - Conformance by names only (not parameter types or multiplicities); İlay's score (#294) replaces `conformance.py`, her architecture (#292) replaces `codearch.py`.
-- No behavior check of the generated code: tests for it are Şevval's #296 (`generated/<filename>` can go to `tool/testgen` as any file).
+- No behavior check of the generated code here. `tool/testgen/uml_tests.py` (#296) checks it against the diagram, one test per element; its behaviour is pinned by the usual test generation once it goes into the refactoring flow (`generated/<filename>` goes to `tool/testgen` as any file). More sample diagrams: `samples/shop.puml`, `samples/parking.mmd`.
 - Not yet run with Docker and the real Claude (18 tests with the engine's fake toolkit and the screen's sample).

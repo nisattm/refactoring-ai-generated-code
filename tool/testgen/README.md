@@ -116,3 +116,24 @@ Notes for the next steps:
 - The 6 `xfail(strict=True)` tests are calls that raise an exception (for example a wrong argument type); they check that some exception is raised, not which one.
 - Some assertions depend on internal details (the exact `history` list, the qualified class name, `Item.quantity` on the class). A refactoring could break them without changing the behaviour, so such assertions are filtered by `stabilize.py` (above).
 - Still open in stage 0: the times on İlay's 300 and 500 line files. (Code that needs Python 3.11+: plan B, shown above.)
+
+## Code from a UML diagram (`uml_tests.py`, #296)
+
+For the code of "UML'den kod" (`tool/umlgen`, #295): tests that check the code against its class diagram, one pytest test per element of the diagram.
+
+```
+python tool/testgen/uml_tests.py tool/umlgen/samples/library.mmd .work/uml/library/generated/library.py --out .work/uml/library/tests
+```
+
+- The tests check that every class is there, its drawn bases, fields, methods, the methods' parameters by name, and its relations to other classes; module level functions too. Test ids name the element (`test_method[Library.overdue_loans]`), so a failure says what is missing.
+- Names are compared as in İlay's conformance score (`tool/analyzer/uml.py`): `dueDate` = `due_date` = `_due_date`. Types are not compared. A parameter that is not in the diagram is allowed only with a default.
+- The tests import the generated code, so they run in `refactoring-env` without network, with the code read-only (`--local`: in this Python, for trusted code only).
+- `<out>/summary.json`: `status`, `plan: "uml"`, `tests`, `passed`, `failed` (the ids), `skipped`, `import_error`, `seconds`, `error`. `<out>/test_<module>_uml.py` and `pytest.out` are kept.
+- These tests check the diagram, not the behaviour. The behaviour is pinned by the usual generation (Pynguin + Claude, `generate.sh`, summary as in docs/tool-api.md 3.3) once the code goes into the refactoring flow ("Değerlendir ve refactor et" sends it to `POST /api/submissions`); those tests then judge the refactoring as for any code.
+- Samples: `tool/umlgen/samples/library.mmd`, `shop.puml` (PlantUML) and `parking.mmd`. The reference code of the last two is in `tests/uml/`. The screen's sample code for `library.mmd` misses `Library.overdue_loans()`, and the tests find exactly that.
+
+Tests of the generator (from the repository root; they use `tool/analyzer`):
+
+```
+python -m pytest tool/testgen/tests/test_uml_tests.py -q -p no:cacheprovider
+```
