@@ -60,7 +60,7 @@ function compareSummaryStep(finished) {
   const done = approaches.filter((a) => state.progress.lanes[a] && state.progress.lanes[a].finished).length;
   const started = approaches.some((a) => state.progress.lanes[a] && state.progress.lanes[a].step);
   return {label: "Üç yöntem", state: finished || done === approaches.length ? "done" : started ? "active" : "pending",
-          detail: `${done} / ${approaches.length} bitti · aynı testler`};
+          detail: `${done} / ${approaches.length} bitti · aynı testler`, about: STEP_ABOUT.compare};
 }
 
 function renderLanes(finished) {
@@ -77,7 +77,7 @@ function renderLanes(finished) {
       for (const item of steps) if (item.state === "active") item.state = "done";
     }
     const list = el("ol", {class: "steps", "aria-label": `${APPROACH_TEXT[approach] || approach}: adımlar`});
-    renderStepList(list, steps);
+    renderStepList(list, steps, {about: false}); // the shared list above explains the steps
     return el("section", {class: "panel lane", "aria-label": approachLabel(approach)},
       el("div", {class: "lane-head"}, approachHeading("h3", approach), laneBadge(lane, finished)),
       list, lanePreview(approach)); // preview.js
@@ -177,7 +177,10 @@ function renderCompare(job, container, original, only = null) {
     el("p", {class: "muted", text: (only ? "" : "Aynı kod, aynı model, aynı testler; testler bir kez üretilir, süreler bu bekleme olmadan karşılaştırılır. ") + "Her satırın en iyi değeri işaretli" +
       (entries.some((e) => e.module && e.module.outcome === "accepted" && !testsRan(e.module))
         ? "; testi koşulmayan sonuç sayılmaz." : ".")}),
-    cards, detail);
+    cards);
+  const charts = renderCompareCharts(entries); // charts.js (#298)
+  if (charts) container.append(charts);
+  container.append(detail);
   return (approach) => {
     const entry = entries.find((e) => e.approach === approach);
     if (entry && entry.modules.length) open(entry);
