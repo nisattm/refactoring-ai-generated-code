@@ -1,0 +1,5 @@
+# Packages of the tool's service when it runs on the computer (tool/run.ps1, tool/run.sh; docs/tool-demo.md).
+# The real engine starts its own Docker containers, so with it the service cannot run inside refactoring-env.
+fastapi==0.162.0
+uvicorn==0.54.0
+python-multipart==0.0.34
