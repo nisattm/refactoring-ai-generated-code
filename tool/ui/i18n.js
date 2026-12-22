@@ -626,6 +626,27 @@
     "Değerlendirme kodu ölçer; ardından her zamanki gibi refactor edilebilir.": "The evaluation measures the code; then it can be refactored as usual.",
     "Üretilen kod, satır numaralarıyla": "Generated code, with line numbers",
 
+    // functions.js
+    "Fonksiyonlar: önce → sonra": "Functions: before → after",
+    "Ortalamaların arkasındaki fonksiyonlar tek tek": "The functions behind the means, one by one",
+    "Analizci her fonksiyonu ayrı ölçer (#293). Karar yolu: fonksiyonun bütün yollarını sınamak için gereken en az test sayısı. Okuma zorluğu: koşullar iç içe geçtikçe artar. Bir fonksiyon parçalara bölününce parçaları da burada kendi değerleriyle görünür.":
+      "The analyzer measures every function on its own (#293). Decision paths: the least number of tests needed to try every path of the function. Reading difficulty: grows as conditions are nested. When a function is split, its parts are shown here with their own values.",
+    "En sorunlu fonksiyon": "Most problematic function",
+    "Karar yolu": "Decision paths",
+    "Okuma zorluğu": "Reading difficulty",
+    "Satır": "Lines",
+    "Fonksiyon sayısı": "Functions",
+    "İyileşen": "Improved",
+    "Kötüleşen": "Worse",
+    "En yüksek karar yolu": "Highest decision paths",
+    "Fonksiyon": "Function",
+    "Bölündüğü parçalar": "Split into",
+    "En çok iyileşen fonksiyonlar": "Most improved functions",
+    "Kötüleşen fonksiyonlar": "Functions that got worse",
+    "Karar yoluna göre fonksiyon sayısı": "Functions by decision paths",
+    // uml.js: İlay's conformance score (#294) has a part of its own
+    "Parametreler": "Parameters",
+
     // project.js
     "Dosya geçerli bir zip değil.": "The file is not a valid zip.",
     "Zip'te refactor edilecek modül yok (yalnızca .py dosyaları açılır; test dosyaları ve __init__.py modül değildir).":
@@ -778,6 +799,13 @@
     [re(`bir modül en fazla ${N} satır`), (m) => `a module can have at most ${num(m[1])} lines`],
     [/^Önerilen ad: (.+)$/, (m) => `Suggested name: ${m[1]}`],
     [/^tahmini maliyet (.+)$/, (m) => `estimated cost ${T(m[1])}`],
+    // functions.js
+    [/^\(karar yolu (\d+)\)$/, (m) => `(decision paths ${m[1]})`],
+    [/^Bu fonksiyonun bütün yollarını sınamak için en az (\S+) test gerekiyordu; şimdi (\S+)\.$/,
+      (m) => `Trying every path of this function took at least ${num(m[1])} tests; now ${num(m[2])}.`],
+    [re(`${N} yardımcı fonksiyona bölündü:`), (m) => `Split into ${plural(m[1], "helper function", "helper functions")}:`],
+    [re(`${N} yeni fonksiyon var: uzun fonksiyonlar parçalara bölündü\\. Ortalama bu yüzden de düşer; asıl değişim en sorunlu fonksiyonlarda ve aşağıdaki dağılımda görünür\\.`),
+      (m) => `${plural(m[1], "new function", "new functions")}: long functions were split into parts. That alone lowers the mean; the real change shows in the most problematic functions and in the distribution below.`],
     // uml.js (#299)
     [re(`Anlaşılmayan ${N} satır \\(önizlemede yok\\):`), (m) => `${plural(m[1], "line", "lines")} not understood (not in the preview):`],
     [/^satır (\d+):$/, (m) => `line ${m[1]}:`],

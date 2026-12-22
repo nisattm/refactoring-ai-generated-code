@@ -650,6 +650,8 @@ function renderProjectRun(view, run, container) {
     el("p", {class: "hint", text: "Bir modül seçin; sonucu aşağıda açılır."})));
   const charts = renderProjectCharts(run); // charts.js (#298): a metric per module, the smells by type
   if (charts) container.append(charts);
+  const functions = renderFunctionCard(run.comparison, {project: true}); // functions.js: the functions behind the means
+  if (functions) container.append(functions);
   container.append(detail);
   const notes = renderRunNotes(run);
   if (notes) container.append(notes);

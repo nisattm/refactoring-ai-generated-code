@@ -1053,17 +1053,21 @@ async function showResult(job) {
   if (render !== state.renders || state.screen !== "result") return; // the screen changed while waiting
   // architecture.js (#297): before → after, under the results
   const architecture = () => { const panel = renderResultArchitecture(job, submission); if (panel) container.append(panel); };
+  // functions.js: the functions behind the means, the approach chosen above the card
+  const functions = (project) => { const cards = renderFunctionCards(runs, {project}); if (cards) container.append(cards); };
   const work = renderWorkSummary(job); // work.js: "Bu işte neler yapıldı"
   if (work) container.append(work);
   if (isProjectJob(job)) {
     container.append(projectDownloads(job));
     renderProjectResult(job, container, submission); // project.js: a list of modules, each opens its result
+    if (isCompareJob(job)) functions(true); // one run alone shows it over its list (project.js)
     architecture();
     return;
   }
   const original = (submission && typeof submission.original_code === "string") ? submission.original_code : storedCode(job.submission_id);
   if (isCompareJob(job)) {
     renderCompare(job, container, original); // compare.js: three cards side by side
+    functions(false);
     architecture();
     return;
   }
@@ -1137,6 +1141,9 @@ function renderModule(job, run, module, original) {
 
   // what changed comes first, the long diff last (#301: the metrics were below a diff of ~670 px, out of the first view)
   if (outcome === "accepted") card.append(renderMetricChanges(module.before, module.after, worse)); // else the code is unchanged
+  // functions.js: the functions behind the means; one module is the whole run (a project shows it over its list)
+  const functions = outcome === "accepted" && !isProjectJob(job) && (run.modules || []).length === 1 ? renderFunctionCard(run.comparison) : null;
+  if (functions) card.append(functions);
   const charts = outcome === "accepted" ? renderModuleCharts(module, worse) : null; // charts.js (#298)
   // a module that was not accepted: the stopper facts are those of its last attempt, if any attempt reached the stopper
   const checks = outcome === "accepted" ? [renderTests(module, tests, false), renderSignature(module.signature_check, false)]

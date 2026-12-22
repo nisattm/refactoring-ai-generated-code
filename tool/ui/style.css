@@ -1140,3 +1140,54 @@ table.work-table thead th { border-top: none; font-size: 11px; font-weight: 600;
   table.work-table.is-compare th, table.work-table.is-compare td { display: block; border: none; padding: 0.1rem 0; }
   table.work-table.is-compare td::before { content: attr(data-label) ": "; color: var(--muted); font-family: var(--sans); }
 }
+
+/* ---------------------------------------------------------------- the functions behind the means (functions.js) */
+
+.fn-card { margin-top: 0.75rem; }
+.module .fn-card { background: var(--surface-2); }
+.fn-card .panel-head { flex-wrap: wrap; gap: 0.25rem 1rem; }
+.fn-card h4 { margin: 0 0 0.4rem; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.fn-lead { border-left: 3px solid #338ced; padding: 0.15rem 0 0.15rem 0.75rem; margin-bottom: 0.75rem; }
+.fn-lead-title { margin: 0 0 0.3rem; color: var(--text-strong); font-weight: 600; }
+.fn-lead-title code { font-size: 13px; }
+.fn-lead-values { display: flex; flex-wrap: wrap; gap: 0.25rem 1.5rem; list-style: none; margin: 0 0 0.35rem; padding: 0; }
+.fn-lead-values strong { font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--text-strong); }
+.fn-tests { margin: 0 0 0.25rem; color: var(--text); }
+.fn-split { margin: 0; color: var(--muted); }
+.fn-parts code { color: var(--text); }
+.fn-facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.5rem; margin-bottom: 0.5rem; }
+.fn-fact { display: flex; flex-direction: column; gap: 0.1rem; padding: 0.4rem 0.6rem; border: 1px solid var(--border); background: var(--surface); }
+.fn-fact-name { font-size: 11px; color: var(--muted); }
+.fn-fact-value { font: 600 16px var(--mono); font-variant-numeric: tabular-nums; color: var(--text-strong); }
+.fn-fact.is-better .fn-fact-value { color: var(--good); }
+.fn-fact.is-worse .fn-fact-value { color: var(--bad); }
+.fn-note { margin: 0 0 0.75rem; color: var(--muted); font-size: 12px; line-height: 1.45; }
+.fn-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(16rem, 2fr); gap: 1rem; align-items: start; }
+.fn-table-wrap + .fn-table-wrap { margin-top: 0.75rem; }
+table.fn-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+table.fn-table th, table.fn-table td { padding: 0.3rem 0.6rem 0.3rem 0; border-top: 1px solid var(--border); text-align: left; vertical-align: top; }
+table.fn-table thead th { border-top: none; font-size: 11px; font-weight: 500; color: var(--muted); }
+table.fn-table tbody th { font-weight: 400; }
+table.fn-table td.num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--text-strong); }
+table.fn-table tr.s-worse td.num { color: var(--bad); }
+.fn-name { display: inline-flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.fn-parts { font-size: 12px; overflow-wrap: anywhere; }
+.fn-dist-rows { list-style: none; margin: 0; padding: 0; }
+.fn-dist-row { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr); gap: 0.5rem; align-items: center; padding: 0.3rem 0; border-top: 1px solid var(--border); }
+.fn-dist-label { display: flex; flex-direction: column; line-height: 1.25; font-size: 12px; }
+.fn-dist-range { font-family: var(--mono); color: var(--text-strong); }
+.fn-dist-bars { display: flex; flex-direction: column; gap: 3px; }
+.fn-bar-line { display: flex; align-items: center; gap: 0.4rem; height: 10px; }
+.fn-bar { display: block; height: 8px; min-width: 2px; border-radius: 0 4px 4px 0; }
+.fn-bar.before { background: #7a7a7a; }
+.fn-bar.after { background: #338ced; }
+.fn-bar-value { font: 11px var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) {
+  .fn-grid { grid-template-columns: minmax(0, 1fr); }
+  .fn-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  table.fn-table thead { display: none; }
+  table.fn-table tr { display: block; padding: 0.35rem 0; border-top: 1px solid var(--border); }
+  table.fn-table th, table.fn-table td { display: block; border: none; padding: 0.1rem 0; }
+  table.fn-table td::before { content: attr(data-label) ": "; color: var(--muted); font-family: var(--sans); }
+}
+.fn-compare { margin-top: 0.75rem; } .fn-compare .fn-card { margin-top: 0.5rem; }

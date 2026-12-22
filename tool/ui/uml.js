@@ -240,7 +240,7 @@ async function loadUmlJob(jobId, navigation) {
     if (navigation !== undefined && navigation !== state.navigation) return;
     if (typeof job.uml === "string" && !$("uml-text").value.trim()) { $("uml-text").value = job.uml; umlPreview(); }
     renderUmlResult(job);
-    if (job.status === "queued" || job.status === "running") {
+    if (job.status === "queued" || job.status === "running" || job.status === "waiting_quota") {
       uml.poll = setTimeout(() => { if (state.screen === "uml") loadUmlJob(jobId, navigation); }, UML_POLL_MS);
     }
   } catch (error) {
@@ -258,6 +258,18 @@ function renderUmlResult(job) {
   }
   if (job.status === "queued" || job.status === "running") {
     parts.push(el("p", {class: "muted", text: job.attempt ? `Kod üretiliyor… deneme ${job.attempt} / 3` : "Kod üretiliyor…"}));
+    box.replaceChildren(...parts);
+    return;
+  }
+  if (job.status === "waiting_quota") { // the engine waits for the usage limit to reset (tool/umlgen, resets_at)
+    const at = new Date(job.resets_at || "");
+    const when = Number.isNaN(at.getTime()) ? "" : at.toLocaleTimeString("tr-TR", {hour: "2-digit", minute: "2-digit"});
+    parts.push(el("div", {class: "banner warn", text: `Kota doldu; açılınca kaldığı yerden devam eder${when ? ` (tahmini saat ${when})` : ""}.`}));
+    box.replaceChildren(...parts);
+    return;
+  }
+  if (job.status === "cancelled") {
+    parts.push(el("div", {class: "banner warn", text: "İptal edildi. Sonuç yok."}));
     box.replaceChildren(...parts);
     return;
   }

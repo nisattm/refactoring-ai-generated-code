@@ -106,7 +106,7 @@ Cevap `202` + `UmlJob`; durum `GET /api/uml-jobs/{job_id}` ile alınır (arayüz
 }
 ```
 
-- `status`: `queued`, `running`, `done`, `failed`; `attempt` 1–3 (kod diyagrama uymazsa ya da import edilemezse eksikler söylenerek yeniden denenir).
+- `status`: `queued`, `running`, `waiting_quota` (kota doldu; `resets_at` açılış saati), `done`, `failed`, `cancelled`; `attempt` 1–3 (kod diyagrama uymazsa ya da import edilemezse eksikler söylenerek yeniden denenir).
 - `architecture`: üretilen kodun mimarisi, 3.4.1'deki biçim; arayüz diyagramla yan yana çizer.
 - `conformance`: İlay'ın uyum skoru (#294). Yoksa arayüz kendisi sayar (sınıf, alan, metot, kalıtım, ilişki; adlara göre) ve bunun "ekranın sayımı" olduğunu yazar. `parts[].name` ekranda olduğu gibi gösterilir.
 - `failed` ise `error: {code, message}` (5. bölüm).
