@@ -305,6 +305,7 @@ function archChanges(beforeArch, afterArch, loose = false) {
     const out = new Map();
     for (const c of arch.classes || []) {
       out.set(`class ${c.id}`, {what: "sınıf", name: c.id, text: ""});
+      for (const f of c.fields || []) out.set(`field ${c.id}.${f}`, {what: "alan", name: `${c.name}.${f}`, text: ""});
       for (const m of c.methods || []) out.set(`def ${c.id}.${m.name}`, {what: "metot", name: `${c.name}.${m.name}`, text: m.signature || ""});
     }
     for (const f of arch.functions || []) out.set(`def ${f.module}.${f.name}`, {what: "fonksiyon", name: `${f.name}`, text: f.signature || "", module: f.module});

@@ -369,8 +369,27 @@ def extract(files: dict[str, str | bytes]) -> dict:
         out["functions"] += [{"module": module.name, "name": name, "signature": signature(node)}
                              for name, node in module.functions.items()]
         out["calls"].update(_read_calls(project, module))
+    _drop_inherited_fields(out["classes"])
     out["cycles"] = import_cycles(out)
     return out
+
+
+def _drop_inherited_fields(classes: list[dict]) -> None:
+    """A field a base class of the project already has belongs to that base, as in a class diagram: a subclass that
+    only sets it (``self.balance += …`` in ``SavingsAccount``) does not get it a second time."""
+    by_id = {c["id"]: c for c in classes}
+
+    def inherited(cls: dict, seen: frozenset = frozenset()) -> set[str]:
+        found = set()
+        for base in cls["bases"]:
+            if base in by_id and base not in seen:
+                found |= set(by_id[base]["fields"]) | inherited(by_id[base], seen | {cls["id"]})
+        return found
+
+    kept = {c["id"]: [f for f in c["fields"] if f not in inherited(c)] for c in classes}
+    for cls in classes:
+        cls["fields"] = kept[cls["id"]]
+        cls["field_types"] = {f: t for f, t in cls["field_types"].items() if f in cls["fields"]}
 
 
 def read_code(source: Path, skipped=lambda rel: False) -> dict[str, bytes]:
