@@ -608,10 +608,10 @@ function renderSmells(submission, emptyText) {
   }
   const rows = smells.map((smell) => {
     const row = el("tr", {class: isNumber(smell.line) ? "is-clickable" : null, tabindex: isNumber(smell.line) ? "0" : null},
-      el("td", null, el("code", {text: smell.id || ""})),
+      el("td", {class: "id"}, el("code", {text: smell.id || ""})), // ids and rules never break ("S1 / 1", #301)
       // name_tr: İlay's Turkish names; name stays English (data-en: shown by i18n.js in English)
       el("td", {text: smell.name_tr || smell.name || "", "data-en": smell.name_tr && smell.name ? smell.name : null}),
-      el("td", {text: smell.rule || ""}),
+      el("td", {class: "id", text: smell.rule || ""}),
       el("td", null, project && smell.path ? el("span", {class: "module-path"}, breakable(smell.path)) : null,
          smell.unit || (project ? "" : smell.path) || ""),
       el("td", {class: "num", text: isNumber(smell.line) ? smell.line : ""}));
@@ -1117,14 +1117,13 @@ function renderModule(job, run, module, original) {
     card.append(el("div", {class: "banner warn", text: `Uyarı: ${WARNING_TEXT[other] || other}`}));
   }
 
-  if (outcome === "accepted") {
-    card.append(renderDiff(module, file, original));
-  } else {
+  if (outcome !== "accepted") {
     card.append(el("div", {class: "banner bad reason-box"},
       el("strong", {text: `${OUTCOME_TEXT[outcome] || "Sonuç"}: `}),
       el("span", {text: REASON_TEXT[module.reason] || (module.reason ? `Neden: ${module.reason}` : "Neden bildirilmedi.")})));
   }
 
+  // what changed comes first, the long diff last (#301: the metrics were below a diff of ~670 px, out of the first view)
   if (outcome === "accepted") card.append(renderMetricChanges(module.before, module.after, worse)); // else the code is unchanged
   // a module that was not accepted: the stopper facts are those of its last attempt, if any attempt reached the stopper
   const checks = outcome === "accepted" ? [renderTests(module, tests, false), renderSignature(module.signature_check, false)]
@@ -1133,6 +1132,7 @@ function renderModule(job, run, module, original) {
   card.append(el("div", {class: "facts"}, checks, renderTimes(module.seconds), renderCost(module.cost)));
   const smells = renderSmellCounts(module.smells_before, module.smells_after);
   if (smells) card.append(smells);
+  if (outcome === "accepted") card.append(renderDiff(module, file, original));
   return card;
 }
 
