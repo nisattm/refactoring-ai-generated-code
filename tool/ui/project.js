@@ -482,15 +482,17 @@ function projectTestsStep(finished) {
   const settled = names.length > 0 && ready + failed === names.length;
   const detail = started ? `${ready} / ${names.length} modül hazır${failed ? ` · ${failed} başarısız` : ""}`
     : finished ? "bilgi gelmedi" : "";
-  if (settled && !ready) return {label: "Test üretimi başarısız", state: "error", detail};
-  return {label: settled ? "Testler hazır" : "Testler üretiliyor", state: settled ? "done" : started ? "active" : "pending", detail};
+  if (settled && !ready) return {label: "Test üretimi başarısız", state: "error", detail, about: STEP_ABOUT.tests};
+  return {label: settled ? "Testler hazır" : "Testler üretiliyor", state: settled ? "done" : started ? "active" : "pending", detail,
+          about: STEP_ABOUT.tests}; // work.js
 }
 
 /** The middle step of a quick job of a zip. */
 function modulesSummaryStep(finished, approach) {
   const n = (state.job.modules || []).length, done = doneCount(approach);
   const started = Object.values((state.progress.modules || {})[approach] || {}).some((m) => m.step);
-  return {label: "Modüller", state: finished || (n && done === n) ? "done" : started ? "active" : "pending", detail: doneText(approach)};
+  return {label: "Modüller", state: finished || (n && done === n) ? "done" : started ? "active" : "pending", detail: doneText(approach),
+          about: `${STEP_ABOUT.modules} ${refactorAbout(approach)} ${STEP_ABOUT.stopper}`};
 }
 
 function renderModuleProgress(finished) {
@@ -644,7 +646,10 @@ function renderProjectRun(view, run, container) {
     el("div", {class: "panel-head"}, el("h3", {text: `Modüller · ${APPROACH_TEXT[run.approach] || run.approach}`}),
        el("span", {class: "small", text: totalsText(run, view.names.length)})),
     el("div", {class: "table-wrap"}, table),
-    el("p", {class: "hint", text: "Bir modül seçin; sonucu aşağıda açılır."})), detail);
+    el("p", {class: "hint", text: "Bir modül seçin; sonucu aşağıda açılır."})));
+  const charts = renderProjectCharts(run); // charts.js (#298): a metric per module, the smells by type
+  if (charts) container.append(charts);
+  container.append(detail);
   const notes = renderRunNotes(run);
   if (notes) container.append(notes);
   const first = view.names.find((name) => results.has(name));

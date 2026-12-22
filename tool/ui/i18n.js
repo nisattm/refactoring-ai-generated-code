@@ -298,6 +298,70 @@
     "Tahmini maliyet": "Estimated cost",
     "API liste fiyatıyla tahmin; Max hesabında gerçek ödeme değil.": "Estimated at the API list price; not an actual charge on a Max account.",
     "Kod kokuları: önce → sonra": "Code smells: before → after",
+
+    // what the system does (work.js, #300)
+    "Pynguin orijinal koddan otomatik test üretir; Claude, refactor'dan ayrı bir çağrıda, kapsanmayan fonksiyonlara test yazar. Testler orijinal kodda iki kez koşulur, geçmeyen test atılır.":
+      "Pynguin generates tests from the original code automatically; Claude, in a call separate from the refactoring, writes tests for the functions left uncovered. The tests run twice on the original code; a test that fails is dropped.",
+    "Claude modülü tek çağrıda yeniden düzenler: davranış aynı kalmalı, public imzalar değişmemeli.":
+      "Claude refactors the module in one call: the behaviour must stay the same and the public signatures must not change.",
+    "Claude küçük turlarla düzenler (en fazla 3 değişiklik turu); testlerden geçmeyen tur geri alınır.":
+      "Claude refactors in small rounds (at most 3 rounds that change the code); a round that fails the tests is undone.",
+    "Bir ajan düzenler, ikinci ajan inceler; inceleyen uygun bulmazsa bir kez geri gönderir.":
+      "One agent refactors, a second agent reviews; if the reviewer disagrees, it sends the change back once.",
+    "İkinci ajan değişikliği okur; davranış ya da imza riski görürse düzenleyene geri gönderir.":
+      "The second agent reads the change; if it sees a risk to the behaviour or the signatures, it sends it back to the refactoring agent.",
+    "Yeni kod, internete kapalı ve salt okunur bir Docker konteynerinde üretilen testlerle çalıştırılır; public fonksiyon ve sınıf imzaları eskisiyle karşılaştırılır.":
+      "The new code runs with the generated tests in a read-only Docker container without internet access; the public function and class signatures are compared with the old ones.",
+    "Önceki deneme kontrolden geçmedi: kod geri alındı, kalan testler Claude'a bildirildi. Modül başına en fazla 3 deneme.":
+      "The previous attempt failed the checks: the code was undone and the failing tests were reported to Claude. At most 3 attempts per module.",
+    "Kod önce ve sonra aynı analizörle ölçülür: karmaşıklık, bilişsel karmaşıklık, bakım kolaylığı, tekrar ve kod kokuları.":
+      "The code is measured before and after with the same analyzer: complexity, cognitive complexity, maintainability, duplication and code smells.",
+    "Modüller import sırasına göre düzenlenir; bir modülün kontrolünde onu import eden modüllerin testleri de koşulur.":
+      "The modules are refactored in import order; the check of a module also runs the tests of the modules that import it.",
+    "Üç yöntem aynı kod ve aynı testlerle ayrı ayrı çalışır; sonuçlar yan yana karşılaştırılır.":
+      "The three approaches run separately on the same code with the same tests; the results are compared side by side.",
+    "Fonksiyon başına ortalama döngüsel karmaşıklık (Radon): her if, döngü ve mantık operatörü koda bir yol ekler. Düşük daha iyi.":
+      "Mean cyclomatic complexity per function (Radon): every if, loop and boolean operator adds a path through the code. Lower is better.",
+    "Kodun okunmasının ne kadar zor olduğu (complexipy): iç içe yapılar daha çok puan alır. Fonksiyon başına ortalama; düşük daha iyi.":
+      "How hard the code is to read (complexipy): nested structures score more. Mean per function; lower is better.",
+    "Bakım kolaylığı indeksi (Radon MI, 0–100), dosyaların satır sayısıyla ağırlıklı ortalaması. Yüksek daha iyi.":
+      "Maintainability index (Radon MI, 0–100), the mean of the files weighted by their lines of code. Higher is better.",
+    "Birbirinin kopyası olan satırların yüzdesi (jscpd). Düşük daha iyi.":
+      "The percentage of lines that are copies of each other (jscpd). Lower is better.",
+    "Analizörün bulduğu kod kokularının sayısı: uzun fonksiyon, derin iç içe yapı, çok parametre, tekrarlanan kod gibi. Düşük daha iyi.":
+      "The number of code smells the analyzer finds, such as long functions, deep nesting, many parameters and duplicated code. Lower is better.",
+    "Bu işte neler yapıldı":
+      "What this job did",
+    "önbellekten: sayılar ilk çalıştırmanın":
+      "from the cache: the numbers are those of the first run",
+    "Düzenlenen modül":
+      "Refactored modules",
+    "Claude denemesi":
+      "Claude attempts",
+    "Docker'da koşulan test":
+      "Tests run in Docker",
+    "Değişen satır":
+      "Changed lines",
+    "İyileşen metrik":
+      "Improved metrics",
+    "toplam":
+      "total",
+    "public imzalar aynı":
+      "public signatures unchanged",
+    "Kabul: yeni kod testlerden ve imza kontrolünden geçti. Geçmeyen modül olduğu gibi kalır.":
+      "Accepted: the new code passed the tests and the signature check. A module that does not pass stays as it was.",
+    "Her deneme yeni bir Claude oturumudur; kontrolden geçmeyen deneme geri alınır. Modül başına en fazla 3.":
+      "Every attempt is a new Claude session; an attempt that fails the checks is undone. At most 3 per module.",
+    "Kabul edilen yeni kod üzerinde, internete kapalı ve salt okunur bir konteynerde; sayılar son denemenindir.":
+      "On the accepted new code, in a read-only container without internet access; the numbers are those of the last attempt.",
+    "Public fonksiyon ve sınıfların adları ve parametreleri eskisiyle karşılaştırılır; kodu kullananlar etkilenmesin.":
+      "The names and parameters of the public functions and classes are compared with the old ones, so code that uses them is not affected.",
+    "Eklenen ve silinen satırlar; aşağıda her değişiklik ayrı ayrı kabul ya da reddedilebilir.":
+      "Lines added and deleted; below, each change can be accepted or rejected on its own.",
+    "5 ana metrikten eşiği aşarak iyileşenler (ADR 003, D20).":
+      "The primary metrics (of 5) that improved past their threshold (ADR 003, D20).",
+    "5 ana metrikten eşiği aşarak iyileşenler (ADR 003, D20); modül başına sayılır.":
+      "The primary metrics (of 5) that improved past their threshold (ADR 003, D20); counted per module.",
     "önce": "before",
     "sonra": "after",
     "Projenin orijinal kodu servisten gelmiyor": "The service does not send the project's original code",
@@ -435,6 +499,42 @@
     "Metrikler (doğrulanmadı)": "Metrics (not verified)",
     "Metrikler (doğrulanmadı): bazı metrikler kötüleşti": "Metrics (not verified): some metrics got worse",
 
+    // metrics.js: grades, the guide
+    "Bu sayı ne demek?": "What does this number mean?",
+    "Tekrar eden kod yok.": "No repeated code.",
+    "basit": "simple",
+    "orta": "moderate",
+    "karmaşık": "complex",
+    "çok karmaşık": "very complex",
+    "kabul edilir": "acceptable",
+    "sınırın üstünde": "over the limit",
+    "düşük": "low",
+    "yüksek": "high",
+    "fazla": "too much",
+    "Bir fonksiyonda kodun ayrılabildiği yol sayısı: başlangıçta 1; her if, elif, for, while, except, and, or ve koşullu ifade 1 ekler. Bu sayı, fonksiyonun bütün yollarını sınamak için gereken en az test sayısıdır. Kartta bütün fonksiyon ve metotların ortalaması var.":
+      "The number of paths the code of a function can take: 1 to start; every if, elif, for, while, except, and, or and conditional expression adds 1. It is the least number of tests needed to try every path of the function. The card shows the mean over all functions and methods.",
+    "Kodu okuyan birinin zorlanma puanı: her if, for, while, except ve mantık zinciri 1 ekler; iç içe her seviye 1 daha ekler. Düz sıralanmış koşullar az, iç içe geçmiş koşullar çok puan alır. Kartta bütün fonksiyonların ortalaması var.":
+      "How hard the code is for a reader: every if, for, while, except and chain of logic adds 1; every level of nesting adds 1 more. Conditions in a row score little, nested ones a lot. The card shows the mean over all functions.",
+    "0–100 arası tek bir puan: dosyanın hacmi (Halstead), toplam karmaşıklığı ve satır sayısı bir formülde birleşir; büyüdükçe puan düşer. Dosyaların puanı satır sayılarına göre ağırlıklı ortalanır (ADR 003, D6).":
+      "One score from 0 to 100: the file's volume (Halstead), its total complexity and its line count go into one formula; the bigger the file, the lower the score. The files' scores are averaged weighted by their lines (ADR 003, D6).",
+    "Kod satırlarının yüzde kaçı başka bir yerde aynen tekrar ediyor (jscpd; en az 5 satır ve 50 kelimelik kopyalar).":
+      "What share of the code's lines is repeated word for word elsewhere (jscpd; copies of at least 5 lines and 50 words).",
+    "Bulunan kod kokusu sayısı: uzun fonksiyon, uzun parametre listesi, derin iç içe yapı, sihirli sayı, ölü kod gibi 12 tür. Aynı türden bir koku bir fonksiyonda bir kez sayılır.":
+      "The number of code smells found: long function, long parameter list, deep nesting, magic number, dead code and other kinds, 12 in all. A smell of one kind is counted once per function.",
+    "Sınıflar: Radon'un McCabe sınıfları (A 1–5, B 6–10, C 11–20, D 21–30, E–F 31 ve üstü).":
+      "Grades: Radon's McCabe ranks (A 1–5, B 6–10, C 11–20, D 21–30, E–F 31 and above).",
+    "Sınır: SonarQube'un fonksiyon başına kabul ettiği en yüksek değer 15.":
+      "Limit: the highest value SonarQube accepts per function is 15.",
+    "Sınıflar: Radon'un MI sınıfları (C 0–9, B 10–19, A 20–100).":
+      "Grades: Radon's MI ranks (C 0–9, B 10–19, A 20–100).",
+    "Sınır: SonarQube'un kalite kapısı, yeni kodda en fazla %3 tekrar.":
+      "Limit: SonarQube's quality gate, at most 3% duplication in new code.",
+    "Türlerin listesi kod kokuları tablosunda.":
+      "The kinds are listed in the code smells table.",
+    "Puan 0: formül dosyanın tamamına uygulanır ve çok uzun bir dosyada 0'ın altına düşer, 0 yazılır. Dosya bölünmedikçe bu metrik iyileşmeyi göstermez; karmaşıklık metriklerine bakın.":
+      "Score 0: the formula is applied to the whole file and falls below 0 for a very long file, so 0 is written. Unless the file is split, this metric does not show the improvement; look at the complexity metrics.",
+    "Not: ortalama, uzun bir fonksiyon küçük parçalara bölündüğünde de düşer; en sorunlu fonksiyonlar değerlendirme ekranında tek tek listelenir.":
+      "Note: a mean also falls when a long function is split into small parts; the most problematic functions are listed one by one on the evaluation screen.",
     // architecture.js (#297)
     "Mimari": "Architecture",
     "Mimari: önce → sonra": "Architecture: before → after",
@@ -457,6 +557,22 @@
     "kullanır / import eder": "uses / imports",
     "Mimaride değişiklik yok": "No change in the architecture",
     "önce:": "before:",
+    // charts.js (#298)
+    "Önce": "Before",
+    "Sonra": "After",
+    "Metrik": "Metric",
+    "Grafikler": "Charts",
+    "Grafik: yöntemler": "Chart: approaches",
+    "Tablo olarak göster": "Show as a table",
+    "5 ana metrik: önce → sonra": "5 primary metrics: before → after",
+    "Her satır kendi ölçeğinde; bakım kolaylığı 0–100.": "Each row on its own scale; maintainability 0–100.",
+    "Kod kokuları, türe göre": "Code smells by type",
+    "Kod kokuları, türe göre (kabul edilen modüller)": "Code smells by type (accepted modules)",
+    "Bütün satırlar aynı ölçekte.": "All rows on one scale.",
+    "Düşük daha iyi; bütün modüller aynı ölçekte.": "Lower is better; all modules on one scale.",
+    "Yüksek daha iyi; bütün modüller aynı ölçekte.": "Higher is better; all modules on one scale.",
+    "Düşük daha iyi; üç yöntem aynı ölçekte, önce değeri aynı kod.": "Lower is better; the three approaches on one scale, the before value is the same code.",
+    "Yüksek daha iyi; üç yöntem aynı ölçekte, önce değeri aynı kod.": "Higher is better; the three approaches on one scale, the before value is the same code.",
 
     // uml.js (#299)
     "UML'den kod": "Code from UML",
@@ -627,6 +743,15 @@
     [re(`${N} (girdi|çıktı|önbellekten okunan|önbelleğe yazılan)( token)?`),
       (m) => `${num(m[1])} ${TOKEN_KIND[m[2]]}${m[3] ? " tokens" : ""}`],
     [re(`${N} koku`), (m) => plural(m[1], "smell", "smells")],
+    [re(`Pynguin ${N} \\+ Claude ${N} test üretildi`), (m) => `Pynguin ${num(m[1])} + Claude ${num(m[2])} tests generated`],
+    [/^satır kapsamı (\S+?)–(\S+)$/, (m) => `line coverage ${num(m[1])}–${num(m[2])}`],
+    [/^satır kapsamı (.+)$/, (m) => `line coverage ${T(m[1])}`],
+    [re(`orijinal kodda geçmeyen ${N} test atıldı`), (m) => `${plural(m[1], "test", "tests")} that failed on the original code dropped`],
+    [re(`${N} / ${N} modül`), (m) => `${num(m[1])} / ${num(m[2])} modules`],
+    [re(`${N} / ${N} kabul edildi`), (m) => `${num(m[1])} / ${num(m[2])} accepted`],
+    [re(`${N} test`), (m) => plural(m[1], "test", "tests")],
+    [re(`${N} modülde imza değişti`), (m) => `signatures changed in ${plural(m[1], "module", "modules")}`],
+    [re(`\\+${N} / −${N} satır`), (m) => `+${num(m[1])} / −${num(m[2])} lines`],
     [re(`${N} iş sürüyor`), (m) => `${plural(m[1], "job", "jobs")} running`],
     [/^liste (\d+) sn'de bir yenilenir$/, (m) => `the list refreshes every ${m[1]} s`],
     [/^Geçmiş, (\d+) iş sürüyor ya da bekliyor$/, (m) => `History, ${plural(m[1], "job", "jobs")} running or waiting`],
@@ -661,6 +786,29 @@
     [/^(.+), (kodda fazla|kodda eksik|farklı)$/, (m) => `${m[1]}, ${T(m[2])}`],
     [/^(.+) \((kalıtım|kullanır|import eder), (kodda fazla|kodda eksik)\)$/,
       (m) => `${m[1]} (${({"kalıtım": "inheritance", "kullanır": "uses", "import eder": "imports"})[m[2]]}, ${T(m[3])})`],
+    // metrics.js: the change, the sentences, the ruler
+    [/^%(\d[\d.,]*) (azaldı|arttı)$/, (m) => `${m[2] === "azaldı" ? "down" : "up"} ${num(m[1])}%`],
+    [/^(\d[\d.,]*) puan (azaldı|arttı)$/, (m) => `${m[2] === "azaldı" ? "down" : "up"} ${num(m[1])} points`],
+    [/^(\d[\d.,]*) (azaldı|arttı)(?: \(%(\d+)\))?$/, (m) => `${m[2] === "azaldı" ? "down" : "up"} ${num(m[1])}${m[3] ? ` (${m[3]}%)` : ""}`],
+    [/^fark (.+)$/, (m) => `change ${T(m[1])}`],
+    [/^%(\d+)–(\d+)$/, (m) => `${m[1]}–${m[2]}%`],
+    [/^>%(\d+)$/, (m) => `>${m[1]}%`],
+    [/^Fonksiyon başına ortalama (\S+) karar yolu\.$/, (m) => `On average ${num(m[1])} decision paths per function.`],
+    [/^Fonksiyon başına ortalama (\S+) karar yolu vardı; şimdi (\S+)\.$/,
+      (m) => `On average ${num(m[1])} decision paths per function before; now ${num(m[2])}.`],
+    [/^Fonksiyon başına ortalama (\S+) okuma zorluğu puanı\.$/, (m) => `On average ${num(m[1])} points of reading difficulty per function.`],
+    [/^Fonksiyon başına okuma zorluğu ortalama (\S+) puandı; şimdi (\S+)\.$/,
+      (m) => `Reading difficulty was ${num(m[1])} points per function on average; now ${num(m[2])}.`],
+    [/^0–100 ölçeğinde (\S+)\.$/, (m) => `${num(m[1])} on a scale of 0–100.`],
+    [/^0–100 ölçeğinde (\S+) idi; şimdi (\S+)\.$/, (m) => `${num(m[1])} on a scale of 0–100 before; now ${num(m[2])}.`],
+    [/^Satırların %(\S+) kadarı başka yerde aynen tekrar ediyor\.$/, (m) => `${num(m[1])}% of the lines are repeated word for word elsewhere.`],
+    [/^Tekrar eden satırların payı %(\S+) idi; şimdi %(\S+)\.$/, (m) => `The share of repeated lines was ${num(m[1])}%; now ${num(m[2])}%.`],
+    [/^(\S+) kod kokusu bulundu\.$/, (m) => `${plural(m[1], "code smell", "code smells")} found.`],
+    [/^(\S+) kod kokusu vardı; (\S+) tanesi giderildi, (\S+) kaldı\.$/,
+      (m) => `There were ${plural(m[1], "code smell", "code smells")}; ${num(m[2])} removed, ${num(m[3])} left.`],
+    [/^(\S+) kod kokusu vardı; (\S+) yeni koku çıktı, şimdi (\S+)\.$/,
+      (m) => `There were ${plural(m[1], "code smell", "code smells")}; ${num(m[2])} new, now ${num(m[3])}.`],
+    [/^(\S+) kod kokusu vardı; sayı değişmedi\.$/, (m) => `There were ${plural(m[1], "code smell", "code smells")}; the number did not change.`],
     // architecture.js (#297)
     [re(`sınıf ${N}`), (m) => `classes ${num(m[1])}`],
     [re(`${N} sınıf`), (m) => plural(m[1], "class", "classes")],
@@ -677,6 +825,11 @@
     [/^(.+), (eklendi|silindi|değişti)$/, (m) => `${m[1]}, ${T(m[2])}`],
     [/^(.+) \((kalıtım|kullanır|import eder)(?:, (eklendi|silindi))?\)$/,
       (m) => `${m[1]} (${({"kalıtım": "inheritance", "kullanır": "uses", "import eder": "imports"})[m[2]]}${m[3] ? `, ${T(m[3])}` : ""})`],
+    // charts.js (#298)
+    [/^(.+), modül başına$/, (m) => `${T(m[1])} per module`],
+    [/^(.+), yönteme göre$/, (m) => `${T(m[1])} by approach`],
+    [/^fark (.+)$/, (m) => `change ${T(m[1])}`],
+    [/^(.+): önce (\S+), sonra (\S+)(?:, (.+))?$/, (m) => `${T(m[1])}: before ${num(m[2])}, after ${num(m[3])}${m[4] ? `, ${T(m[4])}` : ""}`],
     [/^(Ortalama karmaşıklık|Bilişsel karmaşıklık|Bakım kolaylığı|Tekrarlanan kod|Kod kokusu) (\S+)$/, (m) => `${T(m[1])} ${num(m[2])}`],
     [/^([+\-−±]\d[\d.,]*) puan$/, (m) => `${num(m[1])} points`],
     [/^(\d[\d.,]*) (B|KB|MB)$/, (m) => `${num(m[1])} ${m[2]}`],
