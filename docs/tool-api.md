@@ -227,6 +227,31 @@ Doldurulan yer: motorun genel giriş noktası (Fatima) ve hafif ölçüm.
 - `cost.usd`: Max hesabında gerçek ödeme değil, API fiyatıyla tahmin (deneylerdeki gibi).
 - `multiagent` (yalnızca Multi-Agent'ta, modülün son denemesi için): `{"findings": "evaluation" | "measurement", "returns": 0 | 1, "verdicts": ["REJECT", "APPROVE"], "stopped_at_cap": false, "kept_round": 2}`. `findings`: yer listesinin kaynağı (değerlendirme ekranı ya da motorun kendi ölçümü); `returns`: Reviewer'dan sonra yapılan Refactoring çağrıları (en fazla 1); `verdicts`: Reviewer'ın cevapları sırayla (`?`: ikisiyle de başlamayan cevap); `kept_round`: `final`'e yazılan tur, yoksa `null`. Multi-Agent'ta `seconds.refactor` bütün orkestratör çağrısıdır (Reviewer dahil).
 
+### 3.4.1 `architecture` (mimari, taslak; #292, #291, #297)
+
+Ekranların önce/sonra mimari görünümü için. `Submission.architecture` gönderilen kodun tamamı (önce), `RunResult.architecture` o yaklaşımın koşusundan sonraki kodun tamamı (`final` klasörü, sonra). Şema İlay'ın analizci çıktısıyla kesinleşecek; ekranlar şimdilik bu taslağı okuyor. Alan yoksa ekran mimari panelini göstermez.
+
+```json
+{"schema_version": 1,
+ "modules": [{"name": "clinic.billing", "path": "clinic/billing.py", "imports": ["clinic.models"]}],
+ "classes": [{"id": "clinic.scheduling.Schedule", "name": "Schedule", "module": "clinic.scheduling",
+              "bases": [], "fields": ["patients", "doctors"],
+              "methods": [{"name": "book", "signature": "(self, patient_id: str, day: int) -> str"}],
+              "uses": ["clinic.models.Appointment"]}],
+ "functions": [{"module": "clinic.billing", "name": "visit_fee", "signature": "(appointment: Appointment) -> float"}]}
+```
+
+- `imports`: projenin kendi modüllerinden import edilenler (standart kütüphane ve dışarıdakiler yok).
+- `bases`: projede tanımlı bir sınıfsa onun `id`'si, değilse yazıldığı gibi ad (`ValueError`).
+- `uses`: sınıfın gövdesinde adı geçen, projede tanımlı başka sınıfların `id`'leri; üst sınıflar hariç.
+- `fields`: sınıf düzeyinde atananlar ve `self.x = …` ile atananlar.
+- `functions`: modül düzeyindeki fonksiyonlar. Metotlar `classes[].methods` içinde.
+- İmzalar `ast.unparse` ile yazılır; aynı kod her zaman aynı çıktıyı verir.
+
+Önce/sonra farkını ekran kendisi çıkarır (sınıf `id`'si, metot ve fonksiyon adı, imza). Analizcinin #292'de vereceği fark (bölünen sınıf, kırılan döngü) gelince ekran onu da gösterebilir.
+
+Örnek veri: `python tool/dev/architecture_sample.py <TOOL_DATA> <job_id>` bitmiş bir işin `submission.json` ve `job.json` dosyalarına bu alanı yazar (yalnızca standart kütüphane, kodu çalıştırmaz). Geçicidir; analizci ve servis alanı verince silinir.
+
 ### 3.5 `JobSummary` (geçmiş listesi)
 
 ```json

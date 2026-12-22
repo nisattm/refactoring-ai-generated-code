@@ -502,6 +502,10 @@ function showEvaluation(submission, code) {
   renderHotspots(hotspots, metrics ? "Fonksiyon bulunmadı." : notMeasured);
   renderSmells(submission, metrics ? "Kod kokusu bulunmadı." : notMeasured);
 
+  // architecture.js (#297): classes, functions and module dependencies of the code as it was sent
+  const architecture = renderArchitecture(submission.architecture, [], {title: "Mimari"});
+  $("eval-architecture").replaceChildren(...(architecture ? [architecture] : []));
+
   updateRefactor();
   showChoice(); // compare.js: one approach, or the three of a comparison
 }
@@ -1044,16 +1048,20 @@ async function showResult(job) {
     } catch { /* the result is shown without it */ }
   }
   if (render !== state.renders || state.screen !== "result") return; // the screen changed while waiting
+  // architecture.js (#297): before → after, under the results
+  const architecture = () => { const panel = renderResultArchitecture(job, submission); if (panel) container.append(panel); };
   const work = renderWorkSummary(job); // work.js: "Bu işte neler yapıldı"
   if (work) container.append(work);
   if (isProjectJob(job)) {
     container.append(projectDownloads(job));
     renderProjectResult(job, container, submission); // project.js: a list of modules, each opens its result
+    architecture();
     return;
   }
   const original = (submission && typeof submission.original_code === "string") ? submission.original_code : storedCode(job.submission_id);
   if (isCompareJob(job)) {
     renderCompare(job, container, original); // compare.js: three cards side by side
+    architecture();
     return;
   }
   const oneModule = runs.length === 1 && (runs[0].modules || []).length === 1;
@@ -1065,6 +1073,7 @@ async function showResult(job) {
     const notes = renderRunNotes(run);
     if (notes) container.append(notes);
   }
+  architecture();
 }
 
 /** Links to the whole project after each finished run, as a zip (GET /api/jobs/{id}/runs/{approach}/code.zip):

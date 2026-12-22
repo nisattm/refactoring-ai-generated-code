@@ -924,6 +924,71 @@ a.button.primary {
 }
 a.button.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
 
+/* ---------------------------------------------------------------- architecture view (architecture.js, #297) */
+
+.arch-panel { margin-top: 1rem; }
+.arch-panel .panel-head { flex-wrap: wrap; gap: 0.25rem 1rem; }
+.arch-summary { margin: 0; color: var(--muted); font-size: 12px; }
+.arch-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1rem; margin: 0.25rem 0 0.5rem; }
+.arch-views { display: inline-grid; }
+.arch-views button { border: none; background: transparent; color: var(--muted); padding: 0.3rem 0.6rem; font-size: 12px; min-height: 0; }
+.arch-views button + button { border-left: 1px solid var(--border-strong); }
+.arch-views button[aria-checked="true"] { background: var(--accent-bg); color: var(--text-strong); box-shadow: inset 0 0 0 1px var(--accent-fg); }
+.arch-zoom { display: inline-flex; align-items: center; gap: 0.35rem; margin-left: auto; }
+.arch-zoom-text { min-width: 3.2em; text-align: center; font-variant-numeric: tabular-nums; }
+.arch-legend { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin-bottom: 0.5rem; }
+.arch-legend .arch-sign, .arch-list .arch-sign { font-family: var(--mono); font-weight: 700; display: inline-block; width: 1ch; }
+.arch-legend .s-added .arch-sign, .arch-list .s-added .arch-sign { color: var(--good); }
+.arch-legend .s-removed .arch-sign, .arch-list .s-removed .arch-sign { color: var(--bad); }
+.arch-legend .s-changed .arch-sign, .arch-list .s-changed .arch-sign { color: var(--warn); }
+.arch-key { display: inline-block; width: 22px; vertical-align: middle; border-top: 1.5px solid var(--muted); }
+.arch-key.k-uses { border-top-style: dashed; }
+.arch-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.75rem; }
+.arch-body.is-split { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.arch-pane h4 { margin: 0 0 0.35rem; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.arch-scroll { overflow: auto; max-height: 70vh; background: var(--code-bg); border: 1px solid var(--border); }
+.arch-scroll:focus-visible { outline: 1px solid var(--accent-fg); }
+.arch-svg { display: block; }
+.arch-rect { fill: var(--surface); stroke: var(--border-strong); stroke-width: 1; }
+.arch-head { fill: var(--surface-3); }
+.arch-box.k-functions .arch-head { fill: var(--surface-2); }
+.arch-box.k-module .arch-head { fill: var(--accent-bg); }
+.arch-box.s-added .arch-rect { stroke: var(--good); stroke-width: 1.5; }
+.arch-box.s-added .arch-head { fill: var(--good-bg); }
+.arch-box.s-removed .arch-rect { stroke: var(--bad); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.arch-box.s-removed .arch-head { fill: var(--bad-bg); }
+.arch-box.s-changed .arch-rect { stroke: var(--warn); stroke-width: 1.5; }
+.arch-box:focus-visible { outline: none; }
+.arch-box:focus-visible .arch-rect { stroke: var(--accent-fg); stroke-width: 2; }
+.arch-title { font: 600 13px var(--sans); fill: var(--text-strong); }
+.arch-sub { font: 11px var(--sans); fill: var(--muted); }
+.arch-line { font: 12px var(--mono); fill: var(--text); white-space: pre; }
+.arch-more { font: 11px var(--sans); fill: var(--muted); }
+.arch-sep { stroke: var(--border); }
+.arch-sign { font-weight: 700; }
+.arch-svg .s-added > .arch-sign, .arch-box.s-added .arch-title .arch-sign { fill: var(--good); }
+.arch-svg .s-removed > .arch-sign, .arch-box.s-removed .arch-title .arch-sign { fill: var(--bad); }
+.arch-svg .s-changed > .arch-sign, .arch-box.s-changed .arch-title .arch-sign { fill: var(--warn); }
+.arch-line.s-removed { text-decoration: line-through; fill: var(--muted); }
+.arch-edge { fill: none; stroke: #5a5a5a; stroke-width: 1.5; }
+.arch-edge.k-uses, .arch-edge.k-imports { stroke-dasharray: 5 4; }
+.arch-edge.s-added { stroke: var(--good); }
+.arch-edge.s-removed { stroke: var(--bad); stroke-dasharray: 2 4; }
+.arch-marker-tri { fill: var(--code-bg); stroke: #5a5a5a; stroke-width: 1.5; }
+.arch-marker-arrow { fill: none; stroke: #5a5a5a; stroke-width: 1.5; }
+.arch-marker-tri.s-added, .arch-marker-arrow.s-added { stroke: var(--good); }
+.arch-marker-tri.s-removed, .arch-marker-arrow.s-removed { stroke: var(--bad); }
+.arch-list { margin-top: 0.6rem; font-size: 12.5px; }
+.arch-list summary { cursor: pointer; color: var(--muted); }
+.arch-list ul { list-style: none; margin: 0.4rem 0 0; padding: 0; max-height: 22rem; overflow: auto; }
+.arch-list li { padding: 0.15rem 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.arch-list li .arch-sign { margin-right: 0.4rem; }
+.arch-was { margin: 0 0.35rem 0 0.75rem; }
+@media (max-width: 900px) {
+  .arch-body.is-split { grid-template-columns: minmax(0, 1fr); }
+  .arch-zoom { margin-left: 0; }
+}
+
 /* ---------------------------------------------------------------- metric charts (charts.js, #298) */
 
 .charts { margin-top: 0.75rem; }
