@@ -219,6 +219,7 @@ def store(submission: dict) -> dict:
 def save_file(code: str, filename: str, source: str, problems: list[dict] | None = None) -> dict:
     """One file: one module, named after the file (filename is a name only, never a path)."""
     problems = problems if problems is not None else intake.problems_of(code, filename)
+    problems = intake.name_problems(filename) + problems  # caught here, before any test generation or engine call
     submission = new_submission(source, filename, "file") | {
         "code_hash": "sha256:" + hashlib.sha256(code.encode("utf-8")).hexdigest(),
         "lines": len(code.splitlines()),

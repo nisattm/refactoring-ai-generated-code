@@ -148,6 +148,8 @@
     "Standart kütüphane dışında bir modül kullanılıyor. Konteynerlerde ağ olmadığı için yalnızca standart kütüphane desteklenir.":
       "The code uses a module outside the standard library. The containers have no network, so only the standard library is supported.",
     "1.000 satır sınırı aşıldı.": "The 1,000-line limit is exceeded.",
+    "Dosya adı Python modül adı olarak kullanılamaz (boşluk, tire, rakamla başlama ya da anahtar kelime); testler ve refactor kodu import edemez.":
+      "The file name cannot be a Python module name (a space, a hyphen, a leading digit or a keyword); the tests and the refactoring could not import the code.",
     "Kod boş.": "The code is empty.",
     "Dosya UTF-8 metin değil.": "The file is not UTF-8 text.",
 
@@ -522,6 +524,7 @@
       "The zip has no module to refactor (only .py files are read; test files and __init__.py are not modules).",
     "Zip çok büyük: en fazla 2.000 Python dosyası ve açılmış hâlde 50 MB.": "The zip is too large: at most 2,000 Python files and 50 MB unpacked.",
     "Sözdizimi hatası": "Syntax error",
+    "Adı import edilemez": "Name cannot be imported",
     "Standart kütüphane dışı import": "Import outside the standard library",
     "UTF-8 metin değil": "Not UTF-8 text",
     "Boş dosya": "Empty file",
@@ -665,6 +668,7 @@
     [/^şema sürümü (.+) \(arayüz 1 bekliyor\)$/, (m) => `schema version ${m[1]} (the UI expects 1)`],
     [/^en fazla (\d+)'ü aynı anda$/, (m) => `at most ${m[1]} at the same time`],
     [re(`bir modül en fazla ${N} satır`), (m) => `a module can have at most ${num(m[1])} lines`],
+    [/^Önerilen ad: (.+)$/, (m) => `Suggested name: ${m[1]}`],
     [/^tahmini maliyet (.+)$/, (m) => `estimated cost ${T(m[1])}`],
     // charts.js (#298)
     [/^(.+), modül başına$/, (m) => `${T(m[1])} per module`],
