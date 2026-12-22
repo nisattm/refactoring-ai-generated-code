@@ -193,9 +193,10 @@ def module_reason(entry: dict) -> tuple[str, str | None]:
 def build(record: dict, diffs: dict[str, str], approach: str, versions_: dict, codes: dict | None = None) -> dict:
     """``run_result.json`` from the engine's record (before the diffs are taken out of it)."""
     status = STATUSES.get(record.get("status"), "failed")
+    order = record.get("order") or {}
     run = {"schema_version": SCHEMA_VERSION, "job_id": record.get("job_id"), "approach": approach, "status": status,
            "model": record.get("model"), **versions_, "modules": [], "cost": {}, "seconds": None, "errors": [],
-           "notes": []}
+           "notes": [], "waves": order.get("waves") or [], "parallel": order.get("parallel")}
     if record.get("status") == "error":
         run["errors"] = [{"code": "invalid_input", "message": r} for r in record.get("reasons") or []]
         run["cost"] = {"usd": 0.0, "input_tokens": 0, "output_tokens": 0}
@@ -219,7 +220,8 @@ def build(record: dict, diffs: dict[str, str], approach: str, versions_: dict, c
         ran, failed = tests.get("ran") or 0, len(tests.get("failures") or [])
         seconds = entry.get("seconds") or {}
         run["modules"].append({
-            "module": name, "path": entry["path"], "outcome": outcome, "attempts": len(entry.get("attempts") or []),
+            "module": name, "path": entry["path"], "lines": entry.get("lines"), "outcome": outcome,
+            "attempts": len(entry.get("attempts") or []),
             "reason": reason, "warnings": warnings, "worse_metrics": worse,
             "diff": diffs.get(name, "") if outcome == "accepted" else "",
             "refactored_code": (codes or {}).get(name),

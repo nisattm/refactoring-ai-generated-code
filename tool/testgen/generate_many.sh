@@ -43,7 +43,7 @@ rm -rf "$CLAUDE_SLOTS"
 mkdir -p "$CLAUDE_SLOTS"
 export CLAUDE_SLOTS
 # one job: the same container label and the same stop file for all modules
-TESTGEN_JOB=tg-$$-$(date +%s)
+TESTGEN_JOB=${TESTGEN_JOB:-tg-$$-$(date +%s)}   # the engine gives its job id, to remove the containers itself
 TESTGEN_STOP=$OUT/.stop
 rm -f "$TESTGEN_STOP"
 export TESTGEN_JOB TESTGEN_STOP

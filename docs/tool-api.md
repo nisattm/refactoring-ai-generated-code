@@ -271,6 +271,7 @@ Doldurulan yer: motorun genel giriş noktası (Fatima) ve hafif ölçüm.
 - `diff`: orijinal ile kabul edilen kod arasındaki birleşik fark (unified diff); arayüz Monaco'nun fark görünümünde gösterir. `unchanged` ise boş.
 - `signature_check.changed`: değişen public fonksiyon/sınıf imzaları, ör. `["restock(item, qty) → restock(item, qty, *, force)"]`.
 - `cost.usd`: Max hesabında gerçek ödeme değil, API fiyatıyla tahmin (deneylerdeki gibi).
+- `waves` (üst düzey): modüllerin sırası, dalga dalga: `[["reports"], ["billing", "scheduling"], ["models"]]`; bir dalgadaki modüller aynı anda koşar, en fazla `parallel` (varsayılan 3) tanesi. Arayüz dalgaları kendisi hesaplamak yerine bunu okuyabilir (Nisa, 14 Aralık). `modules[].lines`: modülün satır sayısı.
 - `multiagent` (yalnızca Multi-Agent'ta, modülün son denemesi için): `{"findings": "evaluation" | "measurement", "returns": 0 | 1, "verdicts": ["REJECT", "APPROVE"], "stopped_at_cap": false, "kept_round": 2}`. `findings`: yer listesinin kaynağı (değerlendirme ekranı ya da motorun kendi ölçümü); `returns`: Reviewer'dan sonra yapılan Refactoring çağrıları (en fazla 1); `verdicts`: Reviewer'ın cevapları sırayla (`?`: ikisiyle de başlamayan cevap); `kept_round`: `final`'e yazılan tur, yoksa `null`. Multi-Agent'ta `seconds.refactor` bütün orkestratör çağrısıdır (Reviewer dahil).
 
 ### 3.4.1 `architecture` (mimari; #292, #291, #297)

@@ -260,7 +260,10 @@ class DockerToolkit(Toolkit):
         log = (out / "generate_many.out").open("w", encoding="utf-8")
         # MSYS_NO_PATHCONV: under Git's sh on Windows, arguments like "-w /tmp" and "-v C:/x:/out" are otherwise
         # rewritten to Windows paths and Docker refuses them (13 December); no effect elsewhere
-        env = {**os.environ, "ENV_FILE": str(Path(self.env_file).resolve()), "MSYS_NO_PATHCONV": "1"}
+        # TESTGEN_JOB: the label of every container of the generation (testgen.job), so that a cancel can remove them
+        # here; on Windows terminate() kills the script without a signal, so its own clean-up never runs (#278)
+        env = {**os.environ, "ENV_FILE": str(Path(self.env_file).resolve()), "MSYS_NO_PATHCONV": "1",
+               "TESTGEN_JOB": job.job_id}
         self.generation = subprocess.Popen(["sh", str(REPO / "tool" / "testgen" / "generate_many.sh"), str(code),
                                             ",".join(names), str(out), str(self.pynguin_seconds)],
                                            stdout=log, stderr=subprocess.STDOUT, env=env)
@@ -270,10 +273,12 @@ class DockerToolkit(Toolkit):
         generation = getattr(self, "generation", None)
         if generation is not None and generation.poll() is None:
             generation.terminate()
-        ids = subprocess.run(["docker", "ps", "-q", "--filter", f"label={LABEL}={job.job_id}"],
-                             capture_output=True, text=True, check=False).stdout.split()
+        ids = []
+        for label in (f"{LABEL}={job.job_id}", f"testgen.job={job.job_id}"):   # the engine's and the generation's
+            ids += subprocess.run(["docker", "ps", "-q", "--filter", f"label={label}"],
+                                  capture_output=True, text=True, check=False).stdout.split()
         if ids:
-            subprocess.run(["docker", "kill", *ids], capture_output=True, check=False)
+            subprocess.run(["docker", "rm", "-f", *sorted(set(ids))], capture_output=True, check=False)
 
 
 def read_junit(path: Path, output: str = "") -> dict:
@@ -670,7 +675,8 @@ class Job:
             "input": {"kind": "file" if self.source.is_file() else "folder", "name": self.source.name,
                       "modules_found": [m["name"] for m in found], "modules_selected": [m["name"] for m in selected],
                       "lines_selected": sum(m["lines"] for m in selected)},
-            "order": {"waves": order, "imports": {k: sorted(v) for k, v in edges.items() if v}},
+            "order": {"waves": order, "parallel": self.parallel,
+                      "imports": {k: sorted(v) for k, v in edges.items() if v}},
             "tests": {"source": "given" if not self.generate else "generated", "folder": str(self.tests_root),
                       "modules": {}},
             "modules": {m["name"]: {"path": m["path"], "lines": m["lines"], "result": "waiting", "attempts": []}
