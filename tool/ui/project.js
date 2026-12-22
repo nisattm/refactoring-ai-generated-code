@@ -33,6 +33,7 @@ const MODULE_PROBLEM_TEXT = {
   empty: "Boş dosya",
   not_python: "Python dosyası değil",
   too_many_lines: "Çok uzun",
+  bad_module_name: "Adı import edilemez",
 };
 // the per-module metrics of the list (docs/tool-api.md 3.1, modules[].metrics); short headers, the full name as title
 const MODULE_METRICS = [

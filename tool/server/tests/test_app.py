@@ -71,6 +71,28 @@ def test_submission_problems(client, code, filename, problem):
     assert submission["problems"][0]["code"] == problem
 
 
+@pytest.mark.parametrize(("filename", "suggestion"), [
+    ("car_rental_yeni 1.py", "car_rental_yeni_1.py"),
+    ("my-module.py", "my_module.py"),
+    ("1st.py", "_1st.py"),
+    ("class.py", "class_.py"),
+])
+def test_a_file_name_that_cannot_be_imported_is_refused(client, filename, suggestion):
+    # the module is named after the file: an unimportable name used to spend test generation and three attempts
+    # for nothing (#289)
+    submission = submit(client, "x = 1\n", filename)
+    assert not submission["supported"] and submission["suggested_modules"] == []
+    assert submission["problems"][0]["code"] == "bad_module_name"
+    assert submission["problems"][0]["suggestion"] == suggestion
+    job = client.post("/api/jobs", json={"submission_id": submission["submission_id"]})
+    assert job.json()["error"]["code"] == "unsupported_submission"
+
+
+@pytest.mark.parametrize("filename", ["car_rental_yeni_1.py", "kütüphane.py", "_private.py"])
+def test_an_importable_file_name_is_accepted(client, filename):
+    assert submit(client, "x = 1\n", filename)["supported"]
+
+
 def test_submission_filename_is_a_name_only(client):
     assert submit(client, "x = 1\n", "../../evil.py")["filename"] == "evil.py"
 
